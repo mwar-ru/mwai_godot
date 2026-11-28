@@ -8,8 +8,8 @@ var current_loc: String = ""
 var visited_locs: Array = []
 var revealed_locs: Array = []
 var root_loc: String = ""
-
 var node_positions: Dictionary = {}
+
 var map_pan: Vector2 = Vector2.ZERO
 var map_zoom: float = 1.0
 var is_dragging: bool = false
@@ -17,28 +17,47 @@ var drag_start: Vector2 = Vector2.ZERO
 var drag_distance: float = 0.0
 var last_pointer_pos: Vector2 = Vector2.ZERO
 
+func _ready() -> void:
+	clip_contents = true
+
+func zoom_in() -> void:
+	map_zoom = clampf(map_zoom + 0.15, 0.5, 2.5)
+	queue_redraw()
+
+func zoom_out() -> void:
+	map_zoom = clampf(map_zoom - 0.15, 0.5, 2.5)
+	queue_redraw()
+
+func reset_view() -> void:
+	map_pan = Vector2.ZERO
+	map_zoom = 1.0
+	queue_redraw()
+
 func update_data(graph: Dictionary, curr: String, visited: Array, revealed: Array) -> void:
+	var graph_changed := (graph.keys() != graph_data.keys())
 	graph_data = graph
 	current_loc = curr
 	visited_locs = visited
 	revealed_locs = revealed
-	if root_loc == "" or not graph_data.has(root_loc):
-		root_loc = curr
-	_compute_bfs_and_force_layout()
+	if graph_changed or node_positions.is_empty():
+		if root_loc == "" or not graph_data.has(root_loc):
+			root_loc = curr
+		_compute_bfs_and_force_layout()
 	queue_redraw()
 
 func _compute_bfs_and_force_layout() -> void:
 	node_positions.clear()
 	var locations := graph_data.keys()
-	if locations.is_empty(): return
-	var base_loc := root_loc if graph_data.has(root_loc) else locations[0]
+	if locations.is_empty():
+		return
+	var base_loc: String = root_loc if graph_data.has(root_loc) else str(locations[0])
 	var visited_bfs: Array = [base_loc]
 	var queue: Array = [{"name": base_loc, "pos": Vector2(250, 70)}]
 	node_positions[base_loc] = Vector2(250, 70)
 
 	while queue.size() > 0:
 		var item: Dictionary = queue.pop_front()
-		var parent_name: String = item["name"]
+		var parent_name: String = str(item["name"])
 		var parent_pos: Vector2 = item["pos"]
 		var unvisited_nbrs: Array = []
 		for nbr in graph_data.get(parent_name, {}).get("connections", []):
@@ -47,29 +66,37 @@ func _compute_bfs_and_force_layout() -> void:
 				visited_bfs.append(nbr)
 		var total := unvisited_nbrs.size()
 		for i in range(total):
-			var angle := (float(i) / float(max(1, total - 1)) - 0.5) * PI * 0.9 if total > 1 else 0.0
+			var angle := (float(i) / float(maxi(1, total - 1)) - 0.5) * PI * 0.9 if total > 1 else 0.0
 			var offset := Vector2(sin(angle) * 150.0, cos(angle) * 105.0)
 			var nbr_pos := parent_pos + offset
 			node_positions[unvisited_nbrs[i]] = nbr_pos
 			queue.append({"name": unvisited_nbrs[i], "pos": nbr_pos})
 
-	# 35 итераций мягкого расталкивания узлов, чтобы ветки не накладывались
+	var unplaced_idx := 0
+	for loc in locations:
+		if not node_positions.has(loc):
+			node_positions[loc] = Vector2(100 + unplaced_idx * 160.0, 380)
+			unplaced_idx += 1
+
 	for _iter in range(35):
 		for a in locations:
 			for b in locations:
-				if a == b: continue
+				if a == b:
+					continue
 				var pa: Vector2 = node_positions.get(a, Vector2.ZERO)
 				var pb: Vector2 = node_positions.get(b, Vector2.ZERO)
 				var diff := pa - pb
 				var dist := maxf(1.0, diff.length())
 				if dist < 110.0:
 					var push := diff.normalized() * ((110.0 - dist) * 0.18)
-					if a != base_loc: node_positions[a] = pa + push
-					if b != base_loc: node_positions[b] = pb - push
+					if a != base_loc:
+						node_positions[a] = pa + push
+					if b != base_loc:
+						node_positions[b] = pb - push
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMagnifyGesture:
-		map_zoom = clamp(map_zoom * event.factor, 0.5, 2.5)
+		map_zoom = clampf(map_zoom * event.factor, 0.5, 2.5)
 		queue_redraw()
 	elif event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_LEFT:
@@ -79,16 +106,13 @@ func _gui_input(event: InputEvent) -> void:
 				last_pointer_pos = event.position
 				drag_start = event.position - map_pan
 			else:
-				# ФИКС БАГА: клик засчитывается только если реальный путь < 8px
 				if is_dragging and drag_distance < 8.0:
 					_handle_node_click(event.position)
 				is_dragging = false
 		elif event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			map_zoom = clamp(map_zoom + 0.15, 0.5, 2.5)
-			queue_redraw()
+			zoom_in()
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			map_zoom = clamp(map_zoom - 0.15, 0.5, 2.5)
-			queue_redraw()
+			zoom_out()
 	elif event is InputEventMouseMotion and is_dragging:
 		drag_distance += event.position.distance_to(last_pointer_pos)
 		last_pointer_pos = event.position
@@ -97,11 +121,12 @@ func _gui_input(event: InputEvent) -> void:
 
 func _handle_node_click(click_pos: Vector2) -> void:
 	var center := size / 2.0 + map_pan
-	var scale_f := clamp(min(size.x, size.y) / 300.0, 0.7, 1.8) * map_zoom
+	var scale_f := clampf(minf(size.x, size.y) / 300.0, 0.7, 1.8) * map_zoom
 	for loc in graph_data:
 		var pt: Vector2 = (node_positions.get(loc, Vector2(250, 70)) - Vector2(250, 70)) * scale_f + center
 		if click_pos.distance_to(pt) <= 26.0 * scale_f:
-			if loc == current_loc: return
+			if loc == current_loc:
+				return
 			if graph_data.get(current_loc, {}).get("connections", []).has(loc):
 				location_selected.emit(loc)
 			return
@@ -109,7 +134,7 @@ func _handle_node_click(click_pos: Vector2) -> void:
 func _draw() -> void:
 	var pal := ThemeManager.get_palette()
 	var center := size / 2.0 + map_pan
-	var scale_f := clamp(min(size.x, size.y) / 300.0, 0.7, 1.8) * map_zoom
+	var scale_f := clampf(minf(size.x, size.y) / 300.0, 0.7, 1.8) * map_zoom
 
 	for loc in graph_data:
 		var start_pt: Vector2 = (node_positions.get(loc, Vector2(250, 70)) - Vector2(250, 70)) * scale_f + center
@@ -120,16 +145,18 @@ func _draw() -> void:
 				draw_line(start_pt, end_pt, pal["map_line"] if is_rev else Color(pal["border"], 0.4), 2.5 * scale_f, true)
 
 	var font := ThemeDB.fallback_font
-	var f_size := int(clamp(14.0 * scale_f, 11.0, 20.0))
+	var f_size := int(clampf(14.0 * scale_f, 11.0, 20.0))
 	for loc in graph_data:
 		var pt: Vector2 = (node_positions.get(loc, Vector2(250, 70)) - Vector2(250, 70)) * scale_f + center
 		var is_curr := (loc == current_loc)
 		var is_rev := revealed_locs.has(loc) or visited_locs.has(loc)
 		var col: Color = pal["accent"] if is_curr else (pal["map_node"] if is_rev else pal["bg_subtle"])
 		var border: Color = pal["text"] if is_curr else pal["border"]
+
 		draw_circle(pt, 18.0 * scale_f, col)
 		draw_arc(pt, 18.0 * scale_f, 0, TAU, 32, border, 2.2, true)
-		var title := loc if is_rev else "???"
+
+		var title := str(loc) if is_rev else "???"
 		var text_sz := font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, f_size)
 		var text_pos := pt + Vector2(-text_sz.x / 2.0, 24.0 * scale_f + text_sz.y / 2.0)
 		draw_rect(Rect2(text_pos.x - 4, text_pos.y - text_sz.y + 2, text_sz.x + 8, text_sz.y + 4), pal["map_label_bg"], true)

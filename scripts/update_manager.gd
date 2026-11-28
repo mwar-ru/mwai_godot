@@ -1,7 +1,6 @@
-class_name UpdateManager
 extends Node
 
-## Сигналы для UI (стартовый диалог и панель настроек)
+## Автообновлятор (подключается через [autoload] как UpdateManager).
 signal update_available(release_info: Dictionary)
 signal up_to_date(current_version: String)
 signal check_failed(error_message: String)
@@ -34,7 +33,7 @@ func _ready() -> void:
 	add_child(_dl_http)
 	_dl_http.request_completed.connect(_on_download_completed)
 
-	if auto_check_updates:
+	if auto_check_updates and DisplayServer.get_name() != "headless":
 		call_deferred("check_for_updates", false)
 
 func _process(_delta: float) -> void:
@@ -42,9 +41,8 @@ func _process(_delta: float) -> void:
 		emit_signal("download_progress", _dl_http.get_downloaded_bytes(), _dl_http.get_body_size())
 
 func get_current_version() -> String:
-	return str(ProjectSettings.get_setting("application/config/version", "0.3.2")).strip_edges().trim_prefix("v")
+	return str(ProjectSettings.get_setting("application/config/version", "2.0.1")).strip_edges().trim_prefix("v")
 
-## Консервативное сравнение SemVer (1 если a > b, -1 если a < b, 0 если равны)
 static func compare_semver(a: String, b: String) -> int:
 	var pa := _parse_semver(a)
 	var pb := _parse_semver(b)
@@ -61,12 +59,10 @@ static func _parse_semver(raw: String) -> Array[int]:
 		clean = clean.split("-")[0]
 	var parts := clean.split(".")
 	var out: Array[int] = [0, 0, 0]
-	for i in range(min(3, parts.size())):
-		out[i] = max(0, int(parts[i]))
+	for i in range(mini(3, parts.size())):
+		out[i] = maxi(0, int(parts[i]))
 	return out
 
-## Включение/отключение автопроверки в настройках.
-## Повторное включение сбрасывает пропущенную версию и запускает проверку заново.
 func set_auto_check(enabled: bool) -> void:
 	var was_disabled := not auto_check_updates
 	auto_check_updates = enabled
@@ -76,12 +72,10 @@ func set_auto_check(enabled: bool) -> void:
 	if enabled and was_disabled:
 		check_for_updates(false)
 
-## Пропустить конкретную версию до выхода более нового релиза или повторного включения автопроверки
 func skip_version(version_str: String) -> void:
 	skipped_version = version_str.strip_edges().trim_prefix("v")
 	_save_prefs()
 
-## Проверка обновлений (manual = true для кнопки «Проверить обновления» в настройках)
 func check_for_updates(manual: bool = false) -> void:
 	_is_manual_check = manual
 	var headers := PackedStringArray([
@@ -114,7 +108,6 @@ func _on_api_completed(result: int, response_code: int, _headers: PackedStringAr
 			emit_signal("up_to_date", current)
 		return
 
-	# Если это автопроверка при запуске и версия уже пропущена пользователем — молчим
 	if not _is_manual_check and not skipped_version.is_empty() and compare_semver(latest, skipped_version) <= 0:
 		return
 
@@ -146,7 +139,6 @@ func _on_api_completed(result: int, response_code: int, _headers: PackedStringAr
 	}
 	emit_signal("update_available", last_release_info)
 
-## Загрузка и применение обновления на всех поддерживаемых платформах
 func download_and_apply_update(info: Dictionary = {}) -> void:
 	var rel := info if not info.is_empty() else last_release_info
 	if rel.is_empty():
@@ -156,17 +148,14 @@ func download_and_apply_update(info: Dictionary = {}) -> void:
 	var assets: Dictionary = rel.get("assets", {})
 	var html_url := str(rel.get("html_url", "https://github.com/mwar-ru/mwai_godot/releases"))
 
-	# В редакторе Godot или в Web-сборке открываем страницу релиза безопасно
 	if OS.has_feature("editor") or OS.has_feature("web"):
 		OS.shell_open(html_url)
 		emit_signal("update_install_started", "Открыта страница релиза в браузере.")
 		return
 
 	if OS.has_feature("android"):
-		# На Android открываем прямую ссылку на .apk — системный загрузчик и Package Installer установят обновление
-		var apk_url := str(assets.get("android", html_url))
-		OS.shell_open(apk_url)
-		emit_signal("update_install_started", "Запущена загрузка Android APK в системном браузере.")
+		OS.shell_open(str(assets.get("android", html_url)))
+		emit_signal("update_install_started", "Запущена загрузка Android APK.")
 		return
 
 	if OS.has_feature("windows") and assets.has("windows"):
@@ -177,7 +166,6 @@ func download_and_apply_update(info: Dictionary = {}) -> void:
 		_start_desktop_download("linux", str(assets["linux"]), "user://mwai_update_linux.zip")
 		return
 
-	# macOS или платформа без бинарного ассета — открываем страницу скачивания
 	OS.shell_open(str(assets.get("macos", html_url)))
 	emit_signal("update_install_started", "Открыта ссылка на скачивание обновления.")
 
@@ -200,36 +188,24 @@ func _on_download_completed(result: int, response_code: int, _headers: PackedStr
 
 	if _pending_platform == "windows":
 		var script_path := ProjectSettings.globalize_path("user://apply_update.ps1")
-		var ps := """param()
-Start-Sleep -Seconds 1
-while (Get-Process -Id %d -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 300 }
-Expand-Archive -Path "%s" -DestinationPath "%s" -Force
-Remove-Item -Path "%s" -Force -ErrorAction SilentlyContinue
-Start-Process -FilePath "%s"
-""" % [pid, _pending_asset_path, app_dir, _pending_asset_path, exe_path]
+		var ps := "Start-Sleep -Seconds 1\nwhile (Get-Process -Id %d -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 300 }\nExpand-Archive -Path \"%s\" -DestinationPath \"%s\" -Force\nRemove-Item -Path \"%s\" -Force -ErrorAction SilentlyContinue\nStart-Process -FilePath \"%s\"\n" % [pid, _pending_asset_path, app_dir, _pending_asset_path, exe_path]
 		var f := FileAccess.open("user://apply_update.ps1", FileAccess.WRITE)
 		if f:
 			f.store_string(ps)
 			f.close()
-			OS.create_process("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script_path])
+			OS.create_process("powershell.exe", PackedStringArray(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script_path]))
 			emit_signal("update_install_started", "Обновление загружено. Перезапускаем приложение…")
 			get_tree().quit()
 			return
 
 	elif _pending_platform == "linux":
 		var sh_path := ProjectSettings.globalize_path("user://apply_update.sh")
-		var sh := """#!/bin/sh
-while kill -0 %d 2>/dev/null; do sleep 0.3; done
-unzip -o "%s" -d "%s"
-rm -f "%s"
-chmod +x "%s"
-"%s" &
-""" % [pid, _pending_asset_path, app_dir, _pending_asset_path, exe_path, exe_path]
+		var sh := "#!/bin/sh\nwhile kill -0 %d 2>/dev/null; do sleep 0.3; done\nunzip -o \"%s\" -d \"%s\"\nrm -f \"%s\"\nchmod +x \"%s\"\n\"%s\" &\n" % [pid, _pending_asset_path, app_dir, _pending_asset_path, exe_path, exe_path]
 		var f := FileAccess.open("user://apply_update.sh", FileAccess.WRITE)
 		if f:
 			f.store_string(sh)
 			f.close()
-			OS.create_process("/bin/sh", [sh_path])
+			OS.create_process("/bin/sh", PackedStringArray([sh_path]))
 			emit_signal("update_install_started", "Обновление загружено. Перезапускаем приложение…")
 			get_tree().quit()
 			return

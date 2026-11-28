@@ -3,6 +3,7 @@ extends ColorRect
 
 const SHADER_CODE := """
 shader_type canvas_item;
+
 uniform vec4 base_color : source_color = vec4(0.968, 0.961, 0.941, 1.0);
 uniform vec4 line_color : source_color = vec4(0.114, 0.365, 0.608, 0.065);
 uniform float grain_strength = 0.018;
@@ -39,11 +40,9 @@ void fragment() {
 	float h = fbm(uv * contour_scale);
 	float contour = abs(fract(h * 10.0) - 0.5);
 	float line = 1.0 - smoothstep(0.0, 0.045, contour);
-	// Subtle emboss highlight offset
 	float h_shift = fbm((uv + vec2(0.0025, 0.0025)) * contour_scale);
 	float emboss = (h_shift - h) * 0.25;
 	float grain = (hash(FRAGCOORD.xy) - 0.5) * grain_strength;
-
 	vec3 col = base_color.rgb + vec3(emboss + grain);
 	col = mix(col, line_color.rgb, line * line_color.a);
 	COLOR = vec4(col, 1.0);
@@ -66,23 +65,21 @@ func apply_style(genre: String, dark_mode: bool) -> void:
 	if _mat == null:
 		return
 	var base := Color("#11141B") if dark_mode else Color("#F7F5F0")
-	var line := Color("#5AA9E6", 0.08) if dark_mode else Color("#1D5D9B", 0.065)
+	var line := Color(0.353, 0.663, 0.902, 0.08) if dark_mode else Color(0.114, 0.365, 0.608, 0.065)
 	var scale := 5.5
-
 	match genre:
 		"fantasy":
 			base = Color("#161412") if dark_mode else Color("#F6F1E6")
-			line = Color("#D9A84E", 0.085) if dark_mode else Color("#8C6226", 0.07)
+			line = Color(0.851, 0.659, 0.306, 0.085) if dark_mode else Color(0.549, 0.384, 0.149, 0.07)
 			scale = 4.2
 		"noir":
 			base = Color("#121316") if dark_mode else Color("#F2F1EE")
-			line = Color("#94A3B8", 0.07) if dark_mode else Color("#334155", 0.06)
+			line = Color(0.580, 0.639, 0.722, 0.07) if dark_mode else Color(0.200, 0.255, 0.333, 0.06)
 			scale = 7.0
 		"expedition":
 			base = Color("#0F161D") if dark_mode else Color("#F1F5F7")
-			line = Color("#38BDF8", 0.085) if dark_mode else Color("#0F628A", 0.07)
+			line = Color(0.220, 0.741, 0.973, 0.085) if dark_mode else Color(0.059, 0.384, 0.541, 0.07)
 			scale = 6.2
-
 	_mat.set_shader_parameter("base_color", base)
 	_mat.set_shader_parameter("line_color", line)
 	_mat.set_shader_parameter("contour_scale", scale)

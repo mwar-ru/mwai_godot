@@ -4,7 +4,7 @@ extends RefCounted
 const VENDORS_PATH := "user://vendors.json"
 
 var vendors: Array[Dictionary] = []
-var favorites: Array[Dictionary] = [] # [{"vendor_id": "...", "model": "..."}]
+var favorites: Array[Dictionary] = []
 var active_vendor_id: String = "ollama_local"
 var active_model: String = "gemma4:12b"
 
@@ -71,38 +71,28 @@ func is_favorite(vid: String, model_name: String) -> bool:
 			return true
 	return false
 
-func select_model(vid: String, model_name: String, api: ApiClient) -> void:
-	var v := get_vendor_by_id(vid)
-	if v.is_empty():
-		return
-	active_vendor_id = vid
-	active_model = model_name
-	api.base_url = v.get("base_url", api.base_url)
-	api.auth_token = v.get("auth_token", "")
-	api.model_name = model_name
-	save_config()
-
 func save_config() -> void:
+	var data := {
+		"vendors": vendors,
+		"favorites": favorites,
+		"active_vendor_id": active_vendor_id,
+		"active_model": active_model,
+	}
 	var f := FileAccess.open(VENDORS_PATH, FileAccess.WRITE)
 	if f:
-		f.store_string(JSON.stringify({
-			"vendors": vendors,
-			"favorites": favorites,
-			"active_vendor_id": active_vendor_id,
-			"active_model": active_model
-		}, "  "))
+		f.store_string(JSON.stringify(data, "  "))
 
 func load_config() -> void:
 	if not FileAccess.file_exists(VENDORS_PATH):
 		vendors = _default_vendors()
-		favorites = [{"vendor_id": "ollama_local", "model": "gemma4:12b"}]
+		save_config()
 		return
 	var f := FileAccess.open(VENDORS_PATH, FileAccess.READ)
 	if not f:
 		vendors = _default_vendors()
 		return
 	var parsed = JSON.parse_string(f.get_as_text())
-	if parsed is Dictionary and parsed.get("vendors", []) is Array and parsed["vendors"].size() > 0:
+	if parsed is Dictionary and parsed.has("vendors"):
 		vendors.clear()
 		for v in parsed["vendors"]:
 			if v is Dictionary:
@@ -111,7 +101,7 @@ func load_config() -> void:
 		for fav in parsed.get("favorites", []):
 			if fav is Dictionary:
 				favorites.append(fav)
-		active_vendor_id = str(parsed.get("active_vendor_id", vendors[0].get("id", "")))
-		active_model = str(parsed.get("active_model", ""))
-	else:
+		active_vendor_id = str(parsed.get("active_vendor_id", "ollama_local"))
+		active_model = str(parsed.get("active_model", "gemma4:12b"))
+	if vendors.is_empty():
 		vendors = _default_vendors()

@@ -1,43 +1,69 @@
-﻿name: Build & Release
+name: Build & Release
 
 on:
   push:
     tags:
-      - 'v*' # Автозапуск при пуше тега (например v0.3.0)
-  workflow_dispatch: # Также можно запускать вручную кнопкой на GitHub
+      - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 env:
-  GODOT_VERSION: 4.7.2 # <-- Если у тебя 4.7.0 или 4.7.1, поправь здесь
+  GODOT_VERSION: 4.7.2
   APP_NAME: mwai_godot
 
 jobs:
-  build-windows:
-    name: Build Windows
+  validate-and-prepare:
+    name: Validate GDScript & Version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Setup Godot
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: false
+          include-templates: false
+      - name: Import & Verify GDScript syntax
+        run: |
+          set -e
+          godot --headless --path . --import --quit || true
+          for f in $(find scripts -name '*.gd' | sort); do
+            echo "Checking $f"
+            godot --headless --path . --check-only --script "$f"
+          done
 
+  build-windows:
+    name: Build Windows
+    needs: [validate-and-prepare]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sync version from tag
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            VER=$(grep -oP 'config/version="\K[^"]+' project.godot || echo "2.0.1")
+          fi
+          echo "Using build version: $VER"
+          sed -i "s|^config/version=.*|config/version=\"$VER\"|" project.godot
+          sed -i "s|^application/file_version=.*|application/file_version=\"$VER.0\"|" export_presets.cfg
+          sed -i "s|^application/product_version=.*|application/product_version=\"$VER.0\"|" export_presets.cfg
       - name: Setup Godot
         uses: chickensoft-games/setup-godot@v2
         with:
           version: ${{ env.GODOT_VERSION }}
           use-dotnet: false
           include-templates: true
-
       - name: Import project
-        run: godot --headless --import || true
-
+        run: godot --headless --path . --import --quit
       - name: Export Windows
         run: |
           mkdir -p build/windows
           godot --headless --export-release "Windows Desktop" "build/windows/${{ env.APP_NAME }}.exe"
-
       - name: Pack ZIP
         run: cd build/windows && zip -r "../../${{ env.APP_NAME }}-windows-${{ github.ref_name }}.zip" .
-
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -46,29 +72,31 @@ jobs:
 
   build-linux:
     name: Build Linux
+    needs: [validate-and-prepare]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
+      - name: Sync version from tag
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            sed -i "s|^config/version=.*|config/version=\"$VER\"|" project.godot
+          fi
       - name: Setup Godot
         uses: chickensoft-games/setup-godot@v2
         with:
           version: ${{ env.GODOT_VERSION }}
           use-dotnet: false
           include-templates: true
-
       - name: Import project
-        run: godot --headless --import || true
-
+        run: godot --headless --path . --import --quit
       - name: Export Linux
         run: |
           mkdir -p build/linux
           godot --headless --export-release "Linux/X11" "build/linux/${{ env.APP_NAME }}.x86_64"
           chmod +x "build/linux/${{ env.APP_NAME }}.x86_64"
-
       - name: Pack ZIP
         run: cd build/linux && zip -r "../../${{ env.APP_NAME }}-linux-${{ github.ref_name }}.zip" .
-
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -77,26 +105,30 @@ jobs:
 
   build-android:
     name: Build Android (APK)
+    needs: [validate-and-prepare]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
+      - name: Sync version from tag
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            sed -i "s|^config/version=.*|config/version=\"$VER\"|" project.godot
+            sed -i "s|^version/name=.*|version/name=\"$VER\"|" export_presets.cfg
+          fi
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
-
       - name: Setup Godot
         uses: chickensoft-games/setup-godot@v2
         with:
           version: ${{ env.GODOT_VERSION }}
           use-dotnet: false
           include-templates: true
-
       - name: Import project
-        run: godot --headless --import || true
-
+        run: godot --headless --path . --import --quit
       - name: Configure Android SDK & Debug Keystore
         run: |
           mkdir -p ~/.android ~/.config/godot
@@ -106,12 +138,10 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-
           CFG="$HOME/.config/godot/editor_settings-4.7.tres"
           if [ ! -f "$CFG" ]; then
             printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\n' > "$CFG"
           fi
-
           sed -i '/^export\/android\/java_sdk_path/d;/^export\/android\/android_sdk_path/d;/^export\/android\/debug_keystore/d' "$CFG"
           cat <<EOF >> "$CFG"
           export/android/java_sdk_path = "$JAVA_HOME"
@@ -120,12 +150,10 @@ jobs:
           export/android/debug_keystore_user = "androiddebugkey"
           export/android/debug_keystore_pass = "android"
           EOF
-
       - name: Export Android APK
         run: |
           mkdir -p build/android
           godot --headless --export-debug "Android" "build/android/${{ env.APP_NAME }}-android-${{ github.ref_name }}.apk"
-
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -138,14 +166,20 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - name: Ensure RELEASE_NOTES.md exists
+        run: |
+          if [ ! -s RELEASE_NOTES.md ]; then
+            echo "Release ${{ github.ref_name }}" > RELEASE_NOTES.md
+          fi
       - name: Download all builds
         uses: actions/download-artifact@v4
         with:
           path: release-files
           merge-multiple: true
-
       - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
           files: release-files/*
+          body_path: RELEASE_NOTES.md
           generate_release_notes: true
