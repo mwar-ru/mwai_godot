@@ -34,7 +34,7 @@ func reset_view() -> void:
 	queue_redraw()
 
 func update_data(graph: Dictionary, curr: String, visited: Array, revealed: Array) -> void:
-	var graph_changed := (graph.keys() != graph_data.keys())
+	var graph_changed: bool = (graph.keys() != graph_data.keys())
 	graph_data = graph
 	current_loc = curr
 	visited_locs = visited
@@ -47,7 +47,7 @@ func update_data(graph: Dictionary, curr: String, visited: Array, revealed: Arra
 
 func _compute_bfs_and_force_layout() -> void:
 	node_positions.clear()
-	var locations := graph_data.keys()
+	var locations: Array = graph_data.keys()
 	if locations.is_empty():
 		return
 	var base_loc: String = root_loc if graph_data.has(root_loc) else str(locations[0])
@@ -64,15 +64,15 @@ func _compute_bfs_and_force_layout() -> void:
 			if graph_data.has(nbr) and not visited_bfs.has(nbr):
 				unvisited_nbrs.append(nbr)
 				visited_bfs.append(nbr)
-		var total := unvisited_nbrs.size()
+		var total: int = unvisited_nbrs.size()
 		for i in range(total):
-			var angle := (float(i) / float(maxi(1, total - 1)) - 0.5) * PI * 0.9 if total > 1 else 0.0
-			var offset := Vector2(sin(angle) * 150.0, cos(angle) * 105.0)
-			var nbr_pos := parent_pos + offset
+			var angle: float = (float(i) / float(maxi(1, total - 1)) - 0.5) * PI * 0.9 if total > 1 else 0.0
+			var offset: Vector2 = Vector2(sin(angle) * 150.0, cos(angle) * 105.0)
+			var nbr_pos: Vector2 = parent_pos + offset
 			node_positions[unvisited_nbrs[i]] = nbr_pos
 			queue.append({"name": unvisited_nbrs[i], "pos": nbr_pos})
 
-	var unplaced_idx := 0
+	var unplaced_idx: int = 0
 	for loc in locations:
 		if not node_positions.has(loc):
 			node_positions[loc] = Vector2(100 + unplaced_idx * 160.0, 380)
@@ -85,13 +85,13 @@ func _compute_bfs_and_force_layout() -> void:
 					continue
 				var pa: Vector2 = node_positions.get(a, Vector2.ZERO)
 				var pb: Vector2 = node_positions.get(b, Vector2.ZERO)
-				var diff := pa - pb
-				var dist := maxf(1.0, diff.length())
+				var diff: Vector2 = pa - pb
+				var dist: float = maxf(1.0, diff.length())
 				if dist < 110.0:
-					var push := diff.normalized() * ((110.0 - dist) * 0.18)
-					if a != base_loc:
+					var push: Vector2 = diff.normalized() * ((110.0 - dist) * 0.18)
+					if str(a) != base_loc:
 						node_positions[a] = pa + push
-					if b != base_loc:
+					if str(b) != base_loc:
 						node_positions[b] = pb - push
 
 func _gui_input(event: InputEvent) -> void:
@@ -120,44 +120,46 @@ func _gui_input(event: InputEvent) -> void:
 		queue_redraw()
 
 func _handle_node_click(click_pos: Vector2) -> void:
-	var center := size / 2.0 + map_pan
-	var scale_f := clampf(minf(size.x, size.y) / 300.0, 0.7, 1.8) * map_zoom
+	var center: Vector2 = size / 2.0 + map_pan
+	var scale_f: float = clampf(minf(size.x, size.y) / 300.0, 0.7, 1.8) * map_zoom
 	for loc in graph_data:
+		var loc_name: String = str(loc)
 		var pt: Vector2 = (node_positions.get(loc, Vector2(250, 70)) - Vector2(250, 70)) * scale_f + center
 		if click_pos.distance_to(pt) <= 26.0 * scale_f:
-			if loc == current_loc:
+			if loc_name == current_loc:
 				return
-			if graph_data.get(current_loc, {}).get("connections", []).has(loc):
-				location_selected.emit(loc)
+			if graph_data.get(current_loc, {}).get("connections", []).has(loc_name):
+				location_selected.emit(loc_name)
 			return
 
 func _draw() -> void:
-	var pal := ThemeManager.get_palette()
-	var center := size / 2.0 + map_pan
-	var scale_f := clampf(minf(size.x, size.y) / 300.0, 0.7, 1.8) * map_zoom
+	var pal: Dictionary = ThemeManager.get_palette()
+	var center: Vector2 = size / 2.0 + map_pan
+	var scale_f: float = clampf(minf(size.x, size.y) / 300.0, 0.7, 1.8) * map_zoom
 
 	for loc in graph_data:
 		var start_pt: Vector2 = (node_positions.get(loc, Vector2(250, 70)) - Vector2(250, 70)) * scale_f + center
 		for conn in graph_data.get(loc, {}).get("connections", []):
 			if graph_data.has(conn):
 				var end_pt: Vector2 = (node_positions.get(conn, Vector2(250, 70)) - Vector2(250, 70)) * scale_f + center
-				var is_rev := revealed_locs.has(loc) or visited_locs.has(loc)
+				var is_rev: bool = revealed_locs.has(loc) or visited_locs.has(loc)
 				draw_line(start_pt, end_pt, pal["map_line"] if is_rev else Color(pal["border"], 0.4), 2.5 * scale_f, true)
 
-	var font := ThemeDB.fallback_font
-	var f_size := int(clampf(14.0 * scale_f, 11.0, 20.0))
+	var font: Font = ThemeDB.fallback_font
+	var f_size: int = int(clampf(14.0 * scale_f, 11.0, 20.0))
 	for loc in graph_data:
+		var loc_name: String = str(loc)
 		var pt: Vector2 = (node_positions.get(loc, Vector2(250, 70)) - Vector2(250, 70)) * scale_f + center
-		var is_curr := (loc == current_loc)
-		var is_rev := revealed_locs.has(loc) or visited_locs.has(loc)
+		var is_curr: bool = (loc_name == current_loc)
+		var is_rev: bool = revealed_locs.has(loc) or visited_locs.has(loc)
 		var col: Color = pal["accent"] if is_curr else (pal["map_node"] if is_rev else pal["bg_subtle"])
 		var border: Color = pal["text"] if is_curr else pal["border"]
 
 		draw_circle(pt, 18.0 * scale_f, col)
-		draw_arc(pt, 18.0 * scale_f, 0, TAU, 32, border, 2.2, true)
+		draw_arc(pt, 18.0 * scale_f, 0.0, TAU, 32, border, 2.2, true)
 
-		var title := str(loc) if is_rev else "???"
-		var text_sz := font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, f_size)
-		var text_pos := pt + Vector2(-text_sz.x / 2.0, 24.0 * scale_f + text_sz.y / 2.0)
+		var title: String = loc_name if is_rev else "???"
+		var text_sz: Vector2 = font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, f_size)
+		var text_pos: Vector2 = pt + Vector2(-text_sz.x / 2.0, 24.0 * scale_f + text_sz.y / 2.0)
 		draw_rect(Rect2(text_pos.x - 4, text_pos.y - text_sz.y + 2, text_sz.x + 8, text_sz.y + 4), pal["map_label_bg"], true)
 		draw_string(font, text_pos, title, HORIZONTAL_ALIGNMENT_LEFT, -1, f_size, pal["text"])
