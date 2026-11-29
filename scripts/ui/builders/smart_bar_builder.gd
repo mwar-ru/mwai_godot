@@ -27,6 +27,13 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	sb_row.add_child(smart_bar_button)
 	r["smart_bar_button"] = smart_bar_button
 
+	var vendors_btn: Button = Button.new()
+	vendors_btn.text = "🔌 Провайдеры"
+	vendors_btn.custom_minimum_size = Vector2(132, 44)
+	vendors_btn.tooltip_text = "Настройка провайдеров, API-ключей, моделей и избранного"
+	sb_row.add_child(vendors_btn)
+	r["vendors_btn"] = vendors_btn
+
 	var theme_btn: Button = Button.new()
 	theme_btn.text = ThemeManager.get_mode_label()
 	theme_btn.custom_minimum_size = Vector2(108, 44)

@@ -7,6 +7,8 @@ var settings_drawer: SettingsDrawer
 var session_manager: SessionManager
 var choice_manager: ChoiceButtonManager
 var layout: LayoutController
+var vendor_manager: VendorManager
+var vendors_modal: VendorsModal
 
 var ui: Dictionary = {}
 var sandbox_manager: SandboxManager
@@ -19,6 +21,11 @@ var _current_genre: String = "scifi"
 var _pending_update_info: Dictionary = {}
 
 func _log_step(msg: String) -> void:
+	var logger: Node = get_node_or_null("/root/AppLogger")
+	if logger != null and logger.has_method("info"):
+		logger.call("info", msg)
+
+func _log_step(msg: String) -> void:
 	var logger := get_node_or_null("/root/AppLogger")
 	if logger and logger.has_method("info"):
 		logger.call("info", msg)
@@ -27,14 +34,17 @@ func _ready() -> void:
 	_log_step("Main._ready: старт инициализации")
 	_has_virtual_keyboard = DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD)
 
+	_log_step("Main._ready: старт инициализации")
 	api = ApiClient.new()
 	quest = QuestEngine.new()
 	story = StoryController.new(quest, api)
+	vendor_manager = VendorManager.new()
 	_apply_window_icon()
 	ThemeManager.load_prefs()
 	theme = CommonStyle.create_base_theme()
 
 	ui = UIBuilder.build(self)
+	_log_step("Main._ready: UIBuilder.build завершён")
 	_log_step("Main._ready: UIBuilder.build завершён")
 	layout = LayoutController.new(self, ui)
 	ui["welcome_scroll"].resized.connect(layout.update_setting_input_height)
@@ -62,7 +72,21 @@ func _ready() -> void:
 
 	settings_drawer = SettingsDrawer.new()
 	add_child(settings_drawer)
-	settings_drawer.setup(api)
+	settings_drawer.setup(api, vendor_manager)
+	settings_drawer.open_vendors_requested.connect(_on_open_vendors_pressed)
+
+	vendors_modal = VendorsModal.new()
+	add_child(vendors_modal)
+	vendors_modal.setup(vendor_manager)
+	vendors_modal.vendor_applied.connect(_on_vendor_applied)
+	vendors_modal.vendors_changed.connect(func():
+		var cur_v: Dictionary = vendor_manager.find_vendor_by_url(api.base_url)
+		if not cur_v.is_empty():
+			api.request_timeout_sec = float(int(cur_v.get("timeout_sec", VendorManager.default_timeout_for_url(api.base_url))))
+			settings_drawer.save_settings()
+		settings_drawer.build_ui()
+		update_smartbar_ui()
+	)
 	settings_drawer.settings_changed.connect(update_smartbar_ui)
 	settings_drawer.clear_requested.connect(_on_clear_mode_pressed)
 	settings_drawer.models_loaded.connect(_on_models_loaded)
@@ -86,6 +110,7 @@ func _ready() -> void:
 
 	set_mode(initial_mode)
 	_on_viewport_resized()
+	_log_step("Main._ready: инициализация успешно завершена (mode=%s)" % initial_mode)
 	_log_step("Main._ready: инициализация успешно завершена (mode=%s)" % initial_mode)
 
 	if pending_to_resume.size() > 0:
@@ -132,6 +157,8 @@ func _bind_events() -> void:
 	ui["btn_zoom_in"].pressed.connect(func(): ui["map_view"].zoom_in())
 	ui["btn_zoom_out"].pressed.connect(func(): ui["map_view"].zoom_out())
 	ui["map_view"].location_selected.connect(func(loc): handle_choice(RuDeclension.format_move_label(str(loc))))
+	if ui.has("vendors_btn"):
+		ui["vendors_btn"].pressed.connect(_on_open_vendors_pressed)
 	if ui.has("theme_btn"):
 		ui["theme_btn"].pressed.connect(_on_theme_button_pressed)
 	if ui.has("update_now_btn"):
@@ -150,10 +177,7 @@ func _bind_events() -> void:
 		b.pressed.connect(func(): _apply_preset_to_ui(p_data))
 		ui["quest_preset_buttons_box"].add_child(b)
 
-	if quest.presets.has("ranger"):
-		_apply_preset_to_ui(quest.presets["ranger"])
-	elif quest.presets.has("prison"):
-		_apply_preset_to_ui(quest.presets["prison"])
+	_apply_preset_to_ui(quest.presets["prison"])
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
@@ -233,7 +257,10 @@ func _resume_pending_generation(task: Dictionary) -> void:
 			handle_choice(content)
 		"chat_message":
 			set_mode("chat")
+			ui["narrative_box"].clear()
+			ui["narrative_box"].visible = true
 			ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, content])
+			NarrativeManager.scroll_to_bottom(ui)
 			set_ui_locked(true); ui["live_thinking_box"].clear()
 			active_pending_task = {"type": "chat_message", "content": content}
 			_trigger_auto_save()
@@ -305,7 +332,7 @@ func _on_start_generate_campaign_pressed() -> void:
 	_collect_scenario_params_from_ui()
 	if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = false
 	if ui.has("welcome_panel"): ui["welcome_panel"].visible = false
-	if ui.has("narrative_box"): ui["narrative_box"].visible = true
+	if ui.has("messages_scroll"): ui["messages_scroll"].visible = true
 	ui["live_status_label"].text = "🚀 Создание кампании и карты мира..."
 	ui["live_status_label"].modulate = Color("#38bdf8")
 	set_ui_locked(true)
@@ -317,7 +344,7 @@ func _on_quest_blueprint_loaded(json: Dictionary) -> void:
 	quest.apply_generated_blueprint(json, json.get("title", "Загруженный квест"))
 	if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = false
 	if ui.has("welcome_panel"): ui["welcome_panel"].visible = false
-	if ui.has("narrative_box"): ui["narrative_box"].visible = true
+	if ui.has("messages_scroll"): ui["messages_scroll"].visible = true
 	story.game_story_log.clear()
 	story.dynamic_game_choices = quest.generate_location_choices()
 	story.add_story_entry("", quest.world_graph[quest.current_location].get("desc", "Приключение начинается..."))
@@ -409,7 +436,10 @@ func _submit_input() -> void:
 			handle_choice(text)
 	else:
 		# Обычный чат
+		ui["narrative_box"].clear()
+		ui["narrative_box"].visible = true
 		ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, text])
+		NarrativeManager.scroll_to_bottom(ui)
 		set_ui_locked(true); ui["live_thinking_box"].clear()
 		active_pending_task = {"type": "chat_message", "content": text}
 		_trigger_auto_save()
@@ -449,7 +479,10 @@ func handle_choice(choice_text: String) -> void:
 		_trigger_auto_save()
 		return
 
+	ui["narrative_box"].clear()
+	ui["narrative_box"].visible = true
 	ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]➤ %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, choice_text])
+	NarrativeManager.scroll_to_bottom(ui)
 	set_ui_locked(true); ui["live_thinking_box"].clear()
 	active_pending_task = {"type": "game_action", "content": choice_text}
 	_trigger_auto_save()
@@ -475,7 +508,7 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
 		if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = false
 		if ui.has("welcome_panel"): ui["welcome_panel"].visible = false
-		if ui.has("narrative_box"): ui["narrative_box"].visible = true
+		if ui.has("messages_scroll"): ui["messages_scroll"].visible = true
 		if ui.has("choices_container"): ui["choices_container"].visible = true
 		set_ui_locked(false)
 		refresh_choices()
@@ -524,6 +557,7 @@ func _on_clear_mode_pressed() -> void:
 	if story.current_mode == "game":
 		if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = true
 		if ui.has("welcome_panel"): ui["welcome_panel"].visible = true
+		if ui.has("messages_scroll"): ui["messages_scroll"].visible = false
 		if ui.has("narrative_box"): ui["narrative_box"].visible = false
 		if ui.has("choices_container"): ui["choices_container"].visible = false
 	_trigger_auto_save()
@@ -548,6 +582,8 @@ func _on_viewport_resized() -> void:
 		ui["root_margin"].add_theme_constant_override("margin_bottom", 8)
 
 	layout.update_layout(story.current_mode, quest.is_game_active, is_generating, quest, settings_drawer, rebuild_narrative)
+	if vendors_modal != null and vendors_modal.visible:
+		vendors_modal.resize_modal()
 
 func _update_fast_mode_btn_ui() -> void:
 	ui["fast_mode_btn"].text = "⚡ Быстро" if api.fast_mode else "🧠 С мыслями"
@@ -567,8 +603,22 @@ func set_mode(mode: String) -> void:
 	_trigger_auto_save()
 
 func rebuild_narrative() -> void:
-	NarrativeManager.render_log(ui["narrative_box"], story.get_active_log(), story.current_mode, layout.current_font_size)
+	NarrativeManager.render_messages(
+		ui,
+		story.get_active_log(),
+		story.current_mode,
+		layout.current_font_size,
+		_on_toggle_think_index,
+		func(_txt: String): show_toast("📋 Сообщение скопировано")
+	)
 	refresh_choices()
+
+func _on_toggle_think_index(idx: int) -> void:
+	var log_arr: Array = story.get_active_log()
+	if idx >= 0 and idx < log_arr.size():
+		log_arr[idx]["thinking_expanded"] = not bool(log_arr[idx].get("thinking_expanded", false))
+		rebuild_narrative()
+		_trigger_auto_save()
 
 func refresh_choices() -> void:
 	if choice_manager:
@@ -588,8 +638,11 @@ func _on_copy_all_pressed() -> void:
 	if sandbox_manager and sandbox_manager.is_active:
 		sandbox_manager.copy_current_content()
 		return
-	DisplayServer.clipboard_set(ui["narrative_box"].get_parsed_text())
-	show_toast("📋 Текст скопирован в буфер обмена!")
+	var transcript: String = NarrativeManager.build_plain_transcript(story.get_active_log(), story.current_mode)
+	if transcript == "" and ui.has("narrative_box"):
+		transcript = ui["narrative_box"].get_parsed_text()
+	DisplayServer.clipboard_set(transcript)
+	show_toast("📋 Весь диалог скопирован в буфер обмена!")
 
 func show_toast(text: String) -> void:
 	ui["live_status_label"].text = text
@@ -634,11 +687,24 @@ func _on_stream_status_changed(status_text: String, elapsed: float, tokens: int)
 
 func _on_token_received(delta: String) -> void:
 	if story.current_mode == "chat":
+		ui["narrative_box"].visible = true
 		ui["narrative_box"].append_text(CommonStyle.format_bbcode(delta))
+		NarrativeManager.scroll_to_bottom(ui)
 
 func _on_thinking_token_received(delta: String) -> void:
 	ui["live_thinking_toggle_btn"].visible = true
 	ui["live_thinking_box"].append_text(delta)
+func _on_open_vendors_pressed() -> void:
+	if settings_drawer != null and settings_drawer.is_open:
+		settings_drawer.close()
+	if vendors_modal != null:
+		vendors_modal.open_modal()
+
+func _on_vendor_applied(vendor: Dictionary, model_name: String) -> void:
+	if settings_drawer != null:
+		settings_drawer.apply_vendor_selection(vendor, model_name)
+	update_smartbar_ui()
+	show_toast("🔌 Активен: %s (%s)" % [str(vendor.get("name", "")), api.model_name])
 
 func _apply_window_icon() -> void:
 	if DisplayServer.get_name() == "headless":

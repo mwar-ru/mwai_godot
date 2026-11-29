@@ -7,9 +7,13 @@ var auth_type: String = "auto"
 var auth_token: String = ""
 var model_name: String = "qwen2.5:latest"
 var fast_mode: bool = true
+var request_timeout_sec: float = 0.0
 
-const CONNECTION_TIMEOUT_SEC: float = 12.0
-const REQUEST_TIMEOUT_SEC: float = 60.0
+const CONNECTION_TIMEOUT_SEC: float = 15.0
+const DEFAULT_CLOUD_TIMEOUT_SEC: float = 120.0
+const DEFAULT_LOCAL_TIMEOUT_SEC: float = 300.0
+const MIN_REQUEST_TIMEOUT_SEC: float = 15.0
+const MAX_REQUEST_TIMEOUT_SEC: float = 1800.0
 
 signal token_received(delta: String)
 signal thinking_token_received(delta: String)
@@ -17,38 +21,73 @@ signal stream_status_changed(status_text: String, elapsed_sec: float, token_coun
 signal stream_finished(narrative: String, thinking: String, stats: Dictionary)
 signal stream_error(error_message: String)
 
+static func is_local_host(host: String) -> bool:
+	var h: String = host.strip_edges().to_lower()
+	if h.begins_with("[") and h.ends_with("]"):
+		h = h.substr(1, h.length() - 2)
+	return h == "localhost" or h == "::1" or h == "0.0.0.0" or h.begins_with("127.") or h.begins_with("192.168.") or h.begins_with("10.") or h.begins_with("172.") or h.ends_with(".local")
+
+func get_effective_request_timeout(u: Dictionary = {}) -> float:
+	if request_timeout_sec >= MIN_REQUEST_TIMEOUT_SEC:
+		return clampf(request_timeout_sec, MIN_REQUEST_TIMEOUT_SEC, MAX_REQUEST_TIMEOUT_SEC)
+	var parsed: Dictionary = u if not u.is_empty() else _parse_url(base_url)
+	var h: String = str(parsed.get("host", ""))
+	return DEFAULT_LOCAL_TIMEOUT_SEC if is_local_host(h) else DEFAULT_CLOUD_TIMEOUT_SEC
+
 func detect_provider() -> String:
-	var host = base_url.to_lower()
-	if "api.f5ai.ru" in host: return "f5ai"
-	elif "api.anthropic.com" in host: return "anthropic"
-	elif "generativelanguage.googleapis.com" in host: return "gemini"
-	elif "openrouter.ai" in host: return "openai-compatible"
-	elif "api.deepseek.com" in host: return "openai-compatible"
-	elif "api.groq.com" in host: return "openai-compatible"
-	elif "api.together.xyz" in host: return "openai-compatible"
-	elif "api.mistral.ai" in host: return "openai-compatible"
-	elif "api.openai.com" in host: return "openai"
-	elif ":11434" in host or "ollama" in host: return "ollama"
+	var explicit: String = provider.strip_edges().to_lower()
+	if explicit != "" and explicit != "auto":
+		if explicit == "openai":
+			return "openai-compatible"
+		return explicit
+
+	var host: String = base_url.to_lower()
+	if "api.f5ai.ru" in host:
+		return "f5ai"
+	elif "api.anthropic.com" in host:
+		return "anthropic"
+	elif "generativelanguage.googleapis.com" in host:
+		return "gemini"
+	elif "openrouter.ai" in host:
+		return "openai-compatible"
+	elif "api.deepseek.com" in host:
+		return "openai-compatible"
+	elif "api.groq.com" in host:
+		return "openai-compatible"
+	elif "api.together.xyz" in host:
+		return "openai-compatible"
+	elif "api.mistral.ai" in host:
+		return "openai-compatible"
+	elif "api.openai.com" in host:
+		return "openai"
+	elif ":11434" in host or "ollama" in host:
+		return "ollama"
 	elif "localhost" in host or "127.0.0.1" in host or host.begins_with("http://192.168.") or host.begins_with("http://10.") or host.begins_with("http://172."):
 		return "ollama"
-	return "ollama"
+	return "openai-compatible"
+
+func _mask_endpoint(ep: String) -> String:
+	var re_key: RegEx = RegEx.create_from_string("([?&]key=)[^&]+")
+	if re_key != null:
+		return re_key.sub(ep, "$1***", true)
+	return ep
 
 func _parse_url(url: String) -> Dictionary:
-	var clean = url.strip_edges()
-	var is_ssl = clean.begins_with("https://")
-	var without_proto = clean.replace("https://", "").replace("http://", "")
-	var host_part = without_proto
-	var path_prefix = ""
-	var slash_pos = without_proto.find("/")
+	var clean: String = url.strip_edges()
+	var is_ssl: bool = clean.begins_with("https://")
+	var without_proto: String = clean.replace("https://", "").replace("http://", "")
+	var host_part: String = without_proto
+	var path_prefix: String = ""
+	var slash_pos: int = without_proto.find("/")
 	if slash_pos != -1:
 		host_part = without_proto.substr(0, slash_pos)
 		path_prefix = without_proto.substr(slash_pos)
 	path_prefix = path_prefix.rstrip("/")
 
-	var host = host_part
-	var port = 443 if is_ssl else 80
+	var host: String = host_part
+	var port: int = 443 if is_ssl else 80
 	if ":" in host_part:
-		var p = host_part.split(":")
+		var p: PackedStringArray = host_part.split(":")
 		host = p[0]
 		port = int(p[1])
 	elif not is_ssl and ("11434" in clean or host == "localhost"):
@@ -56,211 +95,305 @@ func _parse_url(url: String) -> Dictionary:
 	return {"is_ssl": is_ssl, "host": host, "port": port, "path_prefix": path_prefix}
 
 func _get_tls_options(u: Dictionary) -> TLSOptions:
-	if not u.is_ssl:
+	if not bool(u.get("is_ssl", false)):
 		return null
-	var h = u.host.to_lower()
+	var h: String = str(u.get("host", "")).to_lower()
 	if h == "localhost" or h == "127.0.0.1" or h.begins_with("192.168.") or h.begins_with("10.") or h.begins_with("172.") or h.ends_with(".local"):
 		return TLSOptions.client_unsafe()
 	return TLSOptions.client()
 
 func _get_headers(active_provider: String) -> PackedStringArray:
 	var h: Array[String] = [
-		"Content-Type: application/json", "Accept: application/json",
-		"User-Agent: Mozilla/5.0 mwar-AI-Playground/2.0"
+		"Content-Type: application/json",
+		"Accept: application/json",
+		"User-Agent: Mozilla/5.0 mwar-AI-Playground/0.4.1"
 	]
-	var tok = auth_token.strip_edges()
+	var tok: String = auth_token.strip_edges()
 	if tok != "":
 		match active_provider:
 			"anthropic":
 				h.append("x-api-key: " + tok)
 				h.append("anthropic-version: 2023-06-01")
-			"gemini": pass
+			"gemini":
+				pass
 			"f5ai":
 				h.append("X-Auth-Token: " + tok)
 			_:
 				h.append("Authorization: Bearer " + tok)
 	return PackedStringArray(h)
 
+func _ensure_has_user_message(msgs: Array, is_game: bool) -> void:
+	for m in msgs:
+		if m is Dictionary and str(m.get("role", "")) == "user" and str(m.get("content", "")).strip_edges() != "":
+			return
+	var fallback_prompt: String = "Выполни инструкцию выше и верни ответ строго в формате JSON." if is_game else "Продолжи."
+	msgs.append({"role": "user", "content": fallback_prompt})
+
+func _build_gemini_request(effective_msgs: Array, is_game: bool) -> Dictionary:
+	var contents: Array = []
+	var sys_parts: Array[String] = []
+	for m in effective_msgs:
+		if not (m is Dictionary):
+			continue
+		var role_str: String = str(m.get("role", "user"))
+		var text_str: String = str(m.get("content", "")).strip_edges()
+		if text_str == "":
+			continue
+		if role_str == "system":
+			sys_parts.append(text_str)
+		else:
+			var g_role: String = "model" if role_str == "assistant" else "user"
+			if contents.size() > 0 and str(contents[-1].get("role", "")) == g_role:
+				var prev_parts: Array = contents[-1]["parts"]
+				prev_parts[0]["text"] = str(prev_parts[0].get("text", "")) + "\n\n" + text_str
+			else:
+				contents.append({"role": g_role, "parts": [{"text": text_str}]})
+
+	if contents.is_empty():
+		var user_kick: String = "Выполни системную инструкцию и верни ответ строго в формате JSON." if is_game else "Привет."
+		contents.append({"role": "user", "parts": [{"text": user_kick}]})
+	elif str(contents[0].get("role", "")) == "model":
+		contents.insert(0, {"role": "user", "parts": [{"text": "Начни."}]})
+
+	var gen_cfg: Dictionary = {"temperature": 0.35 if is_game else 0.7}
+	if is_game:
+		gen_cfg["responseMimeType"] = "application/json"
+
+	var payload: Dictionary = {
+		"contents": contents,
+		"generationConfig": gen_cfg
+	}
+	if not sys_parts.is_empty():
+		payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(sys_parts)}]}
+	return payload
+
+func _build_anthropic_request(effective_msgs: Array, is_game: bool) -> Dictionary:
+	var sys_parts: Array[String] = []
+	var anth_msgs: Array = []
+	for m in effective_msgs:
+		if not (m is Dictionary):
+			continue
+		var role_str: String = str(m.get("role", "user"))
+		var text_str: String = str(m.get("content", "")).strip_edges()
+		if text_str == "":
+			continue
+		if role_str == "system":
+			sys_parts.append(text_str)
+		else:
+			var a_role: String = "assistant" if role_str == "assistant" else "user"
+			if anth_msgs.size() > 0 and str(anth_msgs[-1].get("role", "")) == a_role:
+				anth_msgs[-1]["content"] = str(anth_msgs[-1].get("content", "")) + "\n\n" + text_str
+			else:
+				anth_msgs.append({"role": a_role, "content": text_str})
+
+	if anth_msgs.is_empty():
+		var user_kick: String = "Выполни системную инструкцию и верни ответ строго в формате JSON." if is_game else "Продолжи."
+		anth_msgs.append({"role": "user", "content": user_kick})
+	elif str(anth_msgs[0].get("role", "")) == "assistant":
+		anth_msgs.insert(0, {"role": "user", "content": "Начни."})
+
+	var payload: Dictionary = {
+		"model": model_name,
+		"messages": anth_msgs,
+		"max_tokens": 4096,
+		"stream": true
+	}
+	if not sys_parts.is_empty():
+		payload["system"] = "\n\n".join(sys_parts)
+	return payload
+
 func _extract_delta(json: Dictionary) -> Dictionary:
-	var r_chunk = ""
-	var c_chunk = ""
-	if json.has("choices") and json["choices"].size() > 0:
-		var delta_obj = json["choices"][0].get("delta", json["choices"][0].get("message", {}))
-		r_chunk = delta_obj.get("reasoning_content", delta_obj.get("reasoning", ""))
-		c_chunk = delta_obj.get("content", "")
+	var r_chunk: String = ""
+	var c_chunk: String = ""
+	if json.has("choices") and json["choices"] is Array and json["choices"].size() > 0:
+		var ch0: Dictionary = json["choices"][0]
+		var delta_obj: Dictionary = ch0.get("delta", ch0.get("message", {}))
+		r_chunk = str(delta_obj.get("reasoning_content", delta_obj.get("reasoning", "")))
+		var raw_c: Variant = delta_obj.get("content", "")
+		c_chunk = str(raw_c) if raw_c != null else ""
 	elif json.has("message"):
-		var msg_obj = json["message"]
+		var msg_obj: Variant = json["message"]
 		if msg_obj is Dictionary:
-			r_chunk = msg_obj.get("thinking", "")
-			c_chunk = msg_obj.get("content", "")
+			r_chunk = str(msg_obj.get("thinking", ""))
+			c_chunk = str(msg_obj.get("content", ""))
 		elif msg_obj is String:
 			c_chunk = msg_obj
 	elif json.has("response"):
-		c_chunk = json["response"]
-	elif json.has("candidates") and json["candidates"].size() > 0:
-		var parts = json["candidates"][0].get("content", {}).get("parts", [])
-		for p in parts: c_chunk += p.get("text", "")
-	elif json.get("type") == "content_block_delta":
-		c_chunk = json.get("delta", {}).get("text", "")
+		c_chunk = str(json["response"])
+	elif json.has("candidates") and json["candidates"] is Array and json["candidates"].size() > 0:
+		var cand0: Dictionary = json["candidates"][0]
+		var content_obj: Dictionary = cand0.get("content", {})
+		var parts: Array = content_obj.get("parts", [])
+		for p in parts:
+			if p is Dictionary:
+				if bool(p.get("thought", false)):
+					r_chunk += str(p.get("text", ""))
+				else:
+					c_chunk += str(p.get("text", ""))
+	elif str(json.get("type", "")) == "content_block_delta":
+		var d: Dictionary = json.get("delta", {})
+		if str(d.get("type", "")) == "thinking_delta":
+			r_chunk = str(d.get("thinking", ""))
+		else:
+			c_chunk = str(d.get("text", ""))
 	return {"r": r_chunk, "c": c_chunk}
 
 func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool, state: Dictionary) -> void:
-	state.stream_parsed_any = true
-	var delta = _extract_delta(json)
-	var r_chunk = delta.r
-	var c_chunk = delta.c
+	state["stream_parsed_any"] = true
+	var delta: Dictionary = _extract_delta(json)
+	var r_chunk: String = str(delta.get("r", ""))
+	var c_chunk: String = str(delta.get("c", ""))
 
 	if r_chunk != "":
-		state.is_in_reasoning_field = true
-		state.thinking_tokens += int(ceil(r_chunk.length() / 3.0))
+		state["is_in_reasoning_field"] = true
+		state["thinking_tokens"] = int(state["thinking_tokens"]) + int(ceil(r_chunk.length() / 3.0))
 		if not req_fast_mode:
-			state.thinking_text += r_chunk
+			state["thinking_text"] = str(state["thinking_text"]) + r_chunk
 			thinking_token_received.emit(r_chunk)
 
 	if c_chunk != "":
-		if state.is_in_reasoning_field:
-			state.is_in_reasoning_field = false
-			if state.thinking_end_time == 0: state.thinking_end_time = Time.get_ticks_msec()
+		if bool(state["is_in_reasoning_field"]):
+			state["is_in_reasoning_field"] = false
+			if int(state["thinking_end_time"]) == 0:
+				state["thinking_end_time"] = Time.get_ticks_msec()
 
-		if state.content_start_time == 0 and not state.is_in_think_tag:
-			state.content_start_time = Time.get_ticks_msec()
+		if int(state["content_start_time"]) == 0 and not bool(state["is_in_think_tag"]):
+			state["content_start_time"] = Time.get_ticks_msec()
 
 		if "<think>" in c_chunk:
-			state.is_in_think_tag = true
-			var parts = c_chunk.split("<think>", false, 1)
+			state["is_in_think_tag"] = true
+			var parts: PackedStringArray = c_chunk.split("<think>", false, 1)
 			c_chunk = parts[1] if parts.size() > 1 else ""
 
-		if state.is_in_think_tag:
+		if bool(state["is_in_think_tag"]):
 			if "</think>" in c_chunk:
-				var parts = c_chunk.split("</think>", false, 1)
-				var th_part = parts[0]
-				var post_part = parts[1] if parts.size() > 1 else ""
+				var parts: PackedStringArray = c_chunk.split("</think>", false, 1)
+				var th_part: String = parts[0]
+				var post_part: String = parts[1] if parts.size() > 1 else ""
 
-				state.thinking_tokens += int(ceil(th_part.length() / 3.0))
+				state["thinking_tokens"] = int(state["thinking_tokens"]) + int(ceil(th_part.length() / 3.0))
 				if not req_fast_mode:
-					state.thinking_text += th_part
+					state["thinking_text"] = str(state["thinking_text"]) + th_part
 					thinking_token_received.emit(th_part)
 
-				state.is_in_think_tag = false
-				if state.thinking_end_time == 0: state.thinking_end_time = Time.get_ticks_msec()
+				state["is_in_think_tag"] = false
+				if int(state["thinking_end_time"]) == 0:
+					state["thinking_end_time"] = Time.get_ticks_msec()
 				c_chunk = post_part
 			else:
-				state.thinking_tokens += int(ceil(c_chunk.length() / 3.0))
+				state["thinking_tokens"] = int(state["thinking_tokens"]) + int(ceil(c_chunk.length() / 3.0))
 				if not req_fast_mode:
-					state.thinking_text += c_chunk
+					state["thinking_text"] = str(state["thinking_text"]) + c_chunk
 					thinking_token_received.emit(c_chunk)
 				c_chunk = ""
 
 		if c_chunk != "":
-			state.narrative_text += c_chunk
-			state.content_tokens += int(ceil(c_chunk.length() / 3.0))
+			state["narrative_text"] = str(state["narrative_text"]) + c_chunk
+			state["content_tokens"] = int(state["content_tokens"]) + int(ceil(c_chunk.length() / 3.0))
 			if not is_game:
 				token_received.emit(c_chunk)
 
-	var usage = json.get("usage", {})
-	if usage.has("prompt_tokens"): state.prompt_tokens = usage["prompt_tokens"]
-	elif json.has("prompt_eval_count"): state.prompt_tokens = json["prompt_eval_count"]
-	if json.has("eval_count"): state.content_tokens = json["eval_count"]
+	var usage: Variant = json.get("usage", {})
+	if usage is Dictionary:
+		if usage.has("prompt_tokens"):
+			state["prompt_tokens"] = int(usage["prompt_tokens"])
+	var usage_meta: Variant = json.get("usageMetadata", {})
+	if usage_meta is Dictionary:
+		if usage_meta.has("promptTokenCount"):
+			state["prompt_tokens"] = int(usage_meta["promptTokenCount"])
+		if usage_meta.has("candidatesTokenCount"):
+			state["content_tokens"] = int(usage_meta["candidatesTokenCount"])
+	if json.has("prompt_eval_count"):
+		state["prompt_tokens"] = int(json["prompt_eval_count"])
+	if json.has("eval_count"):
+		state["content_tokens"] = int(json["eval_count"])
 
 func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 	var req_fast_mode: bool = fast_mode
-	var active_prov = detect_provider()
-	var u = _parse_url(base_url)
-	var client = HTTPClient.new()
-	var err = client.connect_to_host(u.host, u.port, _get_tls_options(u))
+	var active_prov: String = detect_provider()
+	var u: Dictionary = _parse_url(base_url)
+	var client: HTTPClient = HTTPClient.new()
+	var err: int = client.connect_to_host(str(u["host"]), int(u["port"]), _get_tls_options(u))
 	if err != OK:
-		stream_error.emit("Ошибка подключения к %s:%d (код %d)" % [u.host, u.port, err])
+		stream_error.emit("Ошибка подключения к %s:%d (код %d)" % [str(u["host"]), int(u["port"]), err])
 		client.close()
 		return
 
-	var conn_start = Time.get_ticks_msec()
+	var conn_start: int = Time.get_ticks_msec()
 	while client.get_status() == HTTPClient.STATUS_CONNECTING or client.get_status() == HTTPClient.STATUS_RESOLVING:
 		client.poll()
 		if (Time.get_ticks_msec() - conn_start) / 1000.0 > CONNECTION_TIMEOUT_SEC:
-			stream_error.emit("Таймаут соединения с %s:%d" % [u.host, u.port])
+			stream_error.emit("Таймаут соединения с %s:%d" % [str(u["host"]), int(u["port"])])
 			client.close()
 			return
 		await tree.process_frame
 
 	if client.get_status() != HTTPClient.STATUS_CONNECTED:
-		stream_error.emit("Сбой соединения с %s (Статус %d)" % [u.host, client.get_status()])
+		stream_error.emit("Сбой соединения с %s (Статус %d)" % [str(u["host"]), client.get_status()])
 		client.close()
 		return
 
-	var endpoint = ""
-	var payload_dict = {}
-	var effective_msgs = messages.duplicate(true)
+	var endpoint: String = ""
+	var payload_dict: Dictionary = {}
+	var effective_msgs: Array = messages.duplicate(true)
 
-	if req_fast_mode:
-		var sys_found = false
+	if req_fast_mode and active_prov != "gemini" and active_prov != "anthropic":
+		var sys_found: bool = false
 		for m in effective_msgs:
-			if m.get("role") == "system":
-				m["content"] = "/no_think\nRespond directly. Do not reason.\n" + m["content"]
+			if m is Dictionary and str(m.get("role", "")) == "system":
+				m["content"] = "/no_think\nRespond directly. Do not reason.\n" + str(m.get("content", ""))
 				sys_found = true
 				break
 		if not sys_found:
 			effective_msgs.insert(0, {"role": "system", "content": "/no_think\nRespond directly. Do not reason."})
 
+	var path_prefix: String = str(u.get("path_prefix", ""))
+
 	match active_prov:
 		"ollama":
-			var ollama_path = u.path_prefix.trim_suffix("/v1")
+			_ensure_has_user_message(effective_msgs, is_game)
+			var ollama_path: String = path_prefix.trim_suffix("/v1")
 			endpoint = ollama_path + "/api/chat"
 			payload_dict = {
 				"model": model_name,
 				"messages": effective_msgs,
 				"stream": true,
-				"options": {"temperature": 0.7, "num_ctx": 32768}
+				"options": {"temperature": 0.35 if is_game else 0.7, "num_ctx": 16384}
 			}
+			if is_game:
+				payload_dict["format"] = "json"
 			if req_fast_mode:
 				payload_dict["think"] = false
 				payload_dict["options"]["think"] = false
 		"f5ai":
-			endpoint = u.path_prefix + "/chat/completions"
+			_ensure_has_user_message(effective_msgs, is_game)
+			endpoint = path_prefix + "/chat/completions"
 			payload_dict = {
 				"model": model_name,
 				"messages": effective_msgs,
-				"temperature": 0.7
+				"temperature": 0.4 if is_game else 0.7
 			}
 		"anthropic":
-			endpoint = u.path_prefix + "/v1/messages"
-			var system_prompt = ""
-			var anth_msgs = []
-			for m in effective_msgs:
-				if m.get("role") == "system":
-					system_prompt += m.get("content", "") + "\n"
-				else:
-					anth_msgs.append({"role": m.get("role", "user"), "content": m.get("content", "")})
-			payload_dict = {
-				"model": model_name,
-				"messages": anth_msgs,
-				"max_tokens": 4096,
-				"stream": true
-			}
-			if system_prompt.strip_edges() != "":
-				payload_dict["system"] = system_prompt.strip_edges()
+			endpoint = path_prefix.trim_suffix("/v1") + "/v1/messages"
+			payload_dict = _build_anthropic_request(effective_msgs, is_game)
 		"gemini":
-			endpoint = u.path_prefix + "/v1beta/models/" + model_name + ":streamGenerateContent?alt=sse"
+			var clean_model: String = model_name.strip_edges()
+			if clean_model.begins_with("models/"):
+				clean_model = clean_model.substr(7)
+			endpoint = path_prefix.trim_suffix("/v1beta").trim_suffix("/v1") + "/v1beta/models/" + clean_model + ":streamGenerateContent?alt=sse"
 			if auth_token.strip_edges() != "":
 				endpoint += "&key=" + auth_token.strip_edges().uri_encode()
-			var contents = []
-			var sys_instruction = ""
-			for m in effective_msgs:
-				if m.get("role") == "system":
-					sys_instruction += m.get("content", "") + "\n"
-				else:
-					var g_role = "model" if m.get("role") == "assistant" else "user"
-					contents.append({"role": g_role, "parts": [{"text": m.get("content", "")}]})
-			payload_dict = {"contents": contents, "generationConfig": {"temperature": 0.7}}
-			if sys_instruction.strip_edges() != "":
-				payload_dict["systemInstruction"] = {"parts": [{"text": sys_instruction.strip_edges()}]}
+			payload_dict = _build_gemini_request(effective_msgs, is_game)
 		_:
-			endpoint = u.path_prefix + "/chat/completions"
-			if not endpoint.begins_with("/"): endpoint = "/" + endpoint
+			_ensure_has_user_message(effective_msgs, is_game)
+			endpoint = path_prefix + "/chat/completions"
+			if not endpoint.begins_with("/"):
+				endpoint = "/" + endpoint
 			payload_dict = {
 				"model": model_name,
 				"messages": effective_msgs,
 				"stream": true,
-				"temperature": 0.7,
+				"temperature": 0.4 if is_game else 0.7,
 				"stream_options": {"include_usage": true}
 			}
 			if req_fast_mode:
@@ -268,87 +401,92 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 
 	err = client.request(HTTPClient.METHOD_POST, endpoint, _get_headers(active_prov), JSON.stringify(payload_dict))
 	if err != OK:
-		stream_error.emit("Ошибка запроса на %s (код %d)" % [endpoint, err])
+		stream_error.emit("Ошибка запроса на %s (код %d)" % [_mask_endpoint(endpoint), err])
 		client.close()
 		return
 
-	var start_time = Time.get_ticks_msec()
+	var req_timeout: float = get_effective_request_timeout(u)
+	var start_time: int = Time.get_ticks_msec()
 	while client.get_status() == HTTPClient.STATUS_REQUESTING:
 		client.poll()
-		var elapsed = (Time.get_ticks_msec() - start_time) / 1000.0
-		if elapsed > REQUEST_TIMEOUT_SEC:
-			stream_error.emit("Таймаут ответа сервера (%.0fs)" % REQUEST_TIMEOUT_SEC)
+		var elapsed: float = (Time.get_ticks_msec() - start_time) / 1000.0
+		if elapsed > req_timeout:
+			stream_error.emit("Таймаут ответа сервера (%.0fs). Увеличьте таймаут в «🔌 Провайдеры» или настройках." % req_timeout)
 			client.close()
 			return
-		var wait_text = "⏳ Ожидание ответа..." if not is_game else "⏳ Ожидание мастера..."
+		var wait_text: String = "⏳ Ожидание ответа..." if not is_game else "⏳ Ожидание мастера..."
 		stream_status_changed.emit(wait_text, elapsed, 0)
 		await tree.process_frame
 
-	var response_code = client.get_response_code()
+	var response_code: int = client.get_response_code()
 	if response_code >= 400:
-		var err_body = ""
+		var err_body: String = ""
 		while client.get_status() == HTTPClient.STATUS_BODY:
 			client.poll()
-			var chunk = client.read_response_body_chunk()
-			if chunk.size() > 0: err_body += chunk.get_string_from_utf8()
+			var chunk: PackedByteArray = client.read_response_body_chunk()
+			if chunk.size() > 0:
+				err_body += chunk.get_string_from_utf8()
 			await tree.process_frame
 		client.close()
-		stream_error.emit("HTTP %d от %s: %s" % [response_code, endpoint, err_body.strip_edges()])
+		stream_error.emit("HTTP %d от %s: %s" % [response_code, _mask_endpoint(endpoint), err_body.strip_edges()])
 		return
 
-	var state = {
+	var state: Dictionary = {
 		"thinking_tokens": 0, "content_tokens": 0, "prompt_tokens": 0,
 		"thinking_end_time": 0, "content_start_time": 0,
 		"stream_parsed_any": false, "is_in_think_tag": false, "is_in_reasoning_field": false,
 		"narrative_text": "", "thinking_text": ""
 	}
-	var raw_stream = ""
-	var buffer = ""
-	var last_chunk_time = Time.get_ticks_msec()
+	var raw_stream: String = ""
+	var buffer: String = ""
+	var last_chunk_time: int = Time.get_ticks_msec()
 
 	while client.get_status() == HTTPClient.STATUS_BODY:
 		client.poll()
-		var chunk = client.read_response_body_chunk()
+		var chunk: PackedByteArray = client.read_response_body_chunk()
 		if chunk.size() > 0:
 			last_chunk_time = Time.get_ticks_msec()
-			var chunk_str = chunk.get_string_from_utf8()
+			var chunk_str: String = chunk.get_string_from_utf8()
 			raw_stream += chunk_str
 			buffer += chunk_str
 
-			var lines = buffer.split("\n")
+			var lines: PackedStringArray = buffer.split("\n")
 			buffer = lines[-1]
 
 			for i in range(lines.size() - 1):
-				var line = lines[i].strip_edges()
+				var line: String = lines[i].strip_edges()
 				if line == "" or line == "data: [DONE]" or line == "[DONE]":
 					continue
 
-				var raw_json = ""
-				if line.begins_with("data:"): raw_json = line.substr(5).strip_edges()
-				elif line.begins_with("{") and line.ends_with("}"): raw_json = line
+				var raw_json: String = ""
+				if line.begins_with("data:"):
+					raw_json = line.substr(5).strip_edges()
+				elif line.begins_with("{") and line.ends_with("}"):
+					raw_json = line
 
-				if raw_json == "" or raw_json == "[DONE]": continue
+				if raw_json == "" or raw_json == "[DONE]":
+					continue
 
-				var json = JSON.parse_string(raw_json)
+				var json: Variant = JSON.parse_string(raw_json)
 				if json is Dictionary:
-					_process_stream_chunk(json, req_fast_mode, is_game, state)
+					_process_stream_chunk(json as Dictionary, req_fast_mode, is_game, state)
 
-		var elapsed = (Time.get_ticks_msec() - start_time) / 1000.0
-		var total_cur = state.thinking_tokens + state.content_tokens
-		var is_thinking_now = state.is_in_reasoning_field or state.is_in_think_tag
+		var elapsed: float = (Time.get_ticks_msec() - start_time) / 1000.0
+		var total_cur: int = int(state["thinking_tokens"]) + int(state["content_tokens"])
+		var is_thinking_now: bool = bool(state["is_in_reasoning_field"]) or bool(state["is_in_think_tag"])
 
 		if total_cur == 0:
-			var w_txt = "⏳ Ожидание ответа..." if not is_game else "⏳ Просчёт ситуации мастером..."
+			var w_txt: String = "⏳ Ожидание ответа..." if not is_game else "⏳ Просчёт ситуации мастером..."
 			stream_status_changed.emit(w_txt, elapsed, 0)
 		elif is_thinking_now and not req_fast_mode:
-			var th_txt = "💭 Размышление..." if not is_game else "💭 Мастер обдумывает ход..."
-			stream_status_changed.emit(th_txt, elapsed, state.thinking_tokens)
+			var th_txt: String = "💭 Размышление..." if not is_game else "💭 Мастер обдумывает ход..."
+			stream_status_changed.emit(th_txt, elapsed, int(state["thinking_tokens"]))
 		else:
-			var ans_txt = "✍️ Печатает..." if not is_game else "✍️ Формирование сцены..."
+			var ans_txt: String = "✍️ Печатает..." if not is_game else "✍️ Формирование сцены..."
 			stream_status_changed.emit(ans_txt, elapsed, total_cur)
 
-		if (Time.get_ticks_msec() - last_chunk_time) / 1000.0 > REQUEST_TIMEOUT_SEC:
-			stream_error.emit("Таймаут ожидания потока данных (%.0fs)" % REQUEST_TIMEOUT_SEC)
+		if (Time.get_ticks_msec() - last_chunk_time) / 1000.0 > req_timeout:
+			stream_error.emit("Таймаут ожидания потока данных (%.0fs). Увеличьте таймаут в «🔌 Провайдеры» или настройках." % req_timeout)
 			client.close()
 			return
 		await tree.process_frame
@@ -356,81 +494,96 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 	client.close()
 
 	if buffer.strip_edges() != "":
-		var line = buffer.strip_edges()
-		var raw_json = ""
-		if line.begins_with("data:"): raw_json = line.substr(5).strip_edges()
-		elif line.begins_with("{") and line.ends_with("}"): raw_json = line
+		var line: String = buffer.strip_edges()
+		var raw_json: String = ""
+		if line.begins_with("data:"):
+			raw_json = line.substr(5).strip_edges()
+		elif line.begins_with("{") and line.ends_with("}"):
+			raw_json = line
 
 		if raw_json != "" and raw_json != "[DONE]":
-			var json = JSON.parse_string(raw_json)
+			var json: Variant = JSON.parse_string(raw_json)
 			if json is Dictionary:
-				_process_stream_chunk(json, req_fast_mode, is_game, state)
+				_process_stream_chunk(json as Dictionary, req_fast_mode, is_game, state)
 
-	if not state.stream_parsed_any and raw_stream.strip_edges() != "":
-		var trimmed = raw_stream.strip_edges()
-		if trimmed.begins_with("{") and trimmed.ends_with("}"):
-			var json = JSON.parse_string(trimmed)
-			if json is Dictionary:
-				if json.has("error"):
-					stream_error.emit("Ошибка API: " + str(json["error"]))
-					return
-				var extracted = _extract_delta(json).c
-				if extracted == "" and json.has("choices") and json["choices"].size() > 0:
-					extracted = json["choices"][0].get("message", {}).get("content", "")
-				if extracted != "":
-					state.narrative_text = extracted
-					state.content_tokens = int(ceil(state.narrative_text.length() / 3.0))
-					if not is_game: token_received.emit(state.narrative_text)
-				var usage = json.get("usage", {})
-				if usage.has("prompt_tokens"): state.prompt_tokens = usage["prompt_tokens"]
+	if not bool(state["stream_parsed_any"]) and raw_stream.strip_edges() != "":
+		var trimmed: String = raw_stream.strip_edges()
+		var parsed_fb: Variant = JSON.parse_string(trimmed)
+		if parsed_fb is Dictionary:
+			var json_fb: Dictionary = parsed_fb
+			if json_fb.has("error"):
+				stream_error.emit("Ошибка API: " + str(json_fb["error"]))
+				return
+			var extracted: String = str(_extract_delta(json_fb).get("c", ""))
+			if extracted == "" and json_fb.has("choices") and json_fb["choices"] is Array and json_fb["choices"].size() > 0:
+				extracted = str(json_fb["choices"][0].get("message", {}).get("content", ""))
+			if extracted != "":
+				state["narrative_text"] = extracted
+				state["content_tokens"] = int(ceil(extracted.length() / 3.0))
+				if not is_game:
+					token_received.emit(extracted)
+			var usage_fb: Variant = json_fb.get("usage", {})
+			if usage_fb is Dictionary and usage_fb.has("prompt_tokens"):
+				state["prompt_tokens"] = int(usage_fb["prompt_tokens"])
+		elif parsed_fb is Array:
+			for item in parsed_fb:
+				if item is Dictionary:
+					_process_stream_chunk(item as Dictionary, req_fast_mode, is_game, state)
 
-	var end_time = Time.get_ticks_msec()
-	var total_sec = (end_time - start_time) / 1000.0
+	var end_time: int = Time.get_ticks_msec()
+	var total_sec: float = (end_time - start_time) / 1000.0
 
-	var extracted_think = LLMJsonParser.extract_think_tag(state.narrative_text)
+	var narrative_str: String = str(state["narrative_text"])
+	var thinking_str: String = str(state["thinking_text"])
+	var extracted_think: String = LLMJsonParser.extract_think_tag(narrative_str)
 	if extracted_think != "":
-		if not req_fast_mode and state.thinking_text == "":
-			state.thinking_text = extracted_think
-		state.narrative_text = LLMJsonParser.strip_think_tag(state.narrative_text)
+		if not req_fast_mode and thinking_str == "":
+			thinking_str = extracted_think
+		narrative_str = LLMJsonParser.strip_think_tag(narrative_str)
 
 	if req_fast_mode:
-		state.thinking_text = ""
-		state.thinking_tokens = 0
+		thinking_str = ""
+		state["thinking_tokens"] = 0
 
-	if state.prompt_tokens == 0:
+	if int(state["prompt_tokens"]) == 0:
+		var est_prompt: int = 0
 		for m in effective_msgs:
-			state.prompt_tokens += int(ceil(str(m.get("content", "")).length() / 3.0))
+			if m is Dictionary:
+				est_prompt += int(ceil(str(m.get("content", "")).length() / 3.0))
+		state["prompt_tokens"] = est_prompt
 
-	var thinking_sec = 0.0
-	var content_sec = total_sec
-	if state.thinking_tokens > 0:
-		if state.thinking_end_time == 0: state.thinking_end_time = state.content_start_time if state.content_start_time > 0 else end_time
-		thinking_sec = (state.thinking_end_time - start_time) / 1000.0
+	var thinking_sec: float = 0.0
+	var content_sec: float = total_sec
+	if int(state["thinking_tokens"]) > 0:
+		var th_end: int = int(state["thinking_end_time"])
+		if th_end == 0:
+			th_end = int(state["content_start_time"]) if int(state["content_start_time"]) > 0 else end_time
+		thinking_sec = (th_end - start_time) / 1000.0
 		content_sec = max(0.0, total_sec - thinking_sec)
 
-	var total_tokens = state.thinking_tokens + state.content_tokens
-	if total_tokens == 0 and state.narrative_text.strip_edges() != "":
-		state.content_tokens = int(ceil(state.narrative_text.length() / 3.0))
-		total_tokens = state.content_tokens
+	var total_tokens: int = int(state["thinking_tokens"]) + int(state["content_tokens"])
+	if total_tokens == 0 and narrative_str.strip_edges() != "":
+		state["content_tokens"] = int(ceil(narrative_str.length() / 3.0))
+		total_tokens = int(state["content_tokens"])
 
-	var stats_dict = {
-		"content_tokens": state.content_tokens, "content_time": content_sec,
-		"thinking_tokens": state.thinking_tokens, "thinking_time": thinking_sec,
-		"total_tokens": total_tokens, "total_time": total_sec, "prompt_tokens": state.prompt_tokens
+	var stats_dict: Dictionary = {
+		"content_tokens": int(state["content_tokens"]), "content_time": content_sec,
+		"thinking_tokens": int(state["thinking_tokens"]), "thinking_time": thinking_sec,
+		"total_tokens": total_tokens, "total_time": total_sec, "prompt_tokens": int(state["prompt_tokens"])
 	}
-	stream_finished.emit(state.narrative_text.strip_edges(), state.thinking_text, stats_dict)
+	stream_finished.emit(narrative_str.strip_edges(), thinking_str, stats_dict)
 
 func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: Callable) -> Dictionary:
 	var req_fast_mode: bool = fast_mode
-	var active_prov = detect_provider()
-	var u = _parse_url(base_url)
-	var client = HTTPClient.new()
-	var err = client.connect_to_host(u.host, u.port, _get_tls_options(u))
-	if err != OK: 
+	var active_prov: String = detect_provider()
+	var u: Dictionary = _parse_url(base_url)
+	var client: HTTPClient = HTTPClient.new()
+	var err: int = client.connect_to_host(str(u["host"]), int(u["port"]), _get_tls_options(u))
+	if err != OK:
 		client.close()
 		return {"error": "Connection error"}
 
-	var conn_start = Time.get_ticks_msec()
+	var conn_start: int = Time.get_ticks_msec()
 	while client.get_status() == HTTPClient.STATUS_CONNECTING or client.get_status() == HTTPClient.STATUS_RESOLVING:
 		client.poll()
 		if (Time.get_ticks_msec() - conn_start) / 1000.0 > CONNECTION_TIMEOUT_SEC:
@@ -442,194 +595,247 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 		client.close()
 		return {"error": "Connect failed"}
 
-	var effective_msgs = messages.duplicate(true)
-	if req_fast_mode:
-		var sys_found = false
+	var effective_msgs: Array = messages.duplicate(true)
+	if req_fast_mode and active_prov != "gemini" and active_prov != "anthropic":
+		var sys_found: bool = false
 		for m in effective_msgs:
-			if m.get("role") == "system":
-				m["content"] = "/no_think\nRespond directly. Do not reason.\n" + m["content"]
+			if m is Dictionary and str(m.get("role", "")) == "system":
+				m["content"] = "/no_think\nRespond directly. Do not reason.\n" + str(m.get("content", ""))
 				sys_found = true
 				break
 		if not sys_found:
 			effective_msgs.insert(0, {"role": "system", "content": "/no_think\nRespond directly. Do not reason."})
 
-	var endpoint = u.path_prefix + "/chat/completions"
-	var payload = {
-		"model": model_name,
-		"messages": effective_msgs,
-		"temperature": 0.6
-	}
+	var path_prefix: String = str(u.get("path_prefix", ""))
+	var endpoint: String = path_prefix + "/chat/completions"
+	var payload: Dictionary = {}
 
-	if req_fast_mode:
-		payload["think"] = false
-
-	if active_prov == "ollama":
-		var ollama_path = u.path_prefix.trim_suffix("/v1")
-		endpoint = ollama_path + "/api/chat"
-		payload["stream"] = true
-		if req_fast_mode:
-			payload["options"] = {"think": false}
-	elif active_prov != "f5ai":
-		payload["stream"] = true
+	match active_prov:
+		"gemini":
+			var clean_model: String = model_name.strip_edges()
+			if clean_model.begins_with("models/"):
+				clean_model = clean_model.substr(7)
+			endpoint = path_prefix.trim_suffix("/v1beta").trim_suffix("/v1") + "/v1beta/models/" + clean_model + ":streamGenerateContent?alt=sse"
+			if auth_token.strip_edges() != "":
+				endpoint += "&key=" + auth_token.strip_edges().uri_encode()
+			payload = _build_gemini_request(effective_msgs, true)
+		"anthropic":
+			endpoint = path_prefix.trim_suffix("/v1") + "/v1/messages"
+			payload = _build_anthropic_request(effective_msgs, true)
+		"ollama":
+			_ensure_has_user_message(effective_msgs, true)
+			var ollama_path: String = path_prefix.trim_suffix("/v1")
+			endpoint = ollama_path + "/api/chat"
+			payload = {
+				"model": model_name,
+				"messages": effective_msgs,
+				"stream": true,
+				"format": "json",
+				"options": {"temperature": 0.4, "num_ctx": 16384}
+			}
+			if req_fast_mode:
+				payload["think"] = false
+				payload["options"]["think"] = false
+		"f5ai":
+			_ensure_has_user_message(effective_msgs, true)
+			endpoint = path_prefix + "/chat/completions"
+			payload = {
+				"model": model_name,
+				"messages": effective_msgs,
+				"temperature": 0.5
+			}
+		_:
+			_ensure_has_user_message(effective_msgs, true)
+			endpoint = path_prefix + "/chat/completions"
+			if not endpoint.begins_with("/"):
+				endpoint = "/" + endpoint
+			payload = {
+				"model": model_name,
+				"messages": effective_msgs,
+				"temperature": 0.5,
+				"stream": true
+			}
+			if req_fast_mode:
+				payload["think"] = false
 
 	err = client.request(HTTPClient.METHOD_POST, endpoint, _get_headers(active_prov), JSON.stringify(payload))
-	if err != OK: 
+	if err != OK:
 		client.close()
-		return {"error": "Request failed"}
+		return {"error": "Request failed on %s" % _mask_endpoint(endpoint)}
 
-	var start_time = Time.get_ticks_msec()
+	var req_timeout: float = get_effective_request_timeout(u)
+	var start_time: int = Time.get_ticks_msec()
 	while client.get_status() == HTTPClient.STATUS_REQUESTING:
 		client.poll()
-		var elapsed = (Time.get_ticks_msec() - start_time) / 1000.0
-		if elapsed > REQUEST_TIMEOUT_SEC:
+		var elapsed: float = (Time.get_ticks_msec() - start_time) / 1000.0
+		if elapsed > req_timeout:
 			client.close()
-			return {"error": "Request timeout"}
+			return {"error": "Таймаут ответа сервера (%.0fs)" % req_timeout}
 		on_progress.call(elapsed, 0)
 		await tree.process_frame
 
-	var response_code = client.get_response_code()
+	var response_code: int = client.get_response_code()
 	if response_code >= 400:
-		var err_body = ""
+		var err_body: String = ""
 		while client.get_status() == HTTPClient.STATUS_BODY:
 			client.poll()
-			var err_chunk = client.read_response_body_chunk()
-			if err_chunk.size() > 0: err_body += err_chunk.get_string_from_utf8()
+			var err_chunk: PackedByteArray = client.read_response_body_chunk()
+			if err_chunk.size() > 0:
+				err_body += err_chunk.get_string_from_utf8()
 			await tree.process_frame
 		client.close()
-		return {"error": "HTTP %d: %s" % [response_code, err_body.strip_edges()]}
+		return {"error": "HTTP %d от %s: %s" % [response_code, _mask_endpoint(endpoint), err_body.strip_edges()]}
 
-	var full_text = ""
-	var tokens = 0
-	var buffer = ""
-	var last_chunk_time = Time.get_ticks_msec()
+	var full_text: String = ""
+	var tokens: int = 0
+	var buffer: String = ""
+	var last_chunk_time: int = Time.get_ticks_msec()
 
 	while client.get_status() == HTTPClient.STATUS_BODY:
 		client.poll()
-		var chunk = client.read_response_body_chunk()
+		var chunk: PackedByteArray = client.read_response_body_chunk()
 		if chunk.size() > 0:
 			last_chunk_time = Time.get_ticks_msec()
-			var s = chunk.get_string_from_utf8()
+			var s: String = chunk.get_string_from_utf8()
 			buffer += s
-			var lines = buffer.split("\n")
+			var lines: PackedStringArray = buffer.split("\n")
 			buffer = lines[-1]
 			for i in range(lines.size() - 1):
-				var line = lines[i].strip_edges()
-				if line == "" or line == "data: [DONE]" or line == "[DONE]": continue
-				var raw_json = ""
-				if line.begins_with("data:"): raw_json = line.substr(5).strip_edges()
-				elif line.begins_with("{") and line.ends_with("}"): raw_json = line
-				if raw_json == "" or raw_json == "[DONE]": continue
+				var line: String = lines[i].strip_edges()
+				if line == "" or line == "data: [DONE]" or line == "[DONE]":
+					continue
+				var raw_json: String = ""
+				if line.begins_with("data:"):
+					raw_json = line.substr(5).strip_edges()
+				elif line.begins_with("{") and line.ends_with("}"):
+					raw_json = line
+				if raw_json == "" or raw_json == "[DONE]":
+					continue
 
-				var json = JSON.parse_string(raw_json)
+				var json: Variant = JSON.parse_string(raw_json)
 				if json is Dictionary:
-					var delta = _extract_delta(json).c
-					if delta != "":
-						full_text += delta
-						tokens += int(ceil(delta.length() / 3.0))
+					var delta_txt: String = str(_extract_delta(json as Dictionary).get("c", ""))
+					if delta_txt != "":
+						full_text += delta_txt
+						tokens += int(ceil(delta_txt.length() / 3.0))
 
-		var elapsed = (Time.get_ticks_msec() - start_time) / 1000.0
-		if (Time.get_ticks_msec() - last_chunk_time) / 1000.0 > REQUEST_TIMEOUT_SEC:
+		var elapsed: float = (Time.get_ticks_msec() - start_time) / 1000.0
+		if (Time.get_ticks_msec() - last_chunk_time) / 1000.0 > req_timeout:
 			client.close()
-			return {"error": "Stream timeout"}
+			return {"error": "Таймаут потока данных (%.0fs)" % req_timeout}
 		on_progress.call(elapsed, tokens)
 		await tree.process_frame
 
 	client.close()
 
 	if full_text == "" and buffer.strip_edges() != "":
-		var trimmed = buffer.strip_edges()
+		var trimmed: String = buffer.strip_edges()
 		if trimmed.begins_with("{") and trimmed.ends_with("}"):
-			var json = JSON.parse_string(trimmed)
-			if json is Dictionary:
-				full_text = _extract_delta(json).c
-				if full_text == "" and json.has("choices") and json["choices"].size() > 0:
-					full_text = json["choices"][0].get("message", {}).get("content", "")
+			var json_tail: Variant = JSON.parse_string(trimmed)
+			if json_tail is Dictionary:
+				var jt: Dictionary = json_tail
+				full_text = str(_extract_delta(jt).get("c", ""))
+				if full_text == "" and jt.has("choices") and jt["choices"] is Array and jt["choices"].size() > 0:
+					full_text = str(jt["choices"][0].get("message", {}).get("content", ""))
 				tokens = int(ceil(full_text.length() / 3.0))
 
 	full_text = LLMJsonParser.strip_think_tag(full_text)
 	return {"content": full_text, "tokens": tokens}
 
 func fetch_models(tree: SceneTree) -> Dictionary:
-	var active_prov = detect_provider()
-	var u = _parse_url(base_url)
-	var client = HTTPClient.new()
-	var err = client.connect_to_host(u.host, u.port, _get_tls_options(u))
+	var active_prov: String = detect_provider()
+	var u: Dictionary = _parse_url(base_url)
+	var client: HTTPClient = HTTPClient.new()
+	var err: int = client.connect_to_host(str(u["host"]), int(u["port"]), _get_tls_options(u))
 	if err != OK:
 		client.close()
-		return {"error": "Не удалось подключиться к %s:%d (код %d)" % [u.host, u.port, err]}
+		return {"error": "Не удалось подключиться к %s:%d (код %d)" % [str(u["host"]), int(u["port"]), err]}
 
-	var conn_start = Time.get_ticks_msec()
+	var conn_start: int = Time.get_ticks_msec()
 	while client.get_status() == HTTPClient.STATUS_CONNECTING or client.get_status() == HTTPClient.STATUS_RESOLVING:
 		client.poll()
 		if (Time.get_ticks_msec() - conn_start) / 1000.0 > CONNECTION_TIMEOUT_SEC:
 			client.close()
-			return {"error": "Таймаут подключения к %s" % u.host}
+			return {"error": "Таймаут подключения к %s" % str(u["host"])}
 		await tree.process_frame
 
 	if client.get_status() != HTTPClient.STATUS_CONNECTED:
 		client.close()
-		return {"error": "Ошибка TCP/SSL соединения с %s" % u.host}
+		return {"error": "Ошибка TCP/SSL соединения с %s" % str(u["host"])}
 
-	var endpoints_to_try = []
+	var path_prefix: String = str(u.get("path_prefix", ""))
+	var endpoints_to_try: Array[String] = []
 	match active_prov:
 		"ollama":
-			var op = u.path_prefix.trim_suffix("/v1")
+			var op: String = path_prefix.trim_suffix("/v1")
 			endpoints_to_try.append(op + "/api/tags")
-			endpoints_to_try.append(u.path_prefix + "/models")
+			endpoints_to_try.append(path_prefix + "/models")
 		"f5ai":
-			endpoints_to_try.append(u.path_prefix + "/models?type=llm")
-			endpoints_to_try.append(u.path_prefix + "/models")
+			endpoints_to_try.append(path_prefix + "/models?type=llm")
+			endpoints_to_try.append(path_prefix + "/models")
 		"gemini":
-			var ep = u.path_prefix + "/v1beta/models"
-			if auth_token.strip_edges() != "": ep += "?key=" + auth_token.strip_edges().uri_encode()
+			var ep: String = path_prefix.trim_suffix("/v1beta").trim_suffix("/v1") + "/v1beta/models"
+			if auth_token.strip_edges() != "":
+				ep += "?key=" + auth_token.strip_edges().uri_encode()
 			endpoints_to_try.append(ep)
 		"anthropic":
-			endpoints_to_try.append(u.path_prefix + "/v1/models?limit=1000")
+			endpoints_to_try.append(path_prefix.trim_suffix("/v1") + "/v1/models?limit=1000")
 		_:
-			endpoints_to_try.append(u.path_prefix + "/models")
-			endpoints_to_try.append(u.path_prefix + "/v1/models")
+			endpoints_to_try.append(path_prefix + "/models")
+			endpoints_to_try.append(path_prefix + "/v1/models")
 			endpoints_to_try.append("/v1/models")
 
-	var response_body = ""
-	var response_code = 0
+	var response_body: String = ""
+	var response_code: int = 0
 	for ep in endpoints_to_try:
 		err = client.request(HTTPClient.METHOD_GET, ep, _get_headers(active_prov))
-		if err != OK: continue
-		var req_start = Time.get_ticks_msec()
+		if err != OK:
+			continue
+		var models_timeout: float = clampf(get_effective_request_timeout(u), CONNECTION_TIMEOUT_SEC, 60.0)
+		var req_start: int = Time.get_ticks_msec()
 		while client.get_status() == HTTPClient.STATUS_REQUESTING:
 			client.poll()
-			if (Time.get_ticks_msec() - req_start) / 1000.0 > CONNECTION_TIMEOUT_SEC:
+			if (Time.get_ticks_msec() - req_start) / 1000.0 > models_timeout:
 				client.close()
-				return {"error": "Таймаут ответа от %s" % u.host}
+				return {"error": "Таймаут ответа от %s (%.0fs)" % [str(u["host"]), models_timeout]}
 			await tree.process_frame
 		response_code = client.get_response_code()
 		response_body = ""
 		while client.get_status() == HTTPClient.STATUS_BODY:
 			client.poll()
-			var chunk = client.read_response_body_chunk()
-			if chunk.size() > 0: response_body += chunk.get_string_from_utf8()
+			var chunk: PackedByteArray = client.read_response_body_chunk()
+			if chunk.size() > 0:
+				response_body += chunk.get_string_from_utf8()
 			await tree.process_frame
-		if response_code == 200: break
+		if response_code == 200:
+			break
 
 	client.close()
 
 	if response_code >= 400:
-		return {"error": "HTTP %d от %s: %s" % [response_code, u.host, response_body.strip_edges()]}
+		return {"error": "HTTP %d от %s: %s" % [response_code, str(u["host"]), response_body.strip_edges()]}
 
-	var json = JSON.parse_string(response_body)
-	var raw_models = []
-	if json is Array: raw_models = json
+	var json: Variant = JSON.parse_string(response_body)
+	var raw_models: Array = []
+	if json is Array:
+		raw_models = json
 	elif json is Dictionary:
-		raw_models = json.get("data", json.get("models", []))
+		var jm: Variant = json.get("data", json.get("models", []))
+		if jm is Array:
+			raw_models = jm
 
 	var list: Array[String] = []
 	for m in raw_models:
 		if m is Dictionary:
-			var m_id = m.get("code", m.get("id", m.get("model", m.get("name", ""))))
-			if m_id.begins_with("models/"): m_id = m_id.substr(7)
-			if m_id != "": list.append(m_id)
+			var m_id: String = str(m.get("code", m.get("id", m.get("model", m.get("name", "")))))
+			if m_id.begins_with("models/"):
+				m_id = m_id.substr(7)
+			if m_id != "" and not list.has(m_id):
+				list.append(m_id)
 		elif m is String:
-			list.append(m)
+			var s_id: String = str(m)
+			if s_id != "" and not list.has(s_id):
+				list.append(s_id)
 
 	if list.size() == 0:
 		return {"error": "Список моделей пуст"}

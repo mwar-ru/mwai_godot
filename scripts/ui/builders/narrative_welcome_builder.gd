@@ -8,13 +8,39 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	narrative_container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	r["narrative_container"] = narrative_container
 
-	var narrative_box = RichTextLabel.new()
-	narrative_box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var messages_scroll: ScrollContainer = ScrollContainer.new()
+	messages_scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	messages_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	messages_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	CommonStyle.enable_touch_scroll(messages_scroll)
+	narrative_container.add_child(messages_scroll)
+	r["messages_scroll"] = messages_scroll
+
+	var messages_margin: MarginContainer = MarginContainer.new()
+	messages_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	messages_margin.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	messages_margin.add_theme_constant_override("margin_left", 6)
+	messages_margin.add_theme_constant_override("margin_right", 10)
+	messages_margin.add_theme_constant_override("margin_top", 6)
+	messages_margin.add_theme_constant_override("margin_bottom", 14)
+	messages_scroll.add_child(messages_margin)
+
+	var messages_list: VBoxContainer = VBoxContainer.new()
+	messages_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	messages_list.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	messages_list.add_theme_constant_override("separation", 10)
+	messages_margin.add_child(messages_list)
+	r["messages_list"] = messages_list
+
+	var narrative_box: RichTextLabel = RichTextLabel.new()
+	narrative_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	narrative_box.fit_content = true
+	narrative_box.scroll_active = false
 	narrative_box.bbcode_enabled = true
-	narrative_box.scroll_following = true
 	narrative_box.selection_enabled = true
 	narrative_box.context_menu_enabled = true
-	narrative_container.add_child(narrative_box)
+	narrative_box.visible = false
+	messages_list.add_child(narrative_box)
 	r["narrative_box"] = narrative_box
 
 	var welcome_scroll = ScrollContainer.new()
@@ -58,7 +84,7 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	welcome_panel.add_child(setting_text_edit)
 	r["setting_text_edit"] = setting_text_edit
 
-	var params_panel = PanelContainer.new()
+	var params_panel: PanelContainer = PanelContainer.new()
 
 	var params_vbox = VBoxContainer.new()
 	params_vbox.add_theme_constant_override("separation", 8)

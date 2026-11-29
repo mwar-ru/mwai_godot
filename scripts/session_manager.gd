@@ -98,7 +98,10 @@ func auto_save(current_mode: String, story_controller, quest: QuestEngine, api: 
 			"revealed": quest.revealed_locations,
 			"title": quest.active_campaign_title,
 			"setting": quest.active_setting_text,
-			"act": quest.current_act
+			"act": quest.current_act,
+			"chapter": quest.current_chapter,
+			"campaign_stage": quest.campaign_stage,
+			"scenario_params": quest.scenario_params
 		},
 		"pending_generation": pending_task
 	}
@@ -135,7 +138,11 @@ func export_session(current_mode: String, active_log: Array, quest: QuestEngine,
 			"world_graph": quest.world_graph,
 			"visited": quest.visited_locations,
 			"revealed": quest.revealed_locations,
-			"title": quest.active_campaign_title
+			"title": quest.active_campaign_title,
+			"act": quest.current_act,
+			"chapter": quest.current_chapter,
+			"campaign_stage": quest.campaign_stage,
+			"scenario_params": quest.scenario_params
 		}
 	}
 

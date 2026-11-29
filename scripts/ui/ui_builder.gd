@@ -48,5 +48,8 @@ static func build(target: Control) -> Dictionary:
 	InputStatusBuilder.build(left_vbox, r)
 	RightPanelBuilder.build(desktop_split, r)
 
-	CommonStyle.enable_touch_scroll(r["narrative_box"])
+	if r.has("messages_scroll"):
+		CommonStyle.enable_touch_scroll(r["messages_scroll"])
+	else:
+		CommonStyle.enable_touch_scroll(r["narrative_box"])
 	return r

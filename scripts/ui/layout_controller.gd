@@ -75,6 +75,8 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["smart_bar_button"].custom_minimum_size.y = base_btn_h + 6.0
 		ui["mode_chat_btn"].custom_minimum_size.y = base_btn_h
 		ui["mode_game_btn"].custom_minimum_size.y = base_btn_h
+		if ui.has("vendors_btn"): ui["vendors_btn"].custom_minimum_size.y = base_btn_h
+		if ui.has("theme_btn"): ui["theme_btn"].custom_minimum_size.y = base_btn_h
 		ui["start_gen_btn"].custom_minimum_size.y = base_btn_h + 4.0
 		ui["load_file_btn"].custom_minimum_size.y = base_btn_h + 4.0
 		ui["input_text_edit"].custom_minimum_size.y = base_btn_h + 8.0
@@ -89,11 +91,17 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["smart_bar_button"].custom_minimum_size.x = 100.0
 		# 135px дает достаточный запас под увеличенный 18px шрифт для "🧠 С мыслями"
 		if ui.has("fast_mode_btn"): ui["fast_mode_btn"].custom_minimum_size.x = 135.0
+		if ui.has("vendors_btn"): ui["vendors_btn"].custom_minimum_size.x = 46.0
+		if ui.has("vendors_btn"): ui["vendors_btn"].text = "🔌"
+		if ui.has("theme_btn"): ui["theme_btn"].custom_minimum_size.x = 46.0
 	else:
 		ui["mode_chat_btn"].custom_minimum_size.x = 110.0
 		ui["mode_game_btn"].custom_minimum_size.x = 110.0
 		ui["smart_bar_button"].custom_minimum_size.x = 180.0
 		if ui.has("fast_mode_btn"): ui["fast_mode_btn"].custom_minimum_size.x = 140.0
+		if ui.has("vendors_btn"): ui["vendors_btn"].custom_minimum_size.x = 132.0
+		if ui.has("vendors_btn"): ui["vendors_btn"].text = "🔌 Провайдеры"
+		if ui.has("theme_btn"): ui["theme_btn"].custom_minimum_size.x = 108.0
 
 	if settings_drawer and settings_drawer.is_open and font_changed:
 		settings_drawer.build_ui()
@@ -173,7 +181,7 @@ func apply_mode_visibility(mode: String, is_generating: bool, quest_active: bool
 	var show_welcome = (is_game and not quest_active and not is_generating)
 	if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = show_welcome
 	if ui.has("welcome_panel"): ui["welcome_panel"].visible = show_welcome
-	if ui.has("narrative_box"): ui["narrative_box"].visible = not show_welcome
+	if ui.has("messages_scroll"): ui["messages_scroll"].visible = not show_welcome
 	if ui.has("choices_container"): ui["choices_container"].visible = (is_game and quest_active and not is_generating)
 
 	if is_mobile_view:

@@ -6,6 +6,7 @@ signal clear_requested
 signal models_loaded(count: int, err: String)
 signal export_session_requested
 signal import_session_requested
+signal open_vendors_requested
 
 var api_address_input: LineEdit
 var address_arrow_btn: Button
@@ -42,6 +43,7 @@ var address_to_last_model: Dictionary = {}
 var api: ApiClient
 var vendor_manager: VendorManager = VendorManager.new()
 var fav_model_btn: Button
+var timeout_spin: SpinBox
 
 const SETTINGS_FILE = "user://settings.json"
 
@@ -50,9 +52,18 @@ func _init() -> void:
 	top_level = true
 	z_index = 100
 
-func setup(api_client: ApiClient) -> void:
+func setup(api_client: ApiClient, shared_vendor_manager: VendorManager = null) -> void:
 	api = api_client
+	if shared_vendor_manager != null:
+		vendor_manager = shared_vendor_manager
 	load_settings()
+	vendor_manager.ensure_vendor_from_api(api.base_url, api.provider, api.auth_token, api.model_name, available_models, int(api.request_timeout_sec))
+	if api.request_timeout_sec < 15.0:
+		var cur_v: Dictionary = vendor_manager.find_vendor_by_url(api.base_url)
+		if not cur_v.is_empty():
+			api.request_timeout_sec = float(int(cur_v.get("timeout_sec", VendorManager.default_timeout_for_url(api.base_url))))
+		else:
+			api.request_timeout_sec = api.get_effective_request_timeout()
 	build_ui()
 
 func build_ui() -> void:
@@ -104,6 +115,31 @@ func build_ui() -> void:
 	api_token_input.text_changed.connect(func(t): api.auth_token = t.strip_edges(); save_settings())
 	drawer_flow.add_child(api_token_input)
 
+	var timeout_wrap: HBoxContainer = HBoxContainer.new()
+	timeout_wrap.add_theme_constant_override("separation", 6)
+	var timeout_lbl: Label = Label.new()
+	timeout_lbl.text = "⏱️ Таймаут (с):"
+	timeout_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	timeout_wrap.add_child(timeout_lbl)
+	timeout_spin = SpinBox.new()
+	timeout_spin.min_value = 15
+	timeout_spin.max_value = 1800
+	timeout_spin.step = 15
+	timeout_spin.rounded = true
+	timeout_spin.custom_minimum_size = Vector2(96, 46)
+	timeout_spin.tooltip_text = "Таймаут ответа/потока модели в секундах (300с для localhost/127.*/192.168.*, 120с для облака)"
+	timeout_spin.value = api.get_effective_request_timeout()
+	timeout_spin.value_changed.connect(func(val: float):
+		var clamped_t: int = clampi(int(val), 15, 1800)
+		api.request_timeout_sec = float(clamped_t)
+		var mv: Dictionary = vendor_manager.find_vendor_by_url(api.base_url)
+		if not mv.is_empty():
+			vendor_manager.update_vendor(str(mv.get("id", "")), {"timeout_sec": clamped_t})
+		save_settings()
+	)
+	timeout_wrap.add_child(timeout_spin)
+	drawer_flow.add_child(timeout_wrap)
+
 	var model_wrap = HBoxContainer.new()
 	model_wrap.custom_minimum_size = Vector2(240, 46)
 
@@ -148,12 +184,21 @@ func build_ui() -> void:
 	import_btn.pressed.connect(func(): import_session_requested.emit())
 	drawer_flow.add_child(import_btn)
 
+	var vendors_open_btn: Button = Button.new()
+	vendors_open_btn.text = "🔌 Провайдеры"
+	vendors_open_btn.custom_minimum_size = Vector2(148, 46)
+	vendors_open_btn.pressed.connect(func():
+		close()
+		open_vendors_requested.emit()
+	)
+	drawer_flow.add_child(vendors_open_btn)
+
 	var clear_btn = Button.new(); clear_btn.text = "❌ Сбросить"; clear_btn.modulate = Color("#f87171")
 	clear_btn.custom_minimum_size = Vector2(130, 46)
 	clear_btn.pressed.connect(func(): clear_requested.emit())
 	drawer_flow.add_child(clear_btn)
 
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.4.0"))
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.4.1"))
 	var check_upd_btn: Button = Button.new()
 	check_upd_btn.text = "⬆️ Обновления (v%s)" % ver_str
 	check_upd_btn.custom_minimum_size = Vector2(185, 46)
@@ -207,8 +252,7 @@ func _create_popup_panel() -> PanelContainer:
 	var p = PanelContainer.new()
 	p.top_level = true; p.z_index = 120; p.visible = false
 	var sb = StyleBoxFlat.new()
-	var pal: Dictionary = ThemeManager.get_palette()
-	sb.bg_color = pal["bg_panel"]; sb.border_color = pal["accent"]
+	sb.bg_color = Color("#161d30"); sb.border_color = Color("#4facfe")
 	sb.set_border_width_all(1); sb.set_corner_radius_all(6)
 	sb.content_margin_left = 6; sb.content_margin_right = 6; sb.content_margin_top = 6; sb.content_margin_bottom = 6
 	p.add_theme_stylebox_override("panel", sb)
@@ -295,6 +339,10 @@ func _populate_address_list(filter_text: String = "") -> void:
 	for child in address_list_vbox.get_children(): child.queue_free()
 
 	var all_opts = []
+	for v in vendor_manager.get_enabled_vendors():
+		var v_url: String = str(v.get("base_url", "")).strip_edges()
+		if v_url != "" and not all_opts.has(v_url):
+			all_opts.append(v_url)
 	for h in address_history: if not all_opts.has(h): all_opts.append(h)
 	for p in address_presets: if not all_opts.has(p): all_opts.append(p)
 
@@ -335,6 +383,19 @@ func _select_address_and_refresh(url: String) -> void:
 	
 	api_address_input.text = url
 	api.base_url = url
+	var matched_v: Dictionary = vendor_manager.find_vendor_by_url(url)
+	if not matched_v.is_empty():
+		api.provider = str(matched_v.get("protocol", "auto"))
+		api.request_timeout_sec = float(int(matched_v.get("timeout_sec", VendorManager.default_timeout_for_url(url))))
+		var saved_tok: String = str(matched_v.get("auth_token", "")).strip_edges()
+		if saved_tok != "":
+			api.auth_token = saved_tok
+			if api_token_input != null:
+				api_token_input.text = saved_tok
+	else:
+		api.request_timeout_sec = float(VendorManager.default_timeout_for_url(url))
+	if timeout_spin != null:
+		timeout_spin.set_value_no_signal(api.get_effective_request_timeout())
 	address_dropdown.visible = false
 
 	if address_to_last_model.has(url):
@@ -353,9 +414,18 @@ func _remove_address_from_history(addr: String) -> void:
 	_populate_address_list(api_address_input.text)
 
 func _apply_custom_address(raw_url: String) -> void:
-	var clean = raw_url.strip_edges()
+	var clean: String = raw_url.strip_edges()
 	if clean == "": return
+	var url_changed: bool = clean != api.base_url
 	api.base_url = clean
+	if url_changed:
+		var mv: Dictionary = vendor_manager.find_vendor_by_url(clean)
+		if not mv.is_empty():
+			api.request_timeout_sec = float(int(mv.get("timeout_sec", VendorManager.default_timeout_for_url(clean))))
+		else:
+			api.request_timeout_sec = float(VendorManager.default_timeout_for_url(clean))
+		if timeout_spin != null:
+			timeout_spin.set_value_no_signal(api.get_effective_request_timeout())
 	
 	address_history.erase(clean)
 	address_history.insert(0, clean)
@@ -486,6 +556,7 @@ func save_settings() -> void:
 		"history": address_history,
 		"model_history": model_history,
 		"fast_mode": api.fast_mode,
+		"request_timeout_sec": api.request_timeout_sec,
 		"available_models": available_models,
 		"address_to_last_model": address_to_last_model
 	}
@@ -504,19 +575,40 @@ func load_settings() -> void:
 		api.auth_token = json.get("auth_token", "")
 		api.model_name = json.get("model_name", api.model_name)
 		api.fast_mode = json.get("fast_mode", true)
+		api.request_timeout_sec = float(json.get("request_timeout_sec", 0.0))
 		address_history = json.get("history", [])
 		model_history = json.get("model_history", [])
 		available_models = json.get("available_models", [])
 		address_to_last_model = json.get("address_to_last_model", {})
+func apply_vendor_selection(vendor: Dictionary, model_name: String) -> void:
+	api.base_url = str(vendor.get("base_url", api.base_url))
+	api.provider = str(vendor.get("protocol", "auto"))
+	api.auth_token = str(vendor.get("auth_token", ""))
+	api.request_timeout_sec = float(int(vendor.get("timeout_sec", VendorManager.default_timeout_for_url(api.base_url))))
+	if model_name != "":
+		api.model_name = model_name
+	var v_models: Variant = vendor.get("models", [])
+	if v_models is Array and (v_models as Array).size() > 0:
+		available_models.clear()
+		for m in v_models:
+			available_models.append(str(m))
+	if not address_history.has(api.base_url):
+		address_history.insert(0, api.base_url)
+	address_to_last_model[api.base_url] = api.model_name
+	save_settings()
+	build_ui()
+	settings_changed.emit()
 
 func _sync_fav_button() -> void:
 	if fav_model_btn == null or api == null:
 		return
 	var is_fav: bool = vendor_manager.is_favorite(api.base_url, api.model_name)
 	fav_model_btn.text = "★" if is_fav else "☆"
+	fav_model_btn.modulate = Color("#fbbf24") if is_fav else Color(1, 1, 1, 0.85)
 
 func _on_toggle_favorite_model() -> void:
 	if api == null or api.model_name.strip_edges().is_empty():
 		return
 	vendor_manager.toggle_favorite(api.base_url, api.model_name.strip_edges())
 	_sync_fav_button()
+	settings_changed.emit()
