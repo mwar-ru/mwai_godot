@@ -16,7 +16,13 @@ var active_pending_task: Dictionary = {}
 var _has_virtual_keyboard: bool = false
 var _last_kb_height: int = 0
 
+func _log_step(msg: String) -> void:
+	var logger := get_node_or_null("/root/AppLogger")
+	if logger and logger.has_method("info"):
+		logger.call("info", msg)
+
 func _ready() -> void:
+	_log_step("Main._ready: старт инициализации")
 	_has_virtual_keyboard = DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD)
 
 	api = ApiClient.new()
@@ -25,6 +31,7 @@ func _ready() -> void:
 	theme = CommonStyle.create_base_theme()
 
 	ui = UIBuilder.build(self)
+	_log_step("Main._ready: UIBuilder.build завершён")
 	layout = LayoutController.new(self, ui)
 	ui["welcome_scroll"].resized.connect(layout.update_setting_input_height)
 
@@ -73,6 +80,7 @@ func _ready() -> void:
 
 	set_mode(initial_mode)
 	_on_viewport_resized()
+	_log_step("Main._ready: инициализация успешно завершена (mode=%s)" % initial_mode)
 
 	if pending_to_resume.size() > 0:
 		call_deferred("_resume_pending_generation", pending_to_resume)
@@ -427,7 +435,7 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 	if sandbox_manager and sandbox_manager.is_generating_game:
 		sandbox_manager.on_stream_completed(narrative, thinking, stats_data)
 		if not sandbox_manager.is_generating_game:
-		    set_ui_locked(false)
+			set_ui_locked(false)
 		update_smartbar_ui()
 		return
 

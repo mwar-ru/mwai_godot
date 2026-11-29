@@ -1,15 +1,16 @@
-## v2.0.1 — Исправление краша на Windows, лог запуска, автообновление и баланс квеста
+## v0.4.0 — Исправление краша и сборки на Windows, лог запуска, автообновление и баланс квеста
 
 ### Критические исправления (Windows / Godot 4.7)
-- **Исправлен краш `APPCRASH (0xc0000005)` при запуске на Windows:**
-  - Исправлено двойное экранирование регулярных выражений в `scripts/utils/llm_json_parser.gd` и `scripts/quest/scenario_intake.gd`, а также восстановлены отсутствовавшие методы `extract_think_tag()` и `strip_think_tag()`.
-  - В `scripts/map_view.gd` восстановлены методы управления масштабом (`zoom_in`, `zoom_out`, `reset_view`) и `clip_contents = true`.
-  - В `scripts/theme_manager.gd` системная тема кэшируется безопасно при старте вместо вызова Win32 `DisplayServer.is_dark_mode()` на каждом кадре `_draw()`.
+- **Исправлена ошибка парсера `scripts/main.gd:430` (`Mixed use of tabs and spaces for indentation`):** смешанные табы и пробелы перед `set_ui_locked(false)` не давали загрузить главную сцену в Godot 4.7 и ломали сборку/запуск на Windows.
+- **Исправлен краш `APPCRASH (0xc0000005)` и несовместимости скриптов:**
+  - Исправлено двойное экранирование регулярных выражений в `scripts/utils/llm_json_parser.gd` и `scripts/quest/scenario_intake.gd`, возвращены `extract_think_tag()` и `strip_think_tag()`.
+  - В `scripts/map_view.gd` восстановлены методы управления масштабом (`zoom_in`, `zoom_out`, `reset_view`), строгая типизация `clampf/minf/maxi` и `clip_contents = true`.
+  - В `scripts/theme_manager.gd` системная тема кэшируется один раз при старте вместо вызова Win32 `DisplayServer.is_dark_mode()` внутри `_draw()`.
 - **Корректная версия в свойствах Windows `.exe` и Android APK:**
-  - Обновлены `project.godot`, `export_presets.cfg` и `.github/workflows/release.yml` — сборщик GitHub Actions теперь автоматически синхронизирует номер версии из тега релиза в `config/version`, `application/file_version` и `application/product_version`, а также проверяет GDScript-файлы до упаковки.
+  - Обновлены `project.godot`, `export_presets.cfg` и `.github/workflows/release.yml` — сборщик GitHub Actions автоматически синхронизирует номер версии из тега релиза в `config/version`, `application/file_version` и `application/product_version`, а также проверяет синтаксис всех `scripts/**/*.gd` до экспорта.
 
 ### Новые возможности
-- **Отладочный лог последнего запуска (`scripts/app_logger.gd`):** при каждом старте программа создаёт и очищает `mwai_last_run.log` в папке рядом с `.exe` (с мгновенным `flush()` каждой записи и системной сводкой об ОС, GPU, версии и этапах инициализации).
+- **Отладочный лог последнего запуска (`scripts/app_logger.gd` + этапы в `scripts/main.gd`):** при каждом старте программа создаёт и очищает `mwai_last_run.log` в папке рядом с `mwai_godot.exe` (с мгновенным `flush()` каждой записи и системной сводкой об ОС, GPU, версии и этапах инициализации).
 - **Кроссплатформенный автообновлятор (`scripts/update_manager.gd`):** проверка новых релизов GitHub при запуске, кнопка ручной проверки в настройках, пропуск конкретной версии до выхода следующей или до повторного включения автопроверки, загрузка сборок для Windows/Linux/Android.
 - **Словарь склонений (`scripts/quest/ru_declension.gd`):** предзаготовленные падежные и предложные формы для скриптованных фраз квеста и согласование числительных.
 
