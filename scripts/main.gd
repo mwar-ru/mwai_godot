@@ -68,6 +68,7 @@ func _ready() -> void:
 	add_child(settings_drawer)
 	settings_drawer.setup(api, vendor_manager)
 	settings_drawer.open_vendors_requested.connect(_on_open_vendors_pressed)
+	settings_drawer.ui_scale_changed.connect(_on_ui_scale_changed)
 
 	vendors_modal = VendorsModal.new()
 	add_child(vendors_modal)
@@ -113,7 +114,6 @@ func _ready() -> void:
 
 	set_mode(initial_mode)
 	_on_viewport_resized()
-	_log_step("Main._ready: инициализация успешно завершена (mode=%s)" % initial_mode)
 	_log_step("Main._ready: инициализация успешно завершена (mode=%s)" % initial_mode)
 
 	if pending_to_resume.size() > 0:
@@ -588,7 +588,12 @@ func update_smartbar_ui() -> void:
 	var is_fav: bool = vendor_manager != null and vendor_manager.is_favorite(str(v_dict.get("id", api.base_url)), api.model_name)
 	var prefix: String = "★ " if is_fav else "🤖 "
 	var vendor_part: String = (" · " + v_short) if v_short != "" else ""
-	ui["smart_bar_button"].text = "%s%s%s | %d tok | %d/32k ▼" % [prefix, api.model_name, vendor_part, mode_tok, ctx_tok]
+	var is_compact: bool = layout != null and layout.is_mobile_view
+	if is_compact:
+		ui["smart_bar_button"].text = "%s%s ▾" % [prefix, api.model_name]
+	else:
+		ui["smart_bar_button"].text = "%s%s%s · %d tok · %d/32k ▾" % [prefix, api.model_name, vendor_part, mode_tok, ctx_tok]
+	ui["smart_bar_button"].tooltip_text = "%s%s%s | %d tok | контекст %d/32k (клик — выбор модели)" % [prefix, api.model_name, vendor_part, mode_tok, ctx_tok]
 
 func _on_viewport_resized() -> void:
 	if _has_virtual_keyboard:
@@ -601,10 +606,19 @@ func _on_viewport_resized() -> void:
 		ui["root_margin"].add_theme_constant_override("margin_bottom", 8)
 
 	layout.update_layout(story.current_mode, quest.is_game_active, is_generating, quest, settings_drawer, rebuild_narrative)
+	update_smartbar_ui()
 	if vendors_modal != null and vendors_modal.visible:
 		vendors_modal.resize_modal()
 	if model_switcher != null and model_switcher.is_open:
 		model_switcher.resize_popup()
+	if settings_drawer != null and settings_drawer.is_open:
+		settings_drawer.call_deferred("_position_drawer")
+
+func _on_ui_scale_changed() -> void:
+	_on_viewport_resized()
+	if settings_drawer != null and settings_drawer.is_open:
+		settings_drawer.build_ui()
+		settings_drawer.call_deferred("_position_drawer")
 
 func _update_fast_mode_btn_ui() -> void:
 	ui["fast_mode_btn"].text = "⚡ Быстро" if api.fast_mode else "🧠 С мыслями"

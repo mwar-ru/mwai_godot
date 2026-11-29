@@ -7,16 +7,15 @@ signal models_loaded(count: int, err: String)
 signal export_session_requested
 signal import_session_requested
 signal open_vendors_requested
+signal ui_scale_changed
 
 var current_anchor: Control = null
 var toggle_button: Control = null
-
 var is_open: bool = false
 var address_history: Array = []
 var available_models: Array = []
 var model_history: Array = []
 var address_to_last_model: Dictionary = {}
-
 var api: ApiClient
 var vendor_manager: VendorManager = VendorManager.new()
 var timeout_spin: SpinBox
@@ -41,6 +40,13 @@ func setup(api_client: ApiClient, shared_vendor_manager: VendorManager = null) -
 		else:
 			api.request_timeout_sec = api.get_effective_request_timeout()
 	build_ui()
+
+func _is_current_portrait() -> bool:
+	var win: Window = get_window()
+	if win == null:
+		return false
+	var ws: Vector2i = win.size
+	return ws.x < ws.y or ws.x < 750
 
 func build_ui() -> void:
 	for child in get_children():
@@ -71,6 +77,125 @@ func build_ui() -> void:
 	info_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	root_vbox.add_child(info_lbl)
 
+	# Блок раздельного базового масштаба интерфейса (Горизонтальная / Вертикальная)
+	var scale_panel: PanelContainer = PanelContainer.new()
+	var ssb: StyleBoxFlat = StyleBoxFlat.new()
+	ssb.bg_color = pal["bg_canvas"]
+	ssb.border_color = pal["border"]
+	ssb.set_border_width_all(1)
+	ssb.set_corner_radius_all(8)
+	ssb.content_margin_left = 10
+	ssb.content_margin_right = 10
+	ssb.content_margin_top = 8
+	ssb.content_margin_bottom = 8
+	scale_panel.add_theme_stylebox_override("panel", ssb)
+
+	var scale_vbox: VBoxContainer = VBoxContainer.new()
+	scale_vbox.add_theme_constant_override("separation", 6)
+
+	var is_port: bool = _is_current_portrait()
+	var scale_hdr: HBoxContainer = HBoxContainer.new()
+	scale_hdr.add_theme_constant_override("separation", 8)
+	var scale_title: Label = Label.new()
+	scale_title.text = "🔍 Базовый масштаб интерфейса (сейчас: %s)" % ("Вертикальная" if is_port else "Горизонтальная")
+	scale_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scale_title.add_theme_font_size_override("font_size", 12)
+	scale_title.add_theme_color_override("font_color", pal["text_muted"])
+	scale_hdr.add_child(scale_title)
+
+	var reset_scale_btn: Button = Button.new()
+	reset_scale_btn.text = "↺ 100%"
+	reset_scale_btn.custom_minimum_size = Vector2(72, 26)
+	reset_scale_btn.tooltip_text = "Сбросить базовый масштаб для обеих ориентаций до 100%"
+	reset_scale_btn.pressed.connect(func():
+		ThemeManager.reset_ui_scales()
+		ui_scale_changed.emit()
+	)
+	scale_hdr.add_child(reset_scale_btn)
+	scale_vbox.add_child(scale_hdr)
+
+	var scale_flow: HFlowContainer = HFlowContainer.new()
+	scale_flow.add_theme_constant_override("h_separation", 14)
+	scale_flow.add_theme_constant_override("v_separation", 6)
+
+	# Горизонтальная (ПК / широкий экран)
+	var land_box: HBoxContainer = HBoxContainer.new()
+	land_box.add_theme_constant_override("separation", 4)
+	var land_lbl: Label = Label.new()
+	land_lbl.text = ("● " if not is_port else "") + "Горизонтальная (ПК):"
+	land_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	land_lbl.add_theme_font_size_override("font_size", 12)
+	if not is_port:
+		land_lbl.add_theme_color_override("font_color", pal["accent"])
+	land_box.add_child(land_lbl)
+
+	var land_minus: Button = Button.new()
+	land_minus.text = "−"
+	land_minus.custom_minimum_size = Vector2(30, 28)
+	land_minus.pressed.connect(func():
+		ThemeManager.set_ui_scale_landscape(ThemeManager.ui_scale_landscape - ThemeManager.UI_SCALE_STEP)
+		ui_scale_changed.emit()
+	)
+	land_box.add_child(land_minus)
+
+	var land_val: Label = Label.new()
+	land_val.text = "%d%%" % int(round(ThemeManager.ui_scale_landscape * 100.0))
+	land_val.custom_minimum_size = Vector2(46, 28)
+	land_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	land_val.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	land_box.add_child(land_val)
+
+	var land_plus: Button = Button.new()
+	land_plus.text = "+"
+	land_plus.custom_minimum_size = Vector2(30, 28)
+	land_plus.pressed.connect(func():
+		ThemeManager.set_ui_scale_landscape(ThemeManager.ui_scale_landscape + ThemeManager.UI_SCALE_STEP)
+		ui_scale_changed.emit()
+	)
+	land_box.add_child(land_plus)
+	scale_flow.add_child(land_box)
+
+	# Вертикальная (портрет / узкое окно)
+	var port_box: HBoxContainer = HBoxContainer.new()
+	port_box.add_theme_constant_override("separation", 4)
+	var port_lbl: Label = Label.new()
+	port_lbl.text = ("● " if is_port else "") + "Вертикальная (портрет):"
+	port_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	port_lbl.add_theme_font_size_override("font_size", 12)
+	if is_port:
+		port_lbl.add_theme_color_override("font_color", pal["accent"])
+	port_box.add_child(port_lbl)
+
+	var port_minus: Button = Button.new()
+	port_minus.text = "−"
+	port_minus.custom_minimum_size = Vector2(30, 28)
+	port_minus.pressed.connect(func():
+		ThemeManager.set_ui_scale_portrait(ThemeManager.ui_scale_portrait - ThemeManager.UI_SCALE_STEP)
+		ui_scale_changed.emit()
+	)
+	port_box.add_child(port_minus)
+
+	var port_val: Label = Label.new()
+	port_val.text = "%d%%" % int(round(ThemeManager.ui_scale_portrait * 100.0))
+	port_val.custom_minimum_size = Vector2(46, 28)
+	port_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	port_val.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	port_box.add_child(port_val)
+
+	var port_plus: Button = Button.new()
+	port_plus.text = "+"
+	port_plus.custom_minimum_size = Vector2(30, 28)
+	port_plus.pressed.connect(func():
+		ThemeManager.set_ui_scale_portrait(ThemeManager.ui_scale_portrait + ThemeManager.UI_SCALE_STEP)
+		ui_scale_changed.emit()
+	)
+	port_box.add_child(port_plus)
+	scale_flow.add_child(port_box)
+
+	scale_vbox.add_child(scale_flow)
+	scale_panel.add_child(scale_vbox)
+	root_vbox.add_child(scale_panel)
+
 	var drawer_flow: HFlowContainer = HFlowContainer.new()
 	drawer_flow.add_theme_constant_override("h_separation", 8)
 	drawer_flow.add_theme_constant_override("v_separation", 8)
@@ -78,7 +203,7 @@ func build_ui() -> void:
 
 	var vendors_open_btn: Button = Button.new()
 	vendors_open_btn.text = "🔌 Настроить провайдеров"
-	vendors_open_btn.custom_minimum_size = Vector2(210, 42)
+	vendors_open_btn.custom_minimum_size = Vector2(200, 38)
 	vendors_open_btn.pressed.connect(func():
 		close()
 		open_vendors_requested.emit()
@@ -96,7 +221,7 @@ func build_ui() -> void:
 	timeout_spin.max_value = 1800
 	timeout_spin.step = 15
 	timeout_spin.rounded = true
-	timeout_spin.custom_minimum_size = Vector2(96, 42)
+	timeout_spin.custom_minimum_size = Vector2(92, 38)
 	timeout_spin.tooltip_text = "Таймаут ответа/потока модели в секундах (300с для localhost/127.*/192.168.*, 120с для облака)"
 	timeout_spin.value = api.get_effective_request_timeout()
 	timeout_spin.value_changed.connect(func(val: float):
@@ -112,7 +237,7 @@ func build_ui() -> void:
 
 	var export_btn: Button = Button.new()
 	export_btn.text = "💾 Сохранить"
-	export_btn.custom_minimum_size = Vector2(130, 42)
+	export_btn.custom_minimum_size = Vector2(124, 38)
 	export_btn.pressed.connect(func():
 		close()
 		export_session_requested.emit()
@@ -121,7 +246,7 @@ func build_ui() -> void:
 
 	var import_btn: Button = Button.new()
 	import_btn.text = "📂 Загрузить"
-	import_btn.custom_minimum_size = Vector2(130, 42)
+	import_btn.custom_minimum_size = Vector2(124, 38)
 	import_btn.pressed.connect(func():
 		close()
 		import_session_requested.emit()
@@ -131,17 +256,17 @@ func build_ui() -> void:
 	var clear_btn: Button = Button.new()
 	clear_btn.text = "❌ Сбросить"
 	clear_btn.modulate = Color("#f87171")
-	clear_btn.custom_minimum_size = Vector2(126, 42)
+	clear_btn.custom_minimum_size = Vector2(120, 38)
 	clear_btn.pressed.connect(func():
 		close()
 		clear_requested.emit()
 	)
 	drawer_flow.add_child(clear_btn)
 
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.4.2"))
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.4.3"))
 	var check_upd_btn: Button = Button.new()
 	check_upd_btn.text = "⬆️ Обновления (v%s)" % ver_str
-	check_upd_btn.custom_minimum_size = Vector2(185, 42)
+	check_upd_btn.custom_minimum_size = Vector2(178, 38)
 	check_upd_btn.pressed.connect(func():
 		var upd: Node = get_node_or_null("/root/UpdateManager")
 		if upd != null and upd.has_method("check_for_updates"):
@@ -175,7 +300,7 @@ func _position_drawer() -> void:
 	if not is_open:
 		return
 	var vp: Vector2 = get_viewport_rect().size
-	var top_y: float = 64.0
+	var top_y: float = 56.0
 	if current_anchor != null:
 		var ar: Rect2 = current_anchor.get_global_rect()
 		top_y = ar.position.y + ar.size.y + 6.0

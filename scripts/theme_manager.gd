@@ -4,8 +4,13 @@ extends RefCounted
 enum ThemeMode { SYSTEM, LIGHT, DARK }
 
 const PREFS_PATH := "user://theme_prefs.cfg"
+const UI_SCALE_MIN: float = 0.65
+const UI_SCALE_MAX: float = 1.60
+const UI_SCALE_STEP: float = 0.05
 
 static var current_mode: int = ThemeMode.SYSTEM
+static var ui_scale_landscape: float = 1.0
+static var ui_scale_portrait: float = 1.0
 static var _resolved_dark: bool = true
 static var _theme_initialized: bool = false
 
@@ -43,12 +48,29 @@ static func load_prefs() -> void:
 		var saved: int = int(cfg.get_value("theme", "mode", ThemeMode.SYSTEM))
 		if saved == ThemeMode.SYSTEM or saved == ThemeMode.LIGHT or saved == ThemeMode.DARK:
 			current_mode = saved
+		ui_scale_landscape = clampf(float(cfg.get_value("ui", "scale_landscape", 1.0)), UI_SCALE_MIN, UI_SCALE_MAX)
+		ui_scale_portrait = clampf(float(cfg.get_value("ui", "scale_portrait", 1.0)), UI_SCALE_MIN, UI_SCALE_MAX)
 	refresh_system_theme()
 
 static func save_prefs() -> void:
 	var cfg: ConfigFile = ConfigFile.new()
 	cfg.set_value("theme", "mode", current_mode)
+	cfg.set_value("ui", "scale_landscape", snappedf(ui_scale_landscape, 0.01))
+	cfg.set_value("ui", "scale_portrait", snappedf(ui_scale_portrait, 0.01))
 	cfg.save(PREFS_PATH)
+
+static func set_ui_scale_landscape(val: float) -> void:
+	ui_scale_landscape = snappedf(clampf(val, UI_SCALE_MIN, UI_SCALE_MAX), 0.01)
+	save_prefs()
+
+static func set_ui_scale_portrait(val: float) -> void:
+	ui_scale_portrait = snappedf(clampf(val, UI_SCALE_MIN, UI_SCALE_MAX), 0.01)
+	save_prefs()
+
+static func reset_ui_scales() -> void:
+	ui_scale_landscape = 1.0
+	ui_scale_portrait = 1.0
+	save_prefs()
 
 static func set_mode(mode: int) -> void:
 	current_mode = mode
