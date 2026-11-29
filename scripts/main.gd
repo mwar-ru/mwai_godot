@@ -10,6 +10,8 @@ var layout: LayoutController
 var vendor_manager: VendorManager
 var vendors_modal: VendorsModal
 var model_switcher: ModelSwitcherPopup
+var mcp_manager: McpManager
+var mcp_modal: McpModal
 
 var ui: Dictionary = {}
 var sandbox_manager: SandboxManager
@@ -20,6 +22,12 @@ var _has_virtual_keyboard: bool = false
 var _last_kb_height: int = 0
 var _current_genre: String = "scifi"
 var _pending_update_info: Dictionary = {}
+var _mcp_agent_active: bool = false
+var _mcp_agent_step: int = 0
+var _mcp_agent_messages: Array = []
+var _mcp_agent_traces: Array = []
+var _mcp_agent_user_text: String = ""
+var _mcp_agent_thinking: String = ""
 
 func _log_step(msg: String) -> void:
 	var logger: Node = get_node_or_null("/root/AppLogger")
@@ -33,12 +41,12 @@ func _ready() -> void:
 	quest = QuestEngine.new()
 	story = StoryController.new(quest, api)
 	vendor_manager = VendorManager.new()
+	mcp_manager = McpManager.new()
 	_apply_window_icon()
 	ThemeManager.load_prefs()
 	theme = CommonStyle.create_base_theme()
 
 	ui = UIBuilder.build(self)
-	_log_step("Main._ready: UIBuilder.build завершён")
 	_log_step("Main._ready: UIBuilder.build завершён")
 	layout = LayoutController.new(self, ui)
 	ui["welcome_scroll"].resized.connect(layout.update_setting_input_height)
@@ -68,6 +76,7 @@ func _ready() -> void:
 	add_child(settings_drawer)
 	settings_drawer.setup(api, vendor_manager)
 	settings_drawer.open_vendors_requested.connect(_on_open_vendors_pressed)
+	settings_drawer.open_mcp_requested.connect(_on_open_mcp_pressed)
 	settings_drawer.ui_scale_changed.connect(_on_ui_scale_changed)
 
 	vendors_modal = VendorsModal.new()
@@ -84,6 +93,11 @@ func _ready() -> void:
 			model_switcher.refresh_list()
 		update_smartbar_ui()
 	)
+
+	mcp_modal = McpModal.new()
+	add_child(mcp_modal)
+	mcp_modal.setup(mcp_manager)
+	mcp_modal.mcp_changed.connect(func(): update_smartbar_ui())
 
 	model_switcher = ModelSwitcherPopup.new()
 	add_child(model_switcher)
@@ -173,6 +187,8 @@ func _bind_events() -> void:
 	ui["map_view"].location_selected.connect(func(loc): handle_choice(RuDeclension.format_move_label(str(loc))))
 	if ui.has("vendors_btn"):
 		ui["vendors_btn"].pressed.connect(_on_open_vendors_pressed)
+	if ui.has("mcp_btn"):
+		ui["mcp_btn"].pressed.connect(_on_open_mcp_pressed)
 	if ui.has("theme_btn"):
 		ui["theme_btn"].pressed.connect(_on_theme_button_pressed)
 	if ui.has("update_now_btn"):
@@ -449,15 +465,20 @@ func _submit_input() -> void:
 			# Идет обычный текстовый квест
 			handle_choice(text)
 	else:
-		# Обычный чат
+		# Чат (с поддержкой MCP-агента при наличии активных инструментов)
 		ui["narrative_box"].clear()
 		ui["narrative_box"].visible = true
-		ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, text])
-		NarrativeManager.scroll_to_bottom(ui)
+		ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, CommonStyle.escape_bbcode(text)])
+		ui["last_user_card"] = ui["narrative_box"]
+		NarrativeManager.smart_scroll(ui)
 		set_ui_locked(true); ui["live_thinking_box"].clear()
 		active_pending_task = {"type": "chat_message", "content": text}
 		_trigger_auto_save()
-		story.send_chat_message(text, get_tree())
+		if mcp_manager != null and mcp_manager.has_active_tools():
+			_start_mcp_agent_chat(text)
+		else:
+			_mcp_agent_active = false
+			story.send_chat_message(text, get_tree())
 
 func handle_choice(choice_text: String) -> void:
 	if is_generating or quest.is_game_over: return
@@ -495,8 +516,9 @@ func handle_choice(choice_text: String) -> void:
 
 	ui["narrative_box"].clear()
 	ui["narrative_box"].visible = true
-	ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]➤ %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, choice_text])
-	NarrativeManager.scroll_to_bottom(ui)
+	ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]➤ %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, CommonStyle.strip_entity_tags(choice_text)])
+	ui["last_user_card"] = ui["narrative_box"]
+	NarrativeManager.smart_scroll(ui)
 	set_ui_locked(true); ui["live_thinking_box"].clear()
 	active_pending_task = {"type": "game_action", "content": choice_text}
 	_trigger_auto_save()
@@ -511,6 +533,10 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		if not sandbox_manager.is_generating_game:
 			set_ui_locked(false)
 		update_smartbar_ui()
+		return
+
+	if story.current_mode == "chat" and _mcp_agent_active:
+		_handle_mcp_agent_turn(narrative, thinking, stats_data)
 		return
 
 	var result = story.handle_stream_completed(narrative, thinking, stats_data, ui["setting_text_edit"].text)
@@ -548,6 +574,7 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 
 func _on_stream_error(msg: String) -> void:
 	active_pending_task.clear()
+	_mcp_agent_active = false
 
 	if sandbox_manager and sandbox_manager.is_generating_game:
 		sandbox_manager.on_stream_error(msg)
@@ -594,6 +621,14 @@ func update_smartbar_ui() -> void:
 	else:
 		ui["smart_bar_button"].text = "%s%s%s · %d tok · %d/32k ▾" % [prefix, api.model_name, vendor_part, mode_tok, ctx_tok]
 	ui["smart_bar_button"].tooltip_text = "%s%s%s | %d tok | контекст %d/32k (клик — выбор модели)" % [prefix, api.model_name, vendor_part, mode_tok, ctx_tok]
+	if ui.has("mcp_btn") and mcp_manager != null:
+		var mcp_cnt: int = mcp_manager.get_active_count()
+		if is_compact:
+			ui["mcp_btn"].text = "🧩"
+		elif mcp_cnt > 0:
+			ui["mcp_btn"].text = "🧩 MCP (%d)" % mcp_cnt
+		else:
+			ui["mcp_btn"].text = "🧩 MCP"
 
 func _on_viewport_resized() -> void:
 	if _has_virtual_keyboard:
@@ -609,6 +644,8 @@ func _on_viewport_resized() -> void:
 	update_smartbar_ui()
 	if vendors_modal != null and vendors_modal.visible:
 		vendors_modal.resize_modal()
+	if mcp_modal != null and mcp_modal.visible:
+		mcp_modal.resize_modal()
 	if model_switcher != null and model_switcher.is_open:
 		model_switcher.resize_popup()
 	if settings_drawer != null and settings_drawer.is_open:
@@ -697,7 +734,7 @@ func update_character_ui() -> void:
 	for child in ui["inventory_container"].get_children(): child.queue_free()
 	for item in quest.inventory:
 		var tag = Button.new()
-		tag.text = item
+		tag.text = CommonStyle.strip_entity_tags(str(item))
 		tag.disabled = true
 		tag.add_theme_stylebox_override("disabled", GameStyle.create_inventory_tag_style())
 		ui["inventory_container"].add_child(tag)
@@ -735,6 +772,99 @@ func _on_open_vendors_pressed() -> void:
 	if vendors_modal != null:
 		vendors_modal.open_modal()
 
+func _on_open_mcp_pressed() -> void:
+	if settings_drawer != null and settings_drawer.is_open:
+		settings_drawer.close()
+	if mcp_modal != null:
+		mcp_modal.open_modal()
+
+func _start_mcp_agent_chat(user_text: String) -> void:
+	_mcp_agent_active = true
+	_mcp_agent_step = 0
+	_mcp_agent_traces.clear()
+	_mcp_agent_user_text = user_text
+	_mcp_agent_thinking = ""
+	_mcp_agent_messages.clear()
+	var sys_prompt: String = "Ты — толковый AI-ассистент. Отвечай на языке пользователя, используй Markdown и блоки кода с указанием языка.\n\n" + mcp_manager.build_agent_system_prompt()
+	_mcp_agent_messages.append({"role": "system", "content": sys_prompt})
+	var hist: Array = story.chat_story_log
+	var start_idx: int = max(0, hist.size() - 6)
+	for i in range(start_idx, hist.size()):
+		var entry_var: Variant = hist[i]
+		if entry_var is Dictionary:
+			var e: Dictionary = entry_var
+			var act: String = str(e.get("action", "")).strip_edges()
+			var nar: String = str(e.get("narrative", "")).strip_edges()
+			if act != "":
+				_mcp_agent_messages.append({"role": "user", "content": act})
+			if nar != "":
+				_mcp_agent_messages.append({"role": "assistant", "content": nar})
+	_mcp_agent_messages.append({"role": "user", "content": user_text})
+	api.send_chat(_mcp_agent_messages, get_tree(), false)
+
+func _handle_mcp_agent_turn(narrative: String, thinking: String, stats_data: Dictionary) -> void:
+	if thinking.strip_edges() != "":
+		_mcp_agent_thinking = (_mcp_agent_thinking + "\n\n" + thinking.strip_edges()).strip_edges()
+	story.chat_tokens += int(stats_data.get("content_tokens", 0))
+	if int(stats_data.get("prompt_tokens", 0)) > 0:
+		story.chat_context_tokens = int(stats_data.get("prompt_tokens", 0))
+	var calls: Array[Dictionary] = mcp_manager.extract_mcp_calls(narrative)
+	if not calls.is_empty() and _mcp_agent_step < 4:
+		_mcp_agent_step += 1
+		var res_blocks: Array[String] = []
+		for c in calls:
+			var t_name: String = str(c.get("tool", ""))
+			var s_id: String = str(c.get("serverId", ""))
+			var srv: Dictionary = mcp_manager.find_server_for_call(s_id, t_name)
+			if srv.is_empty():
+				res_blocks.append("Инструмент %s: активный MCP-сервер не найден." % t_name)
+				continue
+			var srv_name: String = str(srv.get("name", "MCP"))
+			ui["live_status_label"].text = "🧩 Выполняю MCP: %s → %s..." % [srv_name, t_name]
+			ui["live_status_label"].modulate = Color("#38bdf8")
+			var args_var: Variant = c.get("arguments", {})
+			var args_d: Dictionary = args_var if args_var is Dictionary else {}
+			var call_res: Dictionary = await mcp_manager.call_tool(get_tree(), str(srv.get("id", "")), t_name, args_d)
+			var out_txt: String = str(call_res.get("output", ""))
+			var is_err: bool = (not bool(call_res.get("ok", false))) or bool(call_res.get("is_error", false))
+			_mcp_agent_traces.append({
+				"server_name": srv_name,
+				"tool_name": t_name,
+				"is_error": is_err,
+				"output": out_txt.substr(0, 2000)
+			})
+			res_blocks.append("Результат MCP [%s / %s] (%s):\n%s" % [srv_name, t_name, "ОШИБКА" if is_err else "OK", out_txt.substr(0, 5000)])
+		_mcp_agent_messages.append({"role": "assistant", "content": narrative})
+		_mcp_agent_messages.append({"role": "user", "content": "[MCP_TOOL_RESULTS]\n" + "\n\n".join(res_blocks) + "\n\nИспользуй эти реальные данные и дай пользователю итоговый ответ в Markdown (или вызови следующий инструмент, если необходимо)."})
+		ui["narrative_box"].clear()
+		ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, CommonStyle.escape_bbcode(_mcp_agent_user_text)])
+		api.send_chat(_mcp_agent_messages, get_tree(), false)
+		return
+
+	var final_text: String = mcp_manager.strip_mcp_call_blocks(narrative)
+	if final_text == "":
+		final_text = narrative.strip_edges()
+	var entry: Dictionary = {
+		"action": _mcp_agent_user_text,
+		"narrative": final_text,
+		"thinking": _mcp_agent_thinking,
+		"thinking_expanded": false,
+		"stats": stats_data,
+		"model": api.model_name,
+		"address": api.base_url,
+		"mcp_calls": _mcp_agent_traces.duplicate(true)
+	}
+	story.chat_story_log.append(entry)
+	_mcp_agent_active = false
+	update_smartbar_ui()
+	rebuild_narrative()
+	set_ui_locked(false)
+	_trigger_auto_save()
+	if story.chat_queue.size() > 0:
+		var next_text: String = story.chat_queue.pop_front()
+		ui["input_text_edit"].text = next_text
+		_submit_input()
+
 func _on_vendor_applied(vendor: Dictionary, model_name: String) -> void:
 	if settings_drawer != null:
 		settings_drawer.apply_vendor_selection(vendor, model_name)
@@ -748,8 +878,9 @@ func _apply_window_icon() -> void:
 	if tex is Texture2D:
 		var img: Image = (tex as Texture2D).get_image()
 		if img != null and not img.is_empty():
-			DisplayServer.set_icon(img)
-			_log_step("Main: иконка окна и панели задач установлена из res://icon.png")
+			var framed: Image = CommonStyle.apply_lime_icon_border(img, true)
+			DisplayServer.set_icon(framed)
+			_log_step("Main: иконка окна и панели задач с салатовым контуром установлена из res://icon.png")
 
 func _sync_relief_background() -> void:
 	if not ui.has("relief_bg"):

@@ -337,7 +337,10 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 	var payload_dict: Dictionary = {}
 	var effective_msgs: Array = messages.duplicate(true)
 
-	if req_fast_mode and active_prov != "gemini" and active_prov != "anthropic":
+	var host_l: String = str(u.get("host", "")).to_lower()
+	var is_local_srv: bool = is_local_host(host_l)
+	var is_zai_host: bool = ("z.ai" in host_l) or ("bigmodel.cn" in host_l)
+	if req_fast_mode and (active_prov == "ollama" or (is_local_srv and active_prov != "gemini" and active_prov != "anthropic")):
 		var sys_found: bool = false
 		for m in effective_msgs:
 			if m is Dictionary and str(m.get("role", "")) == "system":
@@ -393,11 +396,15 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 				"model": model_name,
 				"messages": effective_msgs,
 				"stream": true,
-				"temperature": 0.4 if is_game else 0.7,
-				"stream_options": {"include_usage": true}
+				"temperature": 0.4 if is_game else 0.7
 			}
+			if not is_zai_host:
+				payload_dict["stream_options"] = {"include_usage": true}
 			if req_fast_mode:
-				payload_dict["think"] = false
+				if is_zai_host:
+					payload_dict["thinking"] = {"type": "disabled"}
+				elif is_local_srv:
+					payload_dict["think"] = false
 
 	err = client.request(HTTPClient.METHOD_POST, endpoint, _get_headers(active_prov), JSON.stringify(payload_dict))
 	if err != OK:
@@ -596,7 +603,10 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 		return {"error": "Connect failed"}
 
 	var effective_msgs: Array = messages.duplicate(true)
-	if req_fast_mode and active_prov != "gemini" and active_prov != "anthropic":
+	var host_l: String = str(u.get("host", "")).to_lower()
+	var is_local_srv: bool = is_local_host(host_l)
+	var is_zai_host: bool = ("z.ai" in host_l) or ("bigmodel.cn" in host_l)
+	if req_fast_mode and (active_prov == "ollama" or (is_local_srv and active_prov != "gemini" and active_prov != "anthropic")):
 		var sys_found: bool = false
 		for m in effective_msgs:
 			if m is Dictionary and str(m.get("role", "")) == "system":
@@ -656,7 +666,10 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 				"stream": true
 			}
 			if req_fast_mode:
-				payload["think"] = false
+				if is_zai_host:
+					payload["thinking"] = {"type": "disabled"}
+				elif is_local_srv:
+					payload["think"] = false
 
 	err = client.request(HTTPClient.METHOD_POST, endpoint, _get_headers(active_prov), JSON.stringify(payload))
 	if err != OK:

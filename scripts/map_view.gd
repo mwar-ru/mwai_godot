@@ -158,7 +158,7 @@ func _draw() -> void:
 		draw_circle(pt, 18.0 * scale_f, col)
 		draw_arc(pt, 18.0 * scale_f, 0.0, TAU, 32, border, 2.2, true)
 
-		var title: String = loc_name if is_rev else "???"
+		var title: String = CommonStyle.strip_entity_tags(loc_name) if is_rev else "???"
 		var text_sz: Vector2 = font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, f_size)
 		var text_pos: Vector2 = pt + Vector2(-text_sz.x / 2.0, 24.0 * scale_f + text_sz.y / 2.0)
 		draw_rect(Rect2(text_pos.x - 4, text_pos.y - text_sz.y + 2, text_sz.x + 8, text_sz.y + 4), pal["map_label_bg"], true)

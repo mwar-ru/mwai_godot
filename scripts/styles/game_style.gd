@@ -36,7 +36,8 @@ static func create_inventory_tag_style() -> StyleBoxFlat:
 
 static func format_player_action(text: String, font_size: int) -> String:
 	var col: String = "#5aa9e6" if ThemeManager.is_dark() else "#1d5d9b"
-	return "[color=%s][font_size=%d][b]➤ %s[/b][/font_size][/color]\n\n" % [col, font_size + 1, text]
+	var clean_txt: String = CommonStyle.strip_entity_tags(text)
+	return "[color=%s][font_size=%d][b]➤ %s[/b][/font_size][/color]\n\n" % [col, font_size + 1, clean_txt]
 
 static func format_game_over(is_victory: bool, reason: String) -> String:
 	var dark: bool = ThemeManager.is_dark()

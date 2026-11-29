@@ -37,6 +37,13 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	sb_row.add_child(vendors_btn)
 	r["vendors_btn"] = vendors_btn
 
+	var mcp_btn: Button = Button.new()
+	mcp_btn.text = "🧩 MCP"
+	mcp_btn.custom_minimum_size = Vector2(82, 34)
+	mcp_btn.tooltip_text = "Подключение MCP-сервисов, инспектор действий и инструкции для ИИ"
+	sb_row.add_child(mcp_btn)
+	r["mcp_btn"] = mcp_btn
+
 	var settings_btn: Button = Button.new()
 	settings_btn.text = "⚙️"
 	settings_btn.custom_minimum_size = Vector2(38, 34)

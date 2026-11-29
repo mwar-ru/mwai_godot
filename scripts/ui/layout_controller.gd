@@ -105,6 +105,8 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 			ui["fast_mode_btn"].custom_minimum_size.y = base_btn_h
 		if ui.has("vendors_btn"):
 			ui["vendors_btn"].custom_minimum_size.y = base_btn_h
+		if ui.has("mcp_btn"):
+			ui["mcp_btn"].custom_minimum_size.y = base_btn_h
 		if ui.has("settings_btn"):
 			ui["settings_btn"].custom_minimum_size.y = base_btn_h
 		if ui.has("theme_btn"):
@@ -123,6 +125,9 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		if ui.has("vendors_btn"):
 			ui["vendors_btn"].custom_minimum_size.x = 42.0
 			ui["vendors_btn"].text = "🔌"
+		if ui.has("mcp_btn"):
+			ui["mcp_btn"].custom_minimum_size.x = 42.0
+			ui["mcp_btn"].text = "🧩"
 		if ui.has("settings_btn"):
 			ui["settings_btn"].custom_minimum_size.x = 42.0
 		if ui.has("theme_btn"):
@@ -136,6 +141,9 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		if ui.has("vendors_btn"):
 			ui["vendors_btn"].custom_minimum_size.x = 126.0
 			ui["vendors_btn"].text = "🔌 Провайдеры"
+		if ui.has("mcp_btn"):
+			ui["mcp_btn"].custom_minimum_size.x = 86.0
+			ui["mcp_btn"].text = "🧩 MCP"
 		if ui.has("settings_btn"):
 			ui["settings_btn"].custom_minimum_size.x = 38.0
 		if ui.has("theme_btn"):

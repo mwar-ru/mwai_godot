@@ -51,10 +51,11 @@ func refresh(is_generating: bool) -> void:
 
 	if story.dynamic_game_choices.size() > 0:
 		for c in story.dynamic_game_choices:
-			var txt: String = str(c.get("text", "")).strip_edges()
+			var raw_txt: String = str(c.get("text", "")).strip_edges()
+			var txt: String = CommonStyle.strip_entity_tags(raw_txt)
 			if txt == "":
 				continue
-			var prev: String = str(c.get("preview", "")).strip_edges()
+			var prev: String = CommonStyle.strip_entity_tags(str(c.get("preview", "")))
 			var label: String = "➤ " + txt + ("\n   " + prev if prev != "" else "")
 			if not seen_labels.has(txt.to_lower()):
 				seen_labels.append(txt.to_lower())
@@ -62,17 +63,18 @@ func refresh(is_generating: bool) -> void:
 				choices_container.add_child(btn)
 
 	for act in quest.get_scripted_actions():
-		var act_txt: String = str(act.get("text", "")).strip_edges()
+		var raw_act_txt: String = str(act.get("text", "")).strip_edges()
+		var act_txt: String = CommonStyle.strip_entity_tags(raw_act_txt)
 		if act_txt == "" or seen_labels.has(act_txt.to_lower()):
 			continue
 		seen_labels.append(act_txt.to_lower())
-		var prev: String = str(act.get("preview", "")).strip_edges()
+		var prev: String = CommonStyle.strip_entity_tags(str(act.get("preview", "")))
 		var label: String = "🔍 " + act_txt + ("\n   " + prev if prev != "" else "")
-		var btn: Button = _create_choice_button(label, func(): on_choice_selected.call(act_txt))
+		var btn: Button = _create_choice_button(label, func(): on_choice_selected.call(raw_act_txt))
 		choices_container.add_child(btn)
 
 	for conn in quest.get_connections():
-		var conn_name: String = str(conn)
+		var conn_name: String = CommonStyle.strip_entity_tags(str(conn))
 		var move_txt: String = RuDeclension.format_move_label(conn_name)
 		if seen_labels.has(move_txt.to_lower()):
 			continue

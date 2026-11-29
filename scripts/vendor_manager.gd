@@ -96,6 +96,17 @@ func _default_vendors() -> Array[Dictionary]:
 			"models": []
 		},
 		{
+			"id": "z_ai",
+			"name": "Z.AI (GLM Free / API)",
+			"protocol": "openai",
+			"base_url": "https://api.z.ai/api/paas/v4",
+			"auth_token": "",
+			"enabled": false,
+			"safe_12b_mode": false,
+			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
+			"models": ["glm-4.5-flash", "glm-4.7-flash", "glm-4-flash", "glm-4.5", "glm-4.6"]
+		},
+		{
 			"id": "openai",
 			"name": "OpenAI",
 			"protocol": "openai",

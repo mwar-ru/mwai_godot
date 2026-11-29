@@ -18,8 +18,13 @@ const MAX_AUTO_REPAIRS: int = 5
 var sandbox_panel: PanelContainer
 var title_label: Label
 var game_mount: Control
-var chat_text_box: RichTextLabel
-var code_text_edit: TextEdit
+var chat_scroll: ScrollContainer
+var chat_list: VBoxContainer
+var _chat_plain_entries: Array[String] = []
+var _last_user_chat_card: Control = null
+var code_view_box: VBoxContainer
+var code_header_label: Label
+var code_text_edit: CodeEdit
 var btn_tab_game: Button
 var btn_tab_chat: Button
 var btn_tab_code: Button
@@ -130,44 +135,184 @@ func _build_sandbox_ui() -> void:
 	game_mount.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	content_area.add_child(game_mount)
 
-	chat_text_box = RichTextLabel.new()
-	chat_text_box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	chat_text_box.bbcode_enabled = true
-	chat_text_box.scroll_following = true
-	chat_text_box.selection_enabled = true
-	chat_text_box.context_menu_enabled = true
-	chat_text_box.visible = false
-	content_area.add_child(chat_text_box)
+	chat_scroll = ScrollContainer.new()
+	chat_scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	chat_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	chat_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	chat_scroll.visible = false
+	CommonStyle.enable_touch_scroll(chat_scroll)
+	content_area.add_child(chat_scroll)
 
-	code_text_edit = TextEdit.new()
-	code_text_edit.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var chat_margin: MarginContainer = MarginContainer.new()
+	chat_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chat_margin.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	chat_margin.add_theme_constant_override("margin_left", 4)
+	chat_margin.add_theme_constant_override("margin_right", 8)
+	chat_margin.add_theme_constant_override("margin_top", 4)
+	chat_margin.add_theme_constant_override("margin_bottom", 12)
+	chat_scroll.add_child(chat_margin)
+
+	chat_list = VBoxContainer.new()
+	chat_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chat_list.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	chat_list.add_theme_constant_override("separation", 8)
+	chat_margin.add_child(chat_list)
+
+	code_view_box = VBoxContainer.new()
+	code_view_box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	code_view_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	code_view_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	code_view_box.add_theme_constant_override("separation", 6)
+	code_view_box.visible = false
+	content_area.add_child(code_view_box)
+
+	var code_hdr: HBoxContainer = HBoxContainer.new()
+	code_hdr.add_theme_constant_override("separation", 8)
+	code_header_label = Label.new()
+	code_header_label.text = "GDSCRIPT"
+	code_header_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	code_header_label.modulate = Color("#94a3b8")
+	code_hdr.add_child(code_header_label)
+
+	var code_copy_btn: Button = Button.new()
+	code_copy_btn.text = "📋 Копировать код"
+	code_copy_btn.custom_minimum_size = Vector2(138, 30)
+	code_copy_btn.pressed.connect(func():
+		if current_code != "":
+			DisplayServer.clipboard_set(current_code)
+			code_copy_btn.text = "✓ Скопировано"
+			if parent_control != null and parent_control.has_method("show_toast"):
+				parent_control.call("show_toast", "📋 Код скопирован в буфер!")
+			var tr: SceneTree = get_tree()
+			if tr != null:
+				await tr.create_timer(1.4).timeout
+				if is_instance_valid(code_copy_btn):
+					code_copy_btn.text = "📋 Копировать код"
+	)
+	code_hdr.add_child(code_copy_btn)
+	code_view_box.add_child(code_hdr)
+
+	code_text_edit = CodeEdit.new()
+	code_text_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	code_text_edit.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	code_text_edit.editable = false
 	code_text_edit.selecting_enabled = true
 	code_text_edit.context_menu_enabled = true
+	code_text_edit.gutters_draw_line_numbers = true
 	code_text_edit.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
-	code_text_edit.visible = false
-	content_area.add_child(code_text_edit)
+	code_text_edit.syntax_highlighter = _create_gdscript_highlighter()
+	code_view_box.add_child(code_text_edit)
 
 	if ui.has("narrative_container"):
 		ui["narrative_container"].add_child(sandbox_panel)
 	else:
 		parent_control.add_child(sandbox_panel)
 
+func _create_gdscript_highlighter() -> CodeHighlighter:
+	var hl: CodeHighlighter = CodeHighlighter.new()
+	var dark: bool = ThemeManager.is_dark()
+	hl.number_color = Color("#fbbf24") if dark else Color("#b45309")
+	hl.symbol_color = Color("#94a3b8") if dark else Color("#475569")
+	hl.function_color = Color("#38bdf8") if dark else Color("#0369a1")
+	hl.member_variable_color = Color("#cbd5e1") if dark else Color("#334155")
+	var kw_color: Color = Color("#c084fc") if dark else Color("#7e22ce")
+	var keywords: Array[String] = [
+		"extends", "class_name", "func", "var", "const", "signal", "enum", "static",
+		"if", "elif", "else", "for", "while", "match", "break", "continue", "pass",
+		"return", "and", "or", "not", "in", "is", "as", "await", "true", "false", "null", "self", "super"
+	]
+	for kw in keywords:
+		hl.add_keyword_color(kw, kw_color)
+	var str_color: Color = Color("#86efac") if dark else Color("#15803d")
+	hl.add_color_region("\"", "\"", str_color, false)
+	hl.add_color_region("'", "'", str_color, false)
+	hl.add_color_region("#", "", Color("#64748b"), true)
+	return hl
+
+func _on_sandbox_copied(_txt: String) -> void:
+	if parent_control != null and parent_control.has_method("show_toast"):
+		parent_control.call("show_toast", "📋 Скопировано в буфер обмена")
+
+func _clear_chat_ui() -> void:
+	_chat_plain_entries.clear()
+	_last_user_chat_card = null
+	if chat_list != null:
+		for ch in chat_list.get_children():
+			ch.queue_free()
+
+func _smart_scroll_chat() -> void:
+	if chat_scroll == null or not is_instance_valid(chat_scroll):
+		return
+	Callable(NarrativeManager, "_apply_smart_scroll").call_deferred(chat_scroll, _last_user_chat_card)
+
+func _set_code_display(code_str: String) -> void:
+	if code_text_edit != null:
+		code_text_edit.text = code_str
+	if code_header_label != null:
+		var line_cnt: int = code_str.split("\n").size() if code_str != "" else 0
+		code_header_label.text = "GDSCRIPT · %d строк" % line_cnt
+
+func _append_chat_card(role_label: String, raw_text: String, role_hex: String, is_user: bool = false, meta_line: String = "") -> void:
+	if chat_list == null:
+		return
+	_chat_plain_entries.append((role_label + ": " if role_label != "" else "") + raw_text)
+	var font_sz: int = 15
+	var card: PanelContainer = PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.add_theme_stylebox_override("panel", NarrativeManager._make_message_card_style(is_user))
+
+	var vbox: VBoxContainer = VBoxContainer.new()
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vbox.add_theme_constant_override("separation", 6)
+	card.add_child(vbox)
+
+	var hdr_row: HBoxContainer = HBoxContainer.new()
+	hdr_row.add_theme_constant_override("separation", 8)
+	var role_rtl: RichTextLabel = NarrativeManager._make_rich_label("[color=%s][b]%s[/b][/color]" % [role_hex, CommonStyle.escape_bbcode(role_label)], maxi(12, font_sz - 1))
+	hdr_row.add_child(role_rtl)
+	hdr_row.add_child(NarrativeManager._create_copy_icon_button(raw_text, _on_sandbox_copied))
+	vbox.add_child(hdr_row)
+
+	if is_user:
+		vbox.add_child(NarrativeManager._make_rich_label(CommonStyle.escape_bbcode(raw_text), font_sz))
+		_last_user_chat_card = card
+	else:
+		var segments: Array[Dictionary] = NarrativeManager._split_markdown_segments(raw_text)
+		for seg in segments:
+			if str(seg.get("type", "prose")) == "code":
+				vbox.add_child(NarrativeManager._create_code_block_panel(str(seg.get("content", "")), str(seg.get("lang", "")), font_sz, _on_sandbox_copied))
+			else:
+				var prose_s: String = str(seg.get("content", "")).strip_edges()
+				if prose_s != "":
+					vbox.add_child(NarrativeManager._make_rich_label(CommonStyle.markdown_to_bbcode(prose_s, font_sz), font_sz))
+
+	if meta_line != "":
+		var m_lbl: Label = Label.new()
+		m_lbl.text = meta_line
+		m_lbl.modulate = Color("#94a3b8")
+		m_lbl.add_theme_font_size_override("font_size", 12)
+		vbox.add_child(m_lbl)
+
+	chat_list.add_child(card)
+	_smart_scroll_chat()
+
 func _switch_tab(tab: String) -> void:
 	game_mount.visible = (tab == "game")
-	chat_text_box.visible = (tab == "chat")
-	code_text_edit.visible = (tab == "code")
+	chat_scroll.visible = (tab == "chat")
+	code_view_box.visible = (tab == "code")
 	btn_tab_game.modulate = Color("#38bdf8") if tab == "game" else Color.WHITE
 	btn_tab_chat.modulate = Color("#38bdf8") if tab == "chat" else Color.WHITE
 	btn_tab_code.modulate = Color("#38bdf8") if tab == "code" else Color.WHITE
+	if tab == "chat":
+		_smart_scroll_chat()
 
 func copy_current_content() -> void:
-	if code_text_edit.visible and current_code != "":
+	if code_view_box.visible and current_code != "":
 		DisplayServer.clipboard_set(current_code)
 		if parent_control.has_method("show_toast"):
 			parent_control.call("show_toast", "📋 Код скопирован в буфер!")
-	elif chat_text_box.visible:
-		DisplayServer.clipboard_set(chat_text_box.get_parsed_text())
+	elif chat_scroll.visible:
+		DisplayServer.clipboard_set("\n\n".join(_chat_plain_entries))
 		if parent_control.has_method("show_toast"):
 			parent_control.call("show_toast", "📋 Чат скопирован в буфер!")
 	else:
@@ -191,9 +336,9 @@ func start_new_game(user_prompt: String) -> void:
 	sandbox_panel.visible = true
 	_switch_tab("chat")
 
-	chat_text_box.clear()
-	chat_text_box.append_text("[color=#38bdf8][b]Вы:[/b] %s[/color]\n\n" % user_prompt)
-	chat_text_box.append_text("[color=#94a3b8]⏳ ИИ проектирует игру и пишет чистый код на GDScript...[/color]\n\n")
+	_clear_chat_ui()
+	_append_chat_card("Вы", user_prompt, "#38bdf8", true)
+	_append_chat_card("Песочница", "⏳ ИИ проектирует игру и пишет чистый код на GDScript...", "#94a3b8", false)
 
 	var system_prompt = "Ты — элитный разработчик игр на Godot 4 (GDScript).\n"
 	system_prompt += "Твоя задача — написать полностью рабочий код мини-игры или виджета по запросу пользователя.\n\n"
@@ -245,8 +390,8 @@ func start_new_game(user_prompt: String) -> void:
 func edit_game(edit_prompt: String) -> void:
 	is_generating_game = true
 	auto_repair_attempts = 0
-	chat_text_box.append_text("[color=#38bdf8][b]Правка:[/b] %s[/color]\n\n" % edit_prompt)
-	chat_text_box.append_text("[color=#94a3b8]⏳ Применение изменений к коду игры...[/color]\n\n")
+	_append_chat_card("Правка", edit_prompt, "#38bdf8", true)
+	_append_chat_card("Песочница", "⏳ Применение изменений к коду игры...", "#94a3b8", false)
 
 	var user_msg = "Внеси правки в текущую игру: \"" + edit_prompt + "\"\n\n"
 	user_msg += "Текущий код игры:\n```gdscript\n" + current_code + "\n```\n\n"
@@ -257,7 +402,7 @@ func edit_game(edit_prompt: String) -> void:
 
 func _trigger_auto_repair(error_reason: String) -> void:
 	if auto_repair_attempts >= MAX_AUTO_REPAIRS:
-		chat_text_box.append_text("[color=#f87171]❌ Не удалось автоматически исправить код после 5 попыток. Ошибка: %s[/color]\n\n" % error_reason)
+		_append_chat_card("Диагностика", "❌ Не удалось автоматически исправить код после 5 попыток. Ошибка: %s" % error_reason, "#f87171", false)
 		_switch_tab("chat")
 		return
 
@@ -265,7 +410,7 @@ func _trigger_auto_repair(error_reason: String) -> void:
 	is_generating_game = true
 	parent_control.call("set_ui_locked", true)
 	ui["live_status_label"].text = "🛠️ ИИ исправляет ошибку в коде (попытка %d из %d)..." % [auto_repair_attempts, MAX_AUTO_REPAIRS]
-	chat_text_box.append_text("[color=#fbbf24]⚠️ Ошибка в коде (попытка %d): %s. Запущен авто-ремонт...[/color]\n\n" % [auto_repair_attempts, error_reason])
+	_append_chat_card("Авто-ремонт", "⚠️ Ошибка в коде (попытка %d): %s. Запущен авто-ремонт..." % [auto_repair_attempts, error_reason], "#fbbf24", false)
 
 	var repair_msg = "Твой код вызвал ошибку в Godot 4:\n"
 	repair_msg += "ОШИБКА: " + error_reason + "\n\n"
@@ -285,28 +430,25 @@ func on_stream_completed(narrative: String, _thinking: String, stats: Dictionary
 	is_generating_game = false
 	conversation_history.append({"role": "assistant", "content": narrative})
 
-	# Текст ответа модели
-	chat_text_box.append_text("[color=#cbd5e1]%s[/color]\n\n" % narrative)
-
 	# Метаданные (модель, время, токены), как в основном чате
-	var used_model = api.model_name
-	var content_time = stats.get("content_time", 0.0)
-	var content_tokens = stats.get("content_tokens", 0)
-	var meta_line = "🤖 %s | ⏱️ %.1fs | 🔢 %d tok" % [used_model, content_time, content_tokens]
-	chat_text_box.append_text("[color=#64748b][font_size=13]%s[/font_size][/color]\n\n" % meta_line)
+	var used_model: String = api.model_name
+	var content_time: float = float(stats.get("content_time", 0.0))
+	var content_tokens: int = int(stats.get("content_tokens", 0))
+	var meta_line: String = "🤖 %s | ⏱️ %.1fs | 🔢 %d tok" % [used_model, content_time, content_tokens]
+	_append_chat_card("ИИ-разработчик", narrative, "#2ecc71", false, meta_line)
 
-	var extracted = _extract_gdscript(narrative)
+	var extracted: String = _extract_gdscript(narrative)
 	if extracted != "":
 		current_code = extracted
-		code_text_edit.text = current_code
+		_set_code_display(current_code)
 		_compile_and_run(current_code)
 	else:
-		chat_text_box.append_text("[color=#f87171]❌ В ответе не найден блок кода GDScript.[/color]\n\n")
+		_append_chat_card("Диагностика", "❌ В ответе не найден блок кода GDScript.", "#f87171", false)
 		_trigger_auto_repair("В твоём ответе отсутствует блок кода ```gdscript ... ```. Сгенерируй код игры.")
 
 func on_stream_error(msg: String) -> void:
 	is_generating_game = false
-	chat_text_box.append_text("[color=#f87171]❌ Ошибка API: %s[/color]\n\n" % msg)
+	_append_chat_card("Ошибка API", "❌ " + msg, "#f87171", false)
 	_switch_tab("chat")
 
 func _extract_gdscript(text: String) -> String:
@@ -414,7 +556,7 @@ func _compile_and_run(code: String) -> void:
 	game_mount.add_child(current_game_instance)
 	_switch_tab("game")
 	auto_repair_attempts = 0
-	chat_text_box.append_text("[color=#2ecc71]✅ Игра успешно скомпилирована и запущена![/color]\n\n")
+	_append_chat_card("Песочница", "✅ Игра успешно скомпилирована и запущена!", "#2ecc71", false)
 
 func restart_current_game() -> void:
 	if current_code != "":
@@ -464,7 +606,7 @@ func export_sandbox_game() -> String:
 	var f = FileAccess.open(full_path, FileAccess.WRITE)
 	if f:
 		f.store_string(JSON.stringify(data, "  "))
-		chat_text_box.append_text("[color=#2ecc71]💾 Игра успешно сохранена в файл:\n%s[/color]\n\n" % full_path)
+		_append_chat_card("Сохранение", "💾 Игра успешно сохранена в файл:\n" + full_path, "#2ecc71", false)
 		if parent_control.has_method("show_toast"):
 			parent_control.call("show_toast", "💾 Игра сохранена в Downloads!")
 		return full_path
@@ -480,7 +622,7 @@ func load_game_from_data(data: Dictionary) -> bool:
 	current_game_title = data.get("title", "Загруженная игра")
 	title_label.text = "🎮 " + current_game_title
 	current_code = code
-	code_text_edit.text = code
+	_set_code_display(str(code))
 	conversation_history = data.get("conversation_history", []).duplicate(true)
 
 	if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = false
@@ -490,8 +632,8 @@ func load_game_from_data(data: Dictionary) -> bool:
 	if ui.has("choices_container"): ui["choices_container"].visible = false
 	sandbox_panel.visible = true
 
-	chat_text_box.clear()
-	chat_text_box.append_text("[color=#38bdf8]📂 Загружена игра: [b]%s[/b][/color]\n\n" % current_game_title)
+	_clear_chat_ui()
+	_append_chat_card("Песочница", "📂 Загружена игра: **" + current_game_title + "**", "#38bdf8", false)
 
 	_compile_and_run(current_code)
 	return true

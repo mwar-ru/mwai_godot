@@ -48,12 +48,21 @@ static func validate_and_repair(
 			reachable = _bfs(world_graph, start_loc, true)
 			fixes.append("ISLAND_CONNECTED:" + str(loc))
 
-	# 3. Заполнение пустых описаний по жанру
+	# 3. Заполнение пустых описаний по жанру и очистка тегов в кнопках scripted_actions
 	for loc in world_graph.keys():
 		var node: Dictionary = world_graph[loc]
 		if str(node.get("desc", "")).strip_edges().length() < 12:
 			node["desc"] = _fallback_desc(str(loc), genre)
 			fixes.append("DESC_FILLED:" + str(loc))
+		for act in node.get("scripted_actions", []):
+			if act is Dictionary:
+				var a_dict: Dictionary = act
+				if a_dict.has("text"):
+					a_dict["text"] = CommonStyle.strip_entity_tags(str(a_dict["text"]))
+				if a_dict.has("preview"):
+					a_dict["preview"] = CommonStyle.strip_entity_tags(str(a_dict["preview"]))
+				if a_dict.has("requires") and str(a_dict["requires"]).strip_edges() != "":
+					a_dict["requires"] = CommonStyle.strip_entity_tags(str(a_dict["requires"]))
 
 	# 4. Проверка отсутствия софтлоков по ключам
 	var unlocked_nodes := _bfs(world_graph, start_loc, false)

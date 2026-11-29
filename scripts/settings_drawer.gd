@@ -7,6 +7,7 @@ signal models_loaded(count: int, err: String)
 signal export_session_requested
 signal import_session_requested
 signal open_vendors_requested
+signal open_mcp_requested
 signal ui_scale_changed
 
 var current_anchor: Control = null
@@ -210,6 +211,15 @@ func build_ui() -> void:
 	)
 	drawer_flow.add_child(vendors_open_btn)
 
+	var mcp_open_btn: Button = Button.new()
+	mcp_open_btn.text = "🧩 Настроить MCP"
+	mcp_open_btn.custom_minimum_size = Vector2(180, 38)
+	mcp_open_btn.pressed.connect(func():
+		close()
+		open_mcp_requested.emit()
+	)
+	drawer_flow.add_child(mcp_open_btn)
+
 	var timeout_wrap: HBoxContainer = HBoxContainer.new()
 	timeout_wrap.add_theme_constant_override("separation", 6)
 	var timeout_lbl: Label = Label.new()
@@ -263,7 +273,7 @@ func build_ui() -> void:
 	)
 	drawer_flow.add_child(clear_btn)
 
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.4.3"))
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.4.4"))
 	var check_upd_btn: Button = Button.new()
 	check_upd_btn.text = "⬆️ Обновления (v%s)" % ver_str
 	check_upd_btn.custom_minimum_size = Vector2(178, 38)

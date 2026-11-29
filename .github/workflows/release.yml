@@ -48,7 +48,7 @@ jobs:
         run: |
           VER="${GITHUB_REF_NAME#v}"
           if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            VER=$(grep -oP 'config/version="\K[^"]+' project.godot || echo "0.4.3")
+            VER=$(grep -oP 'config/version="\K[^"]+' project.godot || echo "0.4.4")
           fi
           echo "Using build version: $VER"
           sed -i "s|^config/version=.*|config/version=\"$VER\"|" project.godot
@@ -60,6 +60,8 @@ jobs:
           version: ${{ env.GODOT_VERSION }}
           use-dotnet: false
           include-templates: true
+      - name: Apply lime icon border
+        run: godot --headless --path . --script res://scripts/tools/apply_icon_border.gd
       - name: Import project
         run: godot --headless --path . --import --quit
       - name: Export Windows
@@ -92,6 +94,8 @@ jobs:
           version: ${{ env.GODOT_VERSION }}
           use-dotnet: false
           include-templates: true
+      - name: Apply lime icon border
+        run: godot --headless --path . --script res://scripts/tools/apply_icon_border.gd
       - name: Import project
         run: godot --headless --path . --import --quit
       - name: Export Linux
@@ -131,6 +135,8 @@ jobs:
           version: ${{ env.GODOT_VERSION }}
           use-dotnet: false
           include-templates: true
+      - name: Apply lime icon border
+        run: godot --headless --path . --script res://scripts/tools/apply_icon_border.gd
       - name: Import project
         run: godot --headless --path . --import --quit
       - name: Configure Android SDK & Debug Keystore

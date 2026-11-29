@@ -107,6 +107,101 @@ static func _create_copy_icon_button(text_to_copy: String, on_copy_text: Callabl
 	)
 	return btn
 
+static func _on_rich_meta_clicked(meta: Variant) -> void:
+	var url_s: String = str(meta).strip_edges()
+	if url_s.begins_with("https://") or url_s.begins_with("http://"):
+		OS.shell_open(url_s)
+
+static func _split_markdown_segments(raw_text: String) -> Array[Dictionary]:
+	var segments: Array[Dictionary] = []
+	var lines: PackedStringArray = raw_text.replace("\r\n", "\n").split("\n")
+	var in_code: bool = false
+	var code_lang: String = ""
+	var buf: Array[String] = []
+	for ln in lines:
+		var trimmed: String = ln.strip_edges()
+		if not in_code and trimmed.begins_with("```"):
+			if not buf.is_empty():
+				segments.append({"type": "prose", "content": "\n".join(buf)})
+				buf.clear()
+			in_code = true
+			code_lang = trimmed.substr(3).strip_edges()
+			continue
+		if in_code and trimmed == "```":
+			segments.append({"type": "code", "lang": code_lang, "content": "\n".join(buf)})
+			buf.clear()
+			in_code = false
+			code_lang = ""
+			continue
+		buf.append(ln)
+	if not buf.is_empty():
+		if in_code:
+			segments.append({"type": "code", "lang": code_lang, "content": "\n".join(buf)})
+		else:
+			segments.append({"type": "prose", "content": "\n".join(buf)})
+	return segments
+
+static func _create_code_block_panel(code_text: String, lang: String, font_size: int, on_copy_text: Callable) -> PanelContainer:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var panel: PanelContainer = PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.bg_color = Color("#0b1020") if dark else Color("#f1f5f9")
+	sb.border_color = pal["border"]
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(8)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 8
+	panel.add_theme_stylebox_override("panel", sb)
+
+	var box: VBoxContainer = VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_theme_constant_override("separation", 6)
+	panel.add_child(box)
+
+	var hdr: HBoxContainer = HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 8)
+	var lang_lbl: Label = Label.new()
+	lang_lbl.text = lang.to_upper() if lang != "" else "CODE"
+	lang_lbl.modulate = pal["text_muted"]
+	lang_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lang_lbl.add_theme_font_size_override("font_size", max(11, font_size - 4))
+	hdr.add_child(lang_lbl)
+
+	var copy_btn: Button = Button.new()
+	copy_btn.text = "📋 Копировать"
+	copy_btn.custom_minimum_size = Vector2(108, 26)
+	copy_btn.add_theme_font_size_override("font_size", max(11, font_size - 4))
+	var btn_sb: StyleBoxFlat = StyleBoxFlat.new()
+	btn_sb.bg_color = Color(0, 0, 0, 0)
+	btn_sb.border_color = pal["border"]
+	btn_sb.set_border_width_all(1)
+	btn_sb.set_corner_radius_all(6)
+	btn_sb.content_margin_left = 8
+	btn_sb.content_margin_right = 8
+	copy_btn.add_theme_stylebox_override("normal", btn_sb)
+	var code_capture: String = code_text
+	copy_btn.pressed.connect(func():
+		DisplayServer.clipboard_set(code_capture)
+		copy_btn.text = "✓ Скопировано"
+		if on_copy_text.is_valid():
+			on_copy_text.call(code_capture)
+		var tr: SceneTree = copy_btn.get_tree()
+		if tr != null:
+			await tr.create_timer(1.4).timeout
+			if is_instance_valid(copy_btn):
+				copy_btn.text = "📋 Копировать"
+	)
+	hdr.add_child(copy_btn)
+	box.add_child(hdr)
+
+	var code_rtl: RichTextLabel = _make_rich_label("[code]" + CommonStyle.escape_bbcode(code_text) + "[/code]", max(12, font_size - 1))
+	box.add_child(code_rtl)
+	return panel
+
 static func _make_rich_label(bbcode_text: String, font_size: int) -> RichTextLabel:
 	var rtl: RichTextLabel = RichTextLabel.new()
 	rtl.bbcode_enabled = true
@@ -121,6 +216,7 @@ static func _make_rich_label(bbcode_text: String, font_size: int) -> RichTextLab
 	rtl.add_theme_font_size_override("italics_font_size", font_size)
 	rtl.add_theme_font_size_override("bold_italics_font_size", font_size)
 	rtl.add_theme_font_size_override("mono_font_size", font_size)
+	rtl.meta_clicked.connect(_on_rich_meta_clicked)
 	rtl.text = bbcode_text
 	return rtl
 
@@ -161,6 +257,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 	var pal: Dictionary = ThemeManager.get_palette()
 	var muted_col: Color = pal["text_muted"]
 	var accent_col: Color = pal["accent"]
+	var last_user_card: Control = null
 
 	for i in range(log_arr.size()):
 		var entry_var: Variant = log_arr[i]
@@ -186,6 +283,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 			u_row.add_child(_create_copy_icon_button(action_text, on_copy_text))
 			user_panel.add_child(u_row)
 			list.add_child(user_panel)
+			last_user_card = user_panel
 
 		var raw_narrative: String = str(e.get("narrative", "")).strip_edges()
 		if raw_narrative != "":
@@ -197,15 +295,45 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 			a_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			a_vbox.add_theme_constant_override("separation", 6)
 
-			var a_row: HBoxContainer = HBoxContainer.new()
-			a_row.add_theme_constant_override("separation", 8)
+			var mcp_calls_var: Variant = e.get("mcp_calls", [])
+			if mcp_calls_var is Array and (mcp_calls_var as Array).size() > 0:
+				var mcp_lines: Array[String] = []
+				for mc_var in (mcp_calls_var as Array):
+					if mc_var is Dictionary:
+						var mc: Dictionary = mc_var
+						var st_icon: String = "⚠️" if bool(mc.get("is_error", false)) else "✓"
+						mcp_lines.append("🧩 %s · %s (%s)" % [str(mc.get("server_name", "MCP")), str(mc.get("tool_name", "")), st_icon])
+				if not mcp_lines.is_empty():
+					var mcp_lbl: Label = Label.new()
+					mcp_lbl.text = " | ".join(mcp_lines)
+					mcp_lbl.modulate = accent_col
+					mcp_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+					mcp_lbl.add_theme_font_size_override("font_size", max(11, current_font_size - 3))
+					a_vbox.add_child(mcp_lbl)
 
-			var formatted_narrative: String = CommonStyle.format_bbcode(raw_narrative)
-			var asst_prefix: String = "" if current_mode == "game" else ChatStyle.format_assistant_header(current_font_size)
-			var a_rtl: RichTextLabel = _make_rich_label(asst_prefix + formatted_narrative, current_font_size)
-			a_row.add_child(a_rtl)
-			a_row.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
-			a_vbox.add_child(a_row)
+			if current_mode == "chat":
+				var hdr_row: HBoxContainer = HBoxContainer.new()
+				hdr_row.add_theme_constant_override("separation", 8)
+				var hdr_rtl: RichTextLabel = _make_rich_label(ChatStyle.format_assistant_header(current_font_size).strip_edges(), current_font_size)
+				hdr_row.add_child(hdr_rtl)
+				hdr_row.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
+				a_vbox.add_child(hdr_row)
+				var segments: Array[Dictionary] = _split_markdown_segments(raw_narrative)
+				for seg in segments:
+					if str(seg.get("type", "prose")) == "code":
+						a_vbox.add_child(_create_code_block_panel(str(seg.get("content", "")), str(seg.get("lang", "")), current_font_size, on_copy_text))
+					else:
+						var prose_txt: String = str(seg.get("content", "")).strip_edges()
+						if prose_txt != "":
+							a_vbox.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(prose_txt, current_font_size), current_font_size))
+			else:
+				var a_row: HBoxContainer = HBoxContainer.new()
+				a_row.add_theme_constant_override("separation", 8)
+				var formatted_narrative: String = CommonStyle.format_bbcode(raw_narrative)
+				var a_rtl: RichTextLabel = _make_rich_label(formatted_narrative, current_font_size)
+				a_row.add_child(a_rtl)
+				a_row.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
+				a_vbox.add_child(a_row)
 
 			var saved_model: String = str(e.get("model", ""))
 			var saved_addr: String = str(e.get("address", ""))
@@ -269,18 +397,36 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 			asst_panel.add_child(a_vbox)
 			list.add_child(asst_panel)
 
+	ui["last_user_card"] = last_user_card
 	if stream_box != null and stream_box.get_parent() == list:
 		list.move_child(stream_box, list.get_child_count() - 1)
 
-	scroll_to_bottom(ui)
+	smart_scroll(ui)
 
-static func scroll_to_bottom(ui: Dictionary) -> void:
+static func _apply_smart_scroll(sc: ScrollContainer, anchor: Control) -> void:
+	if not is_instance_valid(sc):
+		return
+	var vbar: VScrollBar = sc.get_v_scroll_bar()
+	var max_scroll: float = maxf(0.0, vbar.max_value - vbar.page) if vbar != null else 0.0
+	if anchor != null and is_instance_valid(anchor) and anchor.is_visible_in_tree():
+		var anchor_top: float = anchor.global_position.y - sc.global_position.y + float(sc.scroll_vertical)
+		var cap_top: float = maxf(0.0, anchor_top - 8.0)
+		sc.scroll_vertical = int(round(minf(max_scroll, cap_top)))
+	else:
+		sc.scroll_vertical = int(round(max_scroll))
+
+static func smart_scroll(ui: Dictionary) -> void:
 	if not ui.has("messages_scroll"):
 		return
 	var sc: ScrollContainer = ui["messages_scroll"]
 	if not is_instance_valid(sc):
 		return
-	sc.call_deferred("set", "scroll_vertical", 9999999)
+	var anchor_var: Variant = ui.get("last_user_card", null)
+	var anchor: Control = anchor_var as Control if anchor_var is Control else null
+	Callable(NarrativeManager, "_apply_smart_scroll").call_deferred(sc, anchor)
+
+static func scroll_to_bottom(ui: Dictionary) -> void:
+	smart_scroll(ui)
 
 static func build_plain_transcript(log_arr: Array, current_mode: String) -> String:
 	var parts: Array[String] = []
