@@ -25,16 +25,9 @@ func _log_step(msg: String) -> void:
 	if logger != null and logger.has_method("info"):
 		logger.call("info", msg)
 
-func _log_step(msg: String) -> void:
-	var logger := get_node_or_null("/root/AppLogger")
-	if logger and logger.has_method("info"):
-		logger.call("info", msg)
-
 func _ready() -> void:
 	_log_step("Main._ready: старт инициализации")
 	_has_virtual_keyboard = DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD)
-
-	_log_step("Main._ready: старт инициализации")
 	api = ApiClient.new()
 	quest = QuestEngine.new()
 	story = StoryController.new(quest, api)
