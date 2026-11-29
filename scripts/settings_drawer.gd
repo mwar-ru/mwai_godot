@@ -40,6 +40,8 @@ var model_history: Array = []
 var address_to_last_model: Dictionary = {}
 
 var api: ApiClient
+var vendor_manager: VendorManager = VendorManager.new()
+var fav_model_btn: Button
 
 const SETTINGS_FILE = "user://settings.json"
 
@@ -123,6 +125,12 @@ func build_ui() -> void:
 		else: _open_model_dropdown("")
 	)
 	model_wrap.add_child(model_arrow_btn)
+	fav_model_btn = Button.new()
+	fav_model_btn.custom_minimum_size = Vector2(40, 46)
+	fav_model_btn.tooltip_text = "Добавить модель в избранное"
+	fav_model_btn.pressed.connect(_on_toggle_favorite_model)
+	model_wrap.add_child(fav_model_btn)
+	_sync_fav_button()
 	drawer_flow.add_child(model_wrap)
 
 	load_models_btn = Button.new(); load_models_btn.text = "🔄 Обновить"
@@ -144,6 +152,31 @@ func build_ui() -> void:
 	clear_btn.custom_minimum_size = Vector2(130, 46)
 	clear_btn.pressed.connect(func(): clear_requested.emit())
 	drawer_flow.add_child(clear_btn)
+
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.4.0"))
+	var check_upd_btn: Button = Button.new()
+	check_upd_btn.text = "⬆️ Обновления (v%s)" % ver_str
+	check_upd_btn.custom_minimum_size = Vector2(185, 46)
+	check_upd_btn.pressed.connect(func():
+		var upd: Node = get_node_or_null("/root/UpdateManager")
+		if upd != null and upd.has_method("check_for_updates"):
+			upd.call("check_for_updates", true)
+	)
+	drawer_flow.add_child(check_upd_btn)
+
+	var auto_upd_cb: CheckBox = CheckBox.new()
+	auto_upd_cb.text = "Автообновление"
+	var upd_node: Node = get_node_or_null("/root/UpdateManager")
+	if upd_node != null:
+		auto_upd_cb.button_pressed = bool(upd_node.get("auto_check_updates"))
+	else:
+		auto_upd_cb.button_pressed = true
+	auto_upd_cb.toggled.connect(func(pressed: bool):
+		var upd2: Node = get_node_or_null("/root/UpdateManager")
+		if upd2 != null and upd2.has_method("set_auto_check"):
+			upd2.call("set_auto_check", pressed)
+	)
+	drawer_flow.add_child(auto_upd_cb)
 
 	add_child(drawer_flow)
 	_build_dropdown_panels()
@@ -174,7 +207,8 @@ func _create_popup_panel() -> PanelContainer:
 	var p = PanelContainer.new()
 	p.top_level = true; p.z_index = 120; p.visible = false
 	var sb = StyleBoxFlat.new()
-	sb.bg_color = Color("#161d30"); sb.border_color = Color("#4facfe")
+	var pal: Dictionary = ThemeManager.get_palette()
+	sb.bg_color = pal["bg_panel"]; sb.border_color = pal["accent"]
 	sb.set_border_width_all(1); sb.set_corner_radius_all(6)
 	sb.content_margin_left = 6; sb.content_margin_right = 6; sb.content_margin_top = 6; sb.content_margin_bottom = 6
 	p.add_theme_stylebox_override("panel", sb)
@@ -196,6 +230,9 @@ func _populate_model_list(filter_text: String = "") -> void:
 	var q = filter_text.strip_edges().to_lower()
 	var all_models = []
 	
+	for fav in vendor_manager.favorites:
+		var fm: String = str(fav.get("model", ""))
+		if not fm.is_empty() and not all_models.has(fm): all_models.append(fm)
 	for mh in model_history:
 		if available_models.has(mh) and not all_models.has(mh): all_models.append(mh)
 	
@@ -216,7 +253,8 @@ func _populate_model_list(filter_text: String = "") -> void:
 		model_list_vbox.add_child(empty_lbl)
 	else:
 		for m in matched:
-			var btn = Button.new(); btn.text = m; btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			var is_fav: bool = vendor_manager.is_favorite(api.base_url, m)
+			var btn = Button.new(); btn.text = ("★ " + m) if is_fav else m; btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 			btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			btn.custom_minimum_size = Vector2(0, 40)
 			btn.mouse_filter = Control.MOUSE_FILTER_PASS
@@ -234,6 +272,7 @@ func _select_model(m: String) -> void:
 	model_history.insert(0, m)
 	if model_history.size() > 15: model_history.pop_back()
 	
+	_sync_fav_button()
 	save_settings()
 	settings_changed.emit()
 
@@ -469,3 +508,15 @@ func load_settings() -> void:
 		model_history = json.get("model_history", [])
 		available_models = json.get("available_models", [])
 		address_to_last_model = json.get("address_to_last_model", {})
+
+func _sync_fav_button() -> void:
+	if fav_model_btn == null or api == null:
+		return
+	var is_fav: bool = vendor_manager.is_favorite(api.base_url, api.model_name)
+	fav_model_btn.text = "★" if is_fav else "☆"
+
+func _on_toggle_favorite_model() -> void:
+	if api == null or api.model_name.strip_edges().is_empty():
+		return
+	vendor_manager.toggle_favorite(api.base_url, api.model_name.strip_edges())
+	_sync_fav_button()

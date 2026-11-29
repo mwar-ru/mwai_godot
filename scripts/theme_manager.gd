@@ -3,18 +3,21 @@ extends RefCounted
 
 enum ThemeMode { SYSTEM, LIGHT, DARK }
 
+const PREFS_PATH := "user://theme_prefs.cfg"
+
 static var current_mode: int = ThemeMode.SYSTEM
 static var _resolved_dark: bool = true
 static var _theme_initialized: bool = false
 
 const _DARK_PALETTE := {
 	"bg_canvas": Color("#11141B"),
-	"bg_panel": Color("#171B24"),
+	"bg_panel": Color(0.090, 0.106, 0.141, 0.94),
 	"bg_subtle": Color("#1E2330"),
-	"border": Color("#272E3E"),
+	"bg_hover": Color("#262D3E"),
+	"border": Color("#2B3345"),
 	"accent": Color("#5AA9E6"),
 	"text": Color("#EDF0F5"),
-	"text_muted": Color("#828DA3"),
+	"text_muted": Color("#8B96AC"),
 	"map_line": Color(0.353, 0.663, 0.902, 0.55),
 	"map_node": Color("#1E2330"),
 	"map_label_bg": Color(0.07, 0.08, 0.11, 0.90),
@@ -22,20 +25,50 @@ const _DARK_PALETTE := {
 
 const _LIGHT_PALETTE := {
 	"bg_canvas": Color("#F7F5F0"),
-	"bg_panel": Color("#FFFFFF"),
+	"bg_panel": Color(1.0, 0.996, 0.988, 0.93),
 	"bg_subtle": Color("#EFECE4"),
-	"border": Color("#DFD9CC"),
+	"bg_hover": Color("#E5E0D4"),
+	"border": Color("#D8D1C2"),
 	"accent": Color("#1D5D9B"),
 	"text": Color("#181A1F"),
-	"text_muted": Color("#687080"),
+	"text_muted": Color("#5E6675"),
 	"map_line": Color(0.114, 0.365, 0.608, 0.55),
 	"map_node": Color("#FFFFFF"),
 	"map_label_bg": Color(0.97, 0.96, 0.94, 0.92),
 }
 
+static func load_prefs() -> void:
+	var cfg: ConfigFile = ConfigFile.new()
+	if cfg.load(PREFS_PATH) == OK:
+		var saved: int = int(cfg.get_value("theme", "mode", ThemeMode.SYSTEM))
+		if saved == ThemeMode.SYSTEM or saved == ThemeMode.LIGHT or saved == ThemeMode.DARK:
+			current_mode = saved
+	refresh_system_theme()
+
+static func save_prefs() -> void:
+	var cfg: ConfigFile = ConfigFile.new()
+	cfg.set_value("theme", "mode", current_mode)
+	cfg.save(PREFS_PATH)
+
 static func set_mode(mode: int) -> void:
 	current_mode = mode
+	save_prefs()
 	refresh_system_theme()
+
+static func cycle_mode() -> void:
+	if current_mode == ThemeMode.SYSTEM:
+		set_mode(ThemeMode.LIGHT)
+	elif current_mode == ThemeMode.LIGHT:
+		set_mode(ThemeMode.DARK)
+	else:
+		set_mode(ThemeMode.SYSTEM)
+
+static func get_mode_label() -> String:
+	if current_mode == ThemeMode.LIGHT:
+		return "☀️ Светлая"
+	if current_mode == ThemeMode.DARK:
+		return "🌙 Тёмная"
+	return "🌓 Авто"
 
 static func refresh_system_theme() -> void:
 	_theme_initialized = true
@@ -57,28 +90,42 @@ static func is_dark() -> bool:
 static func get_palette() -> Dictionary:
 	return _DARK_PALETTE if is_dark() else _LIGHT_PALETTE
 
-static func create_theme(font_size: int = 15) -> Theme:
+static func create_theme(font_size: int = 16) -> Theme:
 	refresh_system_theme()
-	var p := get_palette()
-	var th := Theme.new()
+	var p: Dictionary = get_palette()
+	var th: Theme = Theme.new()
 	th.default_font_size = font_size
 
-	for ctrl in ["Button", "Label", "LineEdit", "TextEdit", "OptionButton", "PopupMenu"]:
+	for ctrl in ["Button", "Label", "LineEdit", "TextEdit", "OptionButton", "PopupMenu", "CheckBox"]:
 		th.set_font_size("font_size", ctrl, font_size)
 		th.set_color("font_color", ctrl, p["text"])
+		th.set_color("font_hover_color", ctrl, p["text"])
+		th.set_color("font_pressed_color", ctrl, p["text"])
+		th.set_color("font_focus_color", ctrl, p["text"])
+		th.set_color("font_disabled_color", ctrl, p["text_muted"])
 
-	var sb_panel := StyleBoxFlat.new()
+	th.set_color("default_color", "RichTextLabel", p["text"])
+	th.set_color("font_placeholder_color", "LineEdit", p["text_muted"])
+	th.set_color("font_placeholder_color", "TextEdit", p["text_muted"])
+	th.set_color("caret_color", "LineEdit", p["accent"])
+	th.set_color("caret_color", "TextEdit", p["accent"])
+
+	var sb_panel: StyleBoxFlat = StyleBoxFlat.new()
 	sb_panel.bg_color = p["bg_panel"]
 	sb_panel.border_color = p["border"]
 	sb_panel.set_border_width_all(1)
 	sb_panel.set_corner_radius_all(8)
-	sb_panel.content_margin_left = 14
-	sb_panel.content_margin_right = 14
+	sb_panel.content_margin_left = 12
+	sb_panel.content_margin_right = 12
 	sb_panel.content_margin_top = 10
 	sb_panel.content_margin_bottom = 10
 	th.set_stylebox("panel", "PanelContainer", sb_panel)
 
-	var sb_btn := StyleBoxFlat.new()
+	var sb_popup: StyleBoxFlat = sb_panel.duplicate() as StyleBoxFlat
+	sb_popup.border_color = p["accent"]
+	th.set_stylebox("panel", "PopupMenu", sb_popup)
+
+	var sb_btn: StyleBoxFlat = StyleBoxFlat.new()
 	sb_btn.bg_color = p["bg_subtle"]
 	sb_btn.border_color = p["border"]
 	sb_btn.set_border_width_all(1)
@@ -88,12 +135,27 @@ static func create_theme(font_size: int = 15) -> Theme:
 	sb_btn.content_margin_top = 8
 	sb_btn.content_margin_bottom = 8
 	th.set_stylebox("normal", "Button", sb_btn)
+	th.set_stylebox("normal", "OptionButton", sb_btn)
 
-	var sb_btn_hover := sb_btn.duplicate()
+	var sb_btn_hover: StyleBoxFlat = sb_btn.duplicate() as StyleBoxFlat
+	sb_btn_hover.bg_color = p["bg_hover"]
 	sb_btn_hover.border_color = p["accent"]
 	th.set_stylebox("hover", "Button", sb_btn_hover)
+	th.set_stylebox("hover", "OptionButton", sb_btn_hover)
 
-	var sb_input := StyleBoxFlat.new()
+	var sb_btn_pressed: StyleBoxFlat = sb_btn_hover.duplicate() as StyleBoxFlat
+	sb_btn_pressed.border_width_left = 2
+	sb_btn_pressed.border_width_right = 2
+	sb_btn_pressed.border_width_top = 2
+	sb_btn_pressed.border_width_bottom = 2
+	th.set_stylebox("pressed", "Button", sb_btn_pressed)
+
+	var subtle_col: Color = p["bg_subtle"]
+	var sb_btn_disabled: StyleBoxFlat = sb_btn.duplicate() as StyleBoxFlat
+	sb_btn_disabled.bg_color = Color(subtle_col, 0.55)
+	th.set_stylebox("disabled", "Button", sb_btn_disabled)
+
+	var sb_input: StyleBoxFlat = StyleBoxFlat.new()
 	sb_input.bg_color = p["bg_canvas"]
 	sb_input.border_color = p["border"]
 	sb_input.set_border_width_all(1)
@@ -104,6 +166,11 @@ static func create_theme(font_size: int = 15) -> Theme:
 	sb_input.content_margin_bottom = 8
 	th.set_stylebox("normal", "LineEdit", sb_input)
 	th.set_stylebox("normal", "TextEdit", sb_input)
+
+	var sb_input_focus: StyleBoxFlat = sb_input.duplicate() as StyleBoxFlat
+	sb_input_focus.border_color = p["accent"]
+	th.set_stylebox("focus", "LineEdit", sb_input_focus)
+	th.set_stylebox("focus", "TextEdit", sb_input_focus)
 
 	if DisplayServer.get_name() != "headless":
 		RenderingServer.set_default_clear_color(p["bg_canvas"])

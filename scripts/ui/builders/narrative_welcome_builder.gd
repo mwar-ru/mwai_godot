@@ -59,16 +59,6 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	r["setting_text_edit"] = setting_text_edit
 
 	var params_panel = PanelContainer.new()
-	var params_sb = StyleBoxFlat.new()
-	params_sb.bg_color = Color("#111625")
-	params_sb.border_color = Color("#222f49")
-	params_sb.set_border_width_all(1)
-	params_sb.set_corner_radius_all(6)
-	params_sb.content_margin_left = 12
-	params_sb.content_margin_right = 12
-	params_sb.content_margin_top = 8
-	params_sb.content_margin_bottom = 8
-	params_panel.add_theme_stylebox_override("panel", params_sb)
 
 	var params_vbox = VBoxContainer.new()
 	params_vbox.add_theme_constant_override("separation", 8)

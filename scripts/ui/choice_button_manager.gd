@@ -17,14 +17,16 @@ func _init(container: VBoxContainer, p_quest: QuestEngine, p_story: StoryControl
 	on_reset_menu_clicked = on_reset
 
 func _create_choice_button(btn_text: String, callback: Callable) -> Button:
-	var btn = Button.new()
+	var btn: Button = Button.new()
 	btn.text = btn_text
 	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	btn.clip_text = false
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn.custom_minimum_size = Vector2(0, 60)
+	btn.custom_minimum_size = Vector2(0, 48)
 	btn.mouse_filter = Control.MOUSE_FILTER_PASS
 	btn.add_theme_stylebox_override("normal", GameStyle.create_choice_button_style())
+	btn.add_theme_stylebox_override("hover", GameStyle.create_choice_button_hover_style())
 	btn.pressed.connect(callback)
 	return btn
 
@@ -39,10 +41,9 @@ func refresh(is_generating: bool) -> void:
 	choices_container.visible = true
 
 	if quest.is_game_over:
-		var save_b = _create_choice_button("💾 Сохранить сценарий в Downloads", on_save_quest_clicked)
+		var save_b: Button = _create_choice_button("💾 Сохранить сценарий в Downloads", on_save_quest_clicked)
 		choices_container.add_child(save_b)
-
-		var reset_b = _create_choice_button("🔄 В главное меню квестов", on_reset_menu_clicked)
+		var reset_b: Button = _create_choice_button("🔄 В главное меню квестов", on_reset_menu_clicked)
 		choices_container.add_child(reset_b)
 		return
 
@@ -50,30 +51,32 @@ func refresh(is_generating: bool) -> void:
 
 	if story.dynamic_game_choices.size() > 0:
 		for c in story.dynamic_game_choices:
-			var txt = c.get("text", "").strip_edges()
-			if txt == "": continue
-			var prev = c.get("preview", "").strip_edges()
-			var label = "➤ " + txt + (" (" + prev + ")" if prev != "" else "")
+			var txt: String = str(c.get("text", "")).strip_edges()
+			if txt == "":
+				continue
+			var prev: String = str(c.get("preview", "")).strip_edges()
+			var label: String = "➤ " + txt + ("\n   " + prev if prev != "" else "")
 			if not seen_labels.has(txt.to_lower()):
 				seen_labels.append(txt.to_lower())
-				var btn = _create_choice_button(label, func(): on_choice_selected.call(txt))
+				var btn: Button = _create_choice_button(label, func(): on_choice_selected.call(txt))
 				choices_container.add_child(btn)
 
 	for act in quest.get_scripted_actions():
-		var act_txt = act.get("text", "").strip_edges()
+		var act_txt: String = str(act.get("text", "")).strip_edges()
 		if act_txt == "" or seen_labels.has(act_txt.to_lower()):
 			continue
 		seen_labels.append(act_txt.to_lower())
-		var prev = act.get("preview", "").strip_edges()
-		var label = "🔍 " + act_txt + (" (" + prev + ")" if prev != "" else "")
-		var btn = _create_choice_button(label, func(): on_choice_selected.call(act_txt))
+		var prev: String = str(act.get("preview", "")).strip_edges()
+		var label: String = "🔍 " + act_txt + ("\n   " + prev if prev != "" else "")
+		var btn: Button = _create_choice_button(label, func(): on_choice_selected.call(act_txt))
 		choices_container.add_child(btn)
 
 	for conn in quest.get_connections():
-		var move_txt = "Перейти в " + conn
+		var conn_name: String = str(conn)
+		var move_txt: String = RuDeclension.format_move_label(conn_name)
 		if seen_labels.has(move_txt.to_lower()):
 			continue
 		seen_labels.append(move_txt.to_lower())
-		var label = "🚪 " + move_txt
-		var btn = _create_choice_button(label, func(): on_choice_selected.call(move_txt))
+		var label: String = "🚪 " + move_txt
+		var btn: Button = _create_choice_button(label, func(): on_choice_selected.call(move_txt))
 		choices_container.add_child(btn)

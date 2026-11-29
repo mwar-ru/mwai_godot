@@ -15,6 +15,8 @@ var is_bg_expanding: bool = false
 var active_pending_task: Dictionary = {}
 var _has_virtual_keyboard: bool = false
 var _last_kb_height: int = 0
+var _current_genre: String = "scifi"
+var _pending_update_info: Dictionary = {}
 
 func _log_step(msg: String) -> void:
 	var logger := get_node_or_null("/root/AppLogger")
@@ -28,6 +30,8 @@ func _ready() -> void:
 	api = ApiClient.new()
 	quest = QuestEngine.new()
 	story = StoryController.new(quest, api)
+	_apply_window_icon()
+	ThemeManager.load_prefs()
 	theme = CommonStyle.create_base_theme()
 
 	ui = UIBuilder.build(self)
@@ -66,6 +70,8 @@ func _ready() -> void:
 	settings_drawer.import_session_requested.connect(session_manager.open_session_picker)
 
 	_bind_events()
+	_bind_updater()
+	_apply_theme_to_ui()
 	_update_fast_mode_btn_ui()
 
 	var initial_mode = "chat"
@@ -125,7 +131,15 @@ func _bind_events() -> void:
 	ui["btn_reset_view"].pressed.connect(func(): ui["map_view"].reset_view())
 	ui["btn_zoom_in"].pressed.connect(func(): ui["map_view"].zoom_in())
 	ui["btn_zoom_out"].pressed.connect(func(): ui["map_view"].zoom_out())
-	ui["map_view"].location_selected.connect(func(loc): handle_choice("Перейти в " + loc))
+	ui["map_view"].location_selected.connect(func(loc): handle_choice(RuDeclension.format_move_label(str(loc))))
+	if ui.has("theme_btn"):
+		ui["theme_btn"].pressed.connect(_on_theme_button_pressed)
+	if ui.has("update_now_btn"):
+		ui["update_now_btn"].pressed.connect(_on_update_now_pressed)
+	if ui.has("update_skip_btn"):
+		ui["update_skip_btn"].pressed.connect(_on_update_skip_pressed)
+	if ui.has("update_close_btn"):
+		ui["update_close_btn"].pressed.connect(func(): ui["update_banner"].visible = false)
 
 	for p_key in quest.presets:
 		var b = Button.new()
@@ -136,7 +150,10 @@ func _bind_events() -> void:
 		b.pressed.connect(func(): _apply_preset_to_ui(p_data))
 		ui["quest_preset_buttons_box"].add_child(b)
 
-	_apply_preset_to_ui(quest.presets["prison"])
+	if quest.presets.has("ranger"):
+		_apply_preset_to_ui(quest.presets["ranger"])
+	elif quest.presets.has("prison"):
+		_apply_preset_to_ui(quest.presets["prison"])
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
@@ -223,6 +240,16 @@ func _resume_pending_generation(task: Dictionary) -> void:
 			story.send_chat_message(content, get_tree())
 
 func _apply_preset_to_ui(preset_data: Dictionary) -> void:
+	var pname: String = str(preset_data.get("name", "")).to_lower()
+	if pname.contains("мацион") or pname.contains("фрегат") or pname.contains("звезда"):
+		_current_genre = "scifi"
+	elif pname.contains("фэнтез") or pname.contains("орден"):
+		_current_genre = "fantasy"
+	elif pname.contains("нуар") or pname.contains("детектив"):
+		_current_genre = "noir"
+	else:
+		_current_genre = "expedition"
+	_sync_relief_background()
 	if ui.has("setting_text_edit"):
 		ui["setting_text_edit"].text = preset_data.get("setting", "")
 
@@ -534,6 +561,7 @@ func _on_fast_mode_toggled() -> void:
 func set_mode(mode: String) -> void:
 	story.current_mode = mode
 	layout.apply_mode_visibility(mode, is_generating, quest.is_game_active)
+	_sync_relief_background()
 	update_smartbar_ui()
 	rebuild_narrative()
 	_trigger_auto_save()
@@ -611,3 +639,88 @@ func _on_token_received(delta: String) -> void:
 func _on_thinking_token_received(delta: String) -> void:
 	ui["live_thinking_toggle_btn"].visible = true
 	ui["live_thinking_box"].append_text(delta)
+
+func _apply_window_icon() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var tex: Resource = ResourceLoader.load("res://icon.png")
+	if tex is Texture2D:
+		var img: Image = (tex as Texture2D).get_image()
+		if img != null and not img.is_empty():
+			DisplayServer.set_icon(img)
+			_log_step("Main: иконка окна и панели задач установлена из res://icon.png")
+
+func _sync_relief_background() -> void:
+	if not ui.has("relief_bg"):
+		return
+	var relief: Control = ui["relief_bg"]
+	var show_relief: bool = (story != null and story.current_mode == "game")
+	relief.visible = show_relief
+	if relief.has_method("apply_style"):
+		relief.call("apply_style", _current_genre, ThemeManager.is_dark())
+
+func _apply_theme_to_ui() -> void:
+	var font_sz: int = layout.current_font_size if layout != null else 16
+	theme = ThemeManager.create_theme(font_sz)
+	if ui.has("theme_btn"):
+		ui["theme_btn"].text = ThemeManager.get_mode_label()
+	_sync_relief_background()
+	if ui.has("map_view"):
+		ui["map_view"].queue_redraw()
+	if settings_drawer != null:
+		settings_drawer.build_ui()
+	if quest != null and quest.is_game_active:
+		update_character_ui()
+		refresh_choices()
+	if story != null and ui.has("narrative_box"):
+		rebuild_narrative()
+
+func _on_theme_button_pressed() -> void:
+	ThemeManager.cycle_mode()
+	_apply_theme_to_ui()
+	show_toast("Тема переключена: " + ThemeManager.get_mode_label())
+
+func _bind_updater() -> void:
+	var updater: Node = get_node_or_null("/root/UpdateManager")
+	if updater == null:
+		return
+	if updater.has_signal("update_available"):
+		updater.connect("update_available", _on_update_available)
+	if updater.has_signal("up_to_date"):
+		updater.connect("up_to_date", func(ver: String): show_toast("Установлена актуальная версия v" + ver))
+	if updater.has_signal("check_failed"):
+		updater.connect("check_failed", func(err_msg: String): show_toast("Обновление: " + err_msg))
+	if updater.has_signal("download_progress"):
+		updater.connect("download_progress", _on_update_download_progress)
+	if updater.has_signal("update_install_started"):
+		updater.connect("update_install_started", func(msg: String): show_toast(msg))
+	if updater.has_signal("update_install_failed"):
+		updater.connect("update_install_failed", func(msg: String): show_toast("Ошибка обновления: " + msg))
+
+func _on_update_available(info: Dictionary) -> void:
+	_pending_update_info = info
+	if not ui.has("update_banner"):
+		return
+	var ver: String = str(info.get("tag", info.get("version", "")))
+	if ui.has("update_banner_label"):
+		ui["update_banner_label"].text = "Доступно обновление %s (текущая v%s)" % [ver, str(info.get("current_version", ""))]
+	ui["update_banner"].visible = true
+
+func _on_update_now_pressed() -> void:
+	var updater: Node = get_node_or_null("/root/UpdateManager")
+	if updater != null and updater.has_method("download_and_apply_update"):
+		updater.call("download_and_apply_update", _pending_update_info)
+
+func _on_update_skip_pressed() -> void:
+	var updater: Node = get_node_or_null("/root/UpdateManager")
+	var ver: String = str(_pending_update_info.get("version", ""))
+	if updater != null and updater.has_method("skip_version") and not ver.is_empty():
+		updater.call("skip_version", ver)
+	if ui.has("update_banner"):
+		ui["update_banner"].visible = false
+	show_toast("Версия v%s пропущена до следующего релиза" % ver)
+
+func _on_update_download_progress(received: int, total: int) -> void:
+	if total > 0 and ui.has("update_banner_label"):
+		var pct: int = int(round(float(received) * 100.0 / float(total)))
+		ui["update_banner_label"].text = "Загрузка обновления: %d%%..." % pct
