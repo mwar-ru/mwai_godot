@@ -24,15 +24,23 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	smart_bar_button.custom_minimum_size = Vector2(160, 48)
 	smart_bar_button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	smart_bar_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	smart_bar_button.tooltip_text = "Быстрый выбор модели (избранные, последние и все подключённые провайдеры)"
 	sb_row.add_child(smart_bar_button)
 	r["smart_bar_button"] = smart_bar_button
 
 	var vendors_btn: Button = Button.new()
 	vendors_btn.text = "🔌 Провайдеры"
 	vendors_btn.custom_minimum_size = Vector2(132, 44)
-	vendors_btn.tooltip_text = "Настройка провайдеров, API-ключей, моделей и избранного"
+	vendors_btn.tooltip_text = "Настройка провайдеров, API-ключей, таймаута, моделей и избранного"
 	sb_row.add_child(vendors_btn)
 	r["vendors_btn"] = vendors_btn
+
+	var settings_btn: Button = Button.new()
+	settings_btn.text = "⚙️"
+	settings_btn.custom_minimum_size = Vector2(44, 44)
+	settings_btn.tooltip_text = "Сессия (Сохранить / Загрузить / Сбросить), таймаут и обновления"
+	sb_row.add_child(settings_btn)
+	r["settings_btn"] = settings_btn
 
 	var theme_btn: Button = Button.new()
 	theme_btn.text = ThemeManager.get_mode_label()

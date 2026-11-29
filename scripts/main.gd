@@ -9,6 +9,7 @@ var choice_manager: ChoiceButtonManager
 var layout: LayoutController
 var vendor_manager: VendorManager
 var vendors_modal: VendorsModal
+var model_switcher: ModelSwitcherPopup
 
 var ui: Dictionary = {}
 var sandbox_manager: SandboxManager
@@ -78,8 +79,17 @@ func _ready() -> void:
 			api.request_timeout_sec = float(int(cur_v.get("timeout_sec", VendorManager.default_timeout_for_url(api.base_url))))
 			settings_drawer.save_settings()
 		settings_drawer.build_ui()
+		if model_switcher != null and model_switcher.is_open:
+			model_switcher.refresh_list()
 		update_smartbar_ui()
 	)
+
+	model_switcher = ModelSwitcherPopup.new()
+	add_child(model_switcher)
+	model_switcher.setup(vendor_manager, api)
+	model_switcher.model_selected.connect(_on_vendor_applied)
+	model_switcher.favorites_changed.connect(func(): update_smartbar_ui())
+	model_switcher.open_vendors_requested.connect(_on_open_vendors_pressed)
 	settings_drawer.settings_changed.connect(update_smartbar_ui)
 	settings_drawer.clear_requested.connect(_on_clear_mode_pressed)
 	settings_drawer.models_loaded.connect(_on_models_loaded)
@@ -134,7 +144,18 @@ func _bind_events() -> void:
 
 	ui["mode_chat_btn"].pressed.connect(func(): set_mode("chat"))
 	ui["mode_game_btn"].pressed.connect(func(): set_mode("game"))
-	ui["smart_bar_button"].pressed.connect(func(): settings_drawer.toggle_below(ui["smart_bar_panel"], ui["smart_bar_button"]))
+	ui["smart_bar_button"].pressed.connect(func():
+		if settings_drawer != null and settings_drawer.is_open:
+			settings_drawer.close()
+		if model_switcher != null:
+			model_switcher.toggle_below(ui["smart_bar_panel"], ui["smart_bar_button"])
+	)
+	if ui.has("settings_btn"):
+		ui["settings_btn"].pressed.connect(func():
+			if model_switcher != null and model_switcher.is_open:
+				model_switcher.close()
+			settings_drawer.toggle_below(ui["smart_bar_panel"], ui["settings_btn"])
+		)
 	ui["start_gen_btn"].pressed.connect(_on_start_generate_campaign_pressed)
 	ui["load_file_btn"].pressed.connect(func(): session_manager.open_quest_picker())
 	ui["copy_all_button"].pressed.connect(_on_copy_all_pressed)
@@ -560,9 +581,14 @@ func _on_save_quest_clicked() -> void:
 	if p != "": story.add_story_entry("", "[color=#2ecc71]💾 Сценарий сохранён в файл:\n%s[/color]" % p)
 
 func update_smartbar_ui() -> void:
-	var mode_tok = story.game_tokens if story.current_mode == "game" else story.chat_tokens
-	var ctx_tok = story.game_context_tokens if story.current_mode == "game" else story.chat_context_tokens
-	ui["smart_bar_button"].text = "⚙️ %s | 🔢 %d tok | 🧠 Context: %d/32k" % [api.model_name, mode_tok, ctx_tok]
+	var mode_tok: int = story.game_tokens if story.current_mode == "game" else story.chat_tokens
+	var ctx_tok: int = story.game_context_tokens if story.current_mode == "game" else story.chat_context_tokens
+	var v_dict: Dictionary = vendor_manager.find_vendor_by_url(api.base_url) if vendor_manager != null else {}
+	var v_short: String = str(v_dict.get("name", "")).split("(")[0].strip_edges() if not v_dict.is_empty() else ""
+	var is_fav: bool = vendor_manager != null and vendor_manager.is_favorite(str(v_dict.get("id", api.base_url)), api.model_name)
+	var prefix: String = "★ " if is_fav else "🤖 "
+	var vendor_part: String = (" · " + v_short) if v_short != "" else ""
+	ui["smart_bar_button"].text = "%s%s%s | %d tok | %d/32k ▼" % [prefix, api.model_name, vendor_part, mode_tok, ctx_tok]
 
 func _on_viewport_resized() -> void:
 	if _has_virtual_keyboard:
@@ -577,6 +603,8 @@ func _on_viewport_resized() -> void:
 	layout.update_layout(story.current_mode, quest.is_game_active, is_generating, quest, settings_drawer, rebuild_narrative)
 	if vendors_modal != null and vendors_modal.visible:
 		vendors_modal.resize_modal()
+	if model_switcher != null and model_switcher.is_open:
+		model_switcher.resize_popup()
 
 func _update_fast_mode_btn_ui() -> void:
 	ui["fast_mode_btn"].text = "⚡ Быстро" if api.fast_mode else "🧠 С мыслями"
@@ -742,6 +770,7 @@ func _on_theme_button_pressed() -> void:
 func _bind_updater() -> void:
 	var updater: Node = get_node_or_null("/root/UpdateManager")
 	if updater == null:
+		_log_step("Main._bind_updater: UpdateManager autoload не найден!")
 		return
 	if updater.has_signal("update_available"):
 		updater.connect("update_available", _on_update_available)
@@ -755,15 +784,31 @@ func _bind_updater() -> void:
 		updater.connect("update_install_started", func(msg: String): show_toast(msg))
 	if updater.has_signal("update_install_failed"):
 		updater.connect("update_install_failed", func(msg: String): show_toast("Ошибка обновления: " + msg))
+	# Если UpdateManager уже успел найти обновление до подключения сигнала — сразу показываем баннер
+	var cached_rel: Variant = updater.get("last_release_info")
+	if cached_rel is Dictionary and not (cached_rel as Dictionary).is_empty():
+		_on_update_available(cached_rel as Dictionary)
 
 func _on_update_available(info: Dictionary) -> void:
 	_pending_update_info = info
 	if not ui.has("update_banner"):
 		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var bsb: StyleBoxFlat = StyleBoxFlat.new()
+	bsb.bg_color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.14)
+	bsb.border_color = pal["accent"]
+	bsb.set_border_width_all(1)
+	bsb.set_corner_radius_all(8)
+	bsb.content_margin_left = 10
+	bsb.content_margin_right = 10
+	bsb.content_margin_top = 6
+	bsb.content_margin_bottom = 6
+	ui["update_banner"].add_theme_stylebox_override("panel", bsb)
 	var ver: String = str(info.get("tag", info.get("version", "")))
 	if ui.has("update_banner_label"):
-		ui["update_banner_label"].text = "Доступно обновление %s (текущая v%s)" % [ver, str(info.get("current_version", ""))]
+		ui["update_banner_label"].text = "⬆️ Доступно обновление %s (текущая v%s)" % [ver, str(info.get("current_version", ""))]
 	ui["update_banner"].visible = true
+	show_toast("Доступно обновление %s" % ver)
 
 func _on_update_now_pressed() -> void:
 	var updater: Node = get_node_or_null("/root/UpdateManager")

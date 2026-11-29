@@ -4,9 +4,11 @@ extends RefCounted
 const VENDORS_PATH := "user://vendors.json"
 const DEFAULT_LOCAL_TIMEOUT_SEC: int = 300
 const DEFAULT_CLOUD_TIMEOUT_SEC: int = 120
+const MAX_RECENT_MODELS: int = 6
 
 var vendors: Array[Dictionary] = []
 var favorites: Array[Dictionary] = []
+var recent_models: Array[Dictionary] = []
 var active_vendor_id: String = "ollama_local"
 var active_model: String = "gemma4:12b"
 
@@ -140,6 +142,21 @@ func find_vendor_by_url(url: String) -> Dictionary:
 			return v
 	return {}
 
+func _resolve_vendor_key_matches(stored_key: String, query_key: String) -> bool:
+	if stored_key == query_key:
+		return true
+	var v_by_q: Dictionary = get_vendor_by_id(query_key)
+	if not v_by_q.is_empty():
+		var v_url: String = str(v_by_q.get("base_url", "")).strip_edges().rstrip("/").to_lower()
+		if v_url != "" and stored_key.strip_edges().rstrip("/").to_lower() == v_url:
+			return true
+	var v_by_s: Dictionary = get_vendor_by_id(stored_key)
+	if not v_by_s.is_empty():
+		var s_url: String = str(v_by_s.get("base_url", "")).strip_edges().rstrip("/").to_lower()
+		if s_url != "" and query_key.strip_edges().rstrip("/").to_lower() == s_url:
+			return true
+	return false
+
 func ensure_vendor_from_api(url: String, proto: String, token: String, model: String, models_list: Array = [], timeout_sec: int = 0) -> void:
 	var clean_url: String = url.strip_edges()
 	if clean_url == "":
@@ -159,6 +176,7 @@ func ensure_vendor_from_api(url: String, proto: String, token: String, model: St
 		active_vendor_id = vid
 		if model != "":
 			active_model = model
+			add_recent_model(vid, model, false)
 		save_config()
 		return
 	var detected_proto: String = proto if (proto != "" and proto != "auto") else "openai"
@@ -185,6 +203,7 @@ func ensure_vendor_from_api(url: String, proto: String, token: String, model: St
 	active_vendor_id = new_id
 	if model != "":
 		active_model = model
+		add_recent_model(new_id, model, false)
 	save_config()
 
 func toggle_vendor(vid: String, is_enabled: bool) -> void:
@@ -237,32 +256,96 @@ func remove_vendor(vid: String) -> void:
 		active_vendor_id = str(vendors[0].get("id", ""))
 	save_config()
 
+func add_recent_model(vid: String, model_name: String, do_save: bool = true) -> void:
+	var clean_m: String = model_name.strip_edges()
+	if vid.strip_edges() == "" or clean_m == "":
+		return
+	for i in range(recent_models.size() - 1, -1, -1):
+		if str(recent_models[i].get("vendor_id", "")) == vid and str(recent_models[i].get("model", "")) == clean_m:
+			recent_models.remove_at(i)
+	recent_models.insert(0, {"vendor_id": vid, "model": clean_m})
+	while recent_models.size() > MAX_RECENT_MODELS:
+		recent_models.pop_back()
+	if do_save:
+		save_config()
+
 func set_active(vid: String, model_name: String) -> void:
-	active_vendor_id = vid
-	if model_name.strip_edges() != "":
-		active_model = model_name.strip_edges()
+	if vid.strip_edges() != "":
+		active_vendor_id = vid.strip_edges()
+	var clean_m: String = model_name.strip_edges()
+	if clean_m != "":
+		active_model = clean_m
+		add_recent_model(active_vendor_id, clean_m, false)
 	save_config()
 
 func toggle_favorite(vid_or_url: String, model_name: String) -> bool:
-	for i in range(favorites.size()):
-		if str(favorites[i].get("vendor_id", "")) == vid_or_url and str(favorites[i].get("model", "")) == model_name:
+	var canonical_id: String = vid_or_url
+	var by_url: Dictionary = find_vendor_by_url(vid_or_url)
+	if not by_url.is_empty():
+		canonical_id = str(by_url.get("id", vid_or_url))
+	for i in range(favorites.size() - 1, -1, -1):
+		var f_vid: String = str(favorites[i].get("vendor_id", ""))
+		if _resolve_vendor_key_matches(f_vid, canonical_id) and str(favorites[i].get("model", "")) == model_name:
 			favorites.remove_at(i)
 			save_config()
 			return false
-	favorites.append({"vendor_id": vid_or_url, "model": model_name})
+	favorites.append({"vendor_id": canonical_id, "model": model_name})
 	save_config()
 	return true
 
 func is_favorite(vid_or_url: String, model_name: String) -> bool:
 	for f in favorites:
-		if str(f.get("vendor_id", "")) == vid_or_url and str(f.get("model", "")) == model_name:
+		if _resolve_vendor_key_matches(str(f.get("vendor_id", "")), vid_or_url) and str(f.get("model", "")) == model_name:
 			return true
 	return false
+
+func get_favorite_entries_for_enabled() -> Array[Dictionary]:
+	var res: Array[Dictionary] = []
+	var seen: Dictionary = {}
+	var enabled_list: Array[Dictionary] = get_enabled_vendors()
+	for f in favorites:
+		var f_key: String = str(f.get("vendor_id", ""))
+		var f_model: String = str(f.get("model", "")).strip_edges()
+		if f_model == "":
+			continue
+		for v in enabled_list:
+			var vid: String = str(v.get("id", ""))
+			if not _resolve_vendor_key_matches(f_key, vid):
+				continue
+			var dedup: String = vid + "::" + f_model
+			if seen.has(dedup):
+				continue
+			seen[dedup] = true
+			res.append({"vendor": v, "model": f_model})
+			break
+	return res
+
+func get_recent_entries_for_enabled() -> Array[Dictionary]:
+	var res: Array[Dictionary] = []
+	var seen: Dictionary = {}
+	var enabled_list: Array[Dictionary] = get_enabled_vendors()
+	for r in recent_models:
+		var r_key: String = str(r.get("vendor_id", ""))
+		var r_model: String = str(r.get("model", "")).strip_edges()
+		if r_model == "":
+			continue
+		for v in enabled_list:
+			var vid: String = str(v.get("id", ""))
+			if not _resolve_vendor_key_matches(r_key, vid):
+				continue
+			var dedup: String = vid + "::" + r_model
+			if seen.has(dedup):
+				continue
+			seen[dedup] = true
+			res.append({"vendor": v, "model": r_model})
+			break
+	return res
 
 func save_config() -> void:
 	var data: Dictionary = {
 		"vendors": vendors,
 		"favorites": favorites,
+		"recent_models": recent_models,
 		"active_vendor_id": active_vendor_id,
 		"active_model": active_model,
 	}
@@ -289,12 +372,16 @@ func load_config() -> void:
 		for fav in parsed.get("favorites", []):
 			if fav is Dictionary:
 				favorites.append(fav)
+		recent_models.clear()
+		for rec in parsed.get("recent_models", []):
+			if rec is Dictionary:
+				recent_models.append(rec)
 		active_vendor_id = str(parsed.get("active_vendor_id", "ollama_local"))
 		active_model = str(parsed.get("active_model", "gemma4:12b"))
 	if vendors.is_empty():
 		vendors = _default_vendors()
 	else:
-		# Дополняем встроенные пресеты (например, Google Gemini) и timeout_sec, если их не было в v0.4.0
+		# Дополняем встроенные пресеты (например, Google Gemini) и timeout_sec, если их не было
 		var changed: bool = false
 		for def_v in _default_vendors():
 			if get_vendor_by_id(str(def_v["id"])).is_empty():

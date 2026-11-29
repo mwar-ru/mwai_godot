@@ -76,6 +76,7 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["mode_chat_btn"].custom_minimum_size.y = base_btn_h
 		ui["mode_game_btn"].custom_minimum_size.y = base_btn_h
 		if ui.has("vendors_btn"): ui["vendors_btn"].custom_minimum_size.y = base_btn_h
+		if ui.has("settings_btn"): ui["settings_btn"].custom_minimum_size.y = base_btn_h
 		if ui.has("theme_btn"): ui["theme_btn"].custom_minimum_size.y = base_btn_h
 		ui["start_gen_btn"].custom_minimum_size.y = base_btn_h + 4.0
 		ui["load_file_btn"].custom_minimum_size.y = base_btn_h + 4.0
@@ -93,6 +94,7 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		if ui.has("fast_mode_btn"): ui["fast_mode_btn"].custom_minimum_size.x = 135.0
 		if ui.has("vendors_btn"): ui["vendors_btn"].custom_minimum_size.x = 46.0
 		if ui.has("vendors_btn"): ui["vendors_btn"].text = "🔌"
+		if ui.has("settings_btn"): ui["settings_btn"].custom_minimum_size.x = 46.0
 		if ui.has("theme_btn"): ui["theme_btn"].custom_minimum_size.x = 46.0
 	else:
 		ui["mode_chat_btn"].custom_minimum_size.x = 110.0
@@ -101,6 +103,7 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		if ui.has("fast_mode_btn"): ui["fast_mode_btn"].custom_minimum_size.x = 140.0
 		if ui.has("vendors_btn"): ui["vendors_btn"].custom_minimum_size.x = 132.0
 		if ui.has("vendors_btn"): ui["vendors_btn"].text = "🔌 Провайдеры"
+		if ui.has("settings_btn"): ui["settings_btn"].custom_minimum_size.x = 44.0
 		if ui.has("theme_btn"): ui["theme_btn"].custom_minimum_size.x = 108.0
 
 	if settings_drawer and settings_drawer.is_open and font_changed:
