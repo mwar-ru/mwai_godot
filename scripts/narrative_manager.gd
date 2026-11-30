@@ -111,6 +111,8 @@ static func _on_rich_meta_clicked(meta: Variant) -> void:
 	var url_s: String = str(meta).strip_edges()
 	if url_s.begins_with("https://") or url_s.begins_with("http://"):
 		OS.shell_open(url_s)
+	elif url_s.to_lower().begins_with("www."):
+		OS.shell_open("https://" + url_s)
 
 static func _split_markdown_segments(raw_text: String) -> Array[Dictionary]:
 	var segments: Array[Dictionary] = []
@@ -205,6 +207,7 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 static func _make_rich_label(bbcode_text: String, font_size: int) -> RichTextLabel:
 	var rtl: RichTextLabel = RichTextLabel.new()
 	rtl.bbcode_enabled = true
+	rtl.meta_underlined = true
 	rtl.fit_content = true
 	rtl.scroll_active = false
 	rtl.selection_enabled = true
@@ -288,7 +291,8 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 			if current_mode == "game":
 				u_bbcode = GameStyle.format_player_action(action_text, current_font_size).strip_edges()
 			else:
-				u_bbcode = ChatStyle.format_user_message(action_text, current_font_size).strip_edges()
+				var u_col: String = "#38bdf8" if ThemeManager.is_dark() else "#1d4ed8"
+				u_bbcode = "[color=%s][b]Вы:[/b][/color] %s" % [u_col, CommonStyle.linkify_user_bbcode(action_text)]
 			var u_rtl: RichTextLabel = _make_rich_label(u_bbcode, current_font_size)
 			u_row.add_child(u_rtl)
 			u_row.add_child(_create_copy_icon_button(action_text, on_copy_text))

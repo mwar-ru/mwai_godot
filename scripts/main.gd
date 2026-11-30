@@ -914,7 +914,7 @@ func refresh_choices() -> void:
 		choice_manager.refresh(is_generating)
 
 func _on_meta_clicked(meta: Variant) -> void:
-	var s = str(meta)
+	var s: String = str(meta).strip_edges()
 	if s.begins_with("toggle_think_"):
 		var idx = int(s.substr(13))
 		var log_arr = story.get_active_log()
@@ -922,6 +922,10 @@ func _on_meta_clicked(meta: Variant) -> void:
 			log_arr[idx]["thinking_expanded"] = !log_arr[idx].get("thinking_expanded", false)
 			rebuild_narrative()
 			_trigger_auto_save()
+	elif s.begins_with("https://") or s.begins_with("http://"):
+		OS.shell_open(s)
+	elif s.to_lower().begins_with("www."):
+		OS.shell_open("https://" + s)
 
 func _on_copy_all_pressed() -> void:
 	if sandbox_manager and sandbox_manager.is_active:

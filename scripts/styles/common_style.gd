@@ -18,6 +18,8 @@ static var _re_bold_md: RegEx
 static var _re_multi_space: RegEx
 static var _re_md_code: RegEx
 static var _re_md_link: RegEx
+static var _re_bare_url: RegEx
+static var _re_bbcode_protect: RegEx
 static var _re_md_strike: RegEx
 static var _re_md_italic: RegEx
 static var _regex_ready: bool = false
@@ -34,12 +36,68 @@ static func _ensure_regexes() -> void:
 	_re_multi_space = RegEx.create_from_string("\\s{2,}")
 	_re_md_code = RegEx.create_from_string("\\x60([^\\x60\\n]+)\\x60")
 	_re_md_link = RegEx.create_from_string("\\[lb\\]([^\\]]+)\\]\\((https?://[^)\\s]+)\\)")
+	_re_bare_url = RegEx.create_from_string("(?i)(?:https?://|(?<![\\w/])www\\.)[^\\s<>\"'\\x60]+")
+	_re_bbcode_protect = RegEx.create_from_string("\\[(?:url=[^\\]]+\\][\\s\\S]*?\\[/url|code\\][\\s\\S]*?\\[/code)\\]")
 	_re_md_strike = RegEx.create_from_string("~~([^~\\n]+)~~")
 	_re_md_italic = RegEx.create_from_string("(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)")
 	_regex_ready = true
 
 static func escape_bbcode(text: String) -> String:
 	return text.replace("[", "[lb]")
+
+static func _split_url_trailing(raw_url: String) -> Array[String]:
+	var u: String = raw_url
+	var tail: String = ""
+	while u.length() > 0:
+		var last: String = u.substr(u.length() - 1, 1)
+		if last == "." or last == "," or last == ";" or last == ":" or last == "!" or last == "?" or last == "]" or last == "}" or last == ">":
+			tail = last + tail
+			u = u.substr(0, u.length() - 1)
+			continue
+		if last == ")":
+			if u.count(")") > u.count("("):
+				tail = last + tail
+				u = u.substr(0, u.length() - 1)
+				continue
+		break
+	return [u, tail]
+
+static func _linkify_bare_urls(text: String, c_link: String) -> String:
+	_ensure_regexes()
+	var saved: Array[String] = []
+	var s: String = text
+	var prot_matches: Array[RegExMatch] = _re_bbcode_protect.search_all(s)
+	for i in range(prot_matches.size() - 1, -1, -1):
+		var pm: RegExMatch = prot_matches[i]
+		var tok: String = "%%MWPROT_%d%%" % saved.size()
+		saved.append(pm.get_string(0))
+		s = s.substr(0, pm.get_start()) + tok + s.substr(pm.get_end())
+
+	var url_matches: Array[RegExMatch] = _re_bare_url.search_all(s)
+	for i in range(url_matches.size() - 1, -1, -1):
+		var um: RegExMatch = url_matches[i]
+		var raw_u: String = um.get_string(0)
+		var parts: Array[String] = _split_url_trailing(raw_u)
+		var clean_u: String = parts[0]
+		var tail: String = parts[1]
+		if clean_u == "":
+			continue
+		var href: String = ("https://" + clean_u) if clean_u.to_lower().begins_with("www.") else clean_u
+		var repl: String = "[url=%s][color=%s][u]%s[/u][/color][/url]%s" % [href, c_link, clean_u, tail]
+		s = s.substr(0, um.get_start()) + repl + s.substr(um.get_end())
+
+	for idx in range(saved.size()):
+		s = s.replace("%%MWPROT_%d%%" % idx, saved[idx])
+	return s
+
+static func linkify_user_bbcode(raw_text: String) -> String:
+	_ensure_regexes()
+	var dark: bool = ThemeManager.is_dark()
+	var c_link: String = "#38bdf8" if dark else "#1d4ed8"
+	var s: String = escape_bbcode(raw_text)
+	s = _re_md_link.sub(s, "[url=$2][color=" + c_link + "][u]$1[/u][/color][/url]", true)
+	s = _linkify_bare_urls(s, c_link)
+	return s
 
 static func strip_entity_tags(text: String) -> String:
 	_ensure_regexes()
@@ -70,6 +128,7 @@ static func _format_md_inline(line: String, dark: bool) -> String:
 	var s: String = escape_bbcode(line)
 	s = _re_md_link.sub(s, "[url=$2][color=" + c_link + "][u]$1[/u][/color][/url]", true)
 	s = _re_md_code.sub(s, "[code][color=" + c_code + "]$1[/color][/code]", true)
+	s = _linkify_bare_urls(s, c_link)
 	s = _re_bold_md.sub(s, "[b]$1[/b]", true)
 	s = _re_md_strike.sub(s, "[s]$1[/s]", true)
 	s = _re_md_italic.sub(s, "[i]$1[/i]", true)

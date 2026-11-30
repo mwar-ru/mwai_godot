@@ -146,7 +146,7 @@ static func fetch_markdown_source(tree: SceneTree, raw_source: String) -> Dictio
 	var target_url: String = normalize_md_url(src)
 	var headers: PackedStringArray = PackedStringArray([
 		"Accept: text/markdown, text/plain, */*",
-		"User-Agent: mwai-playground/0.4.6"
+		"User-Agent: mwai-playground/0.5.0"
 	])
 	var req: HTTPRequest = HTTPRequest.new()
 	req.accept_gzip = true
@@ -404,7 +404,7 @@ func _send_rpc(tree: SceneTree, url_str: String, token: String, session_id: Stri
 	var headers: PackedStringArray = PackedStringArray([
 		"Content-Type: application/json",
 		"Accept: application/json, text/event-stream",
-		"User-Agent: mwai-playground-mcp/0.4.6"
+		"User-Agent: mwai-playground-mcp/0.5.0"
 	])
 	var clean_tok: String = token.strip_edges()
 	if clean_tok != "":
@@ -496,7 +496,7 @@ func _initialize_session(tree: SceneTree, url_str: String, token: String) -> Dic
 			"capabilities": {},
 			"clientInfo": {
 				"name": "mwar's AI Playground",
-				"version": "0.4.6"
+				"version": "0.5.0"
 			}
 		}
 	})

@@ -9,6 +9,7 @@ const HTTP_METHODS: Array[String] = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 
 var apis: Array[Dictionary] = []
 var device_vars: Dictionary = {}
+var _resolved_env_secrets: Dictionary = {}
 
 func _init() -> void:
 	load_all()
@@ -239,12 +240,21 @@ func resolve_vars(text: String) -> String:
 			if OS.has_environment(env_key):
 				replacement = OS.get_environment(env_key)
 				found = true
+				_resolved_env_secrets[token] = replacement
 		elif device_vars.has(token):
 			replacement = str(device_vars[token])
 			found = true
 		elif device_vars.has(token.to_upper()):
 			replacement = str(device_vars[token.to_upper()])
 			found = true
+		elif OS.has_environment(token):
+			replacement = OS.get_environment(token)
+			found = true
+			_resolved_env_secrets[token] = replacement
+		elif OS.has_environment(token.to_upper()):
+			replacement = OS.get_environment(token.to_upper())
+			found = true
+			_resolved_env_secrets[token.to_upper()] = replacement
 		if found:
 			out = out.substr(0, m.get_start()) + replacement + out.substr(m.get_end())
 	return out
@@ -256,6 +266,11 @@ func redact_vars(text: String) -> String:
 		var v: String = str(device_vars[k_var])
 		if v.length() >= 3 and out.contains(v):
 			out = out.replace(v, "{{%s}}" % k)
+	for ek_var in _resolved_env_secrets.keys():
+		var ek: String = str(ek_var)
+		var ev: String = str(_resolved_env_secrets[ek_var])
+		if ev.length() >= 3 and out.contains(ev):
+			out = out.replace(ev, "{{%s}}" % ek)
 	return out
 
 func get_effective_md_path(api_dict: Dictionary) -> String:
@@ -538,7 +553,7 @@ func execute_endpoint(tree: SceneTree, api_id: String, ep_id_or_name: String, ca
 	var resolved_body: String = resolve_vars(body_str)
 
 	var has_ct: bool = false
-	var req_headers: PackedStringArray = PackedStringArray(["User-Agent: mwai-playground/0.4.6"])
+	var req_headers: PackedStringArray = PackedStringArray(["User-Agent: mwai-playground/0.5.0"])
 	var redacted_headers: Dictionary = {}
 	for hk_var in header_map.keys():
 		var hk: String = str(hk_var)
