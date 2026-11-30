@@ -198,7 +198,7 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 	hdr.add_child(copy_btn)
 	box.add_child(hdr)
 
-	var code_rtl: RichTextLabel = _make_rich_label("[code]" + CommonStyle.escape_bbcode(code_text) + "[/code]", max(12, font_size - 1))
+	var code_rtl: RichTextLabel = _make_rich_label("[code]" + CommonStyle.highlight_code_bbcode(code_text, lang) + "[/code]", max(12, font_size - 1))
 	box.add_child(code_rtl)
 	return panel
 
@@ -224,17 +224,28 @@ static func _make_message_card_style(is_user: bool) -> StyleBoxFlat:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var sb: StyleBoxFlat = StyleBoxFlat.new()
 	if is_user:
-		sb.bg_color = pal["bg_subtle"]
-		sb.border_color = pal["border"]
+		sb.bg_color = pal.get("user_bubble", pal["bg_subtle"])
+		sb.border_color = pal.get("user_border", pal["border"])
+		sb.corner_radius_top_left = 14
+		sb.corner_radius_top_right = 14
+		sb.corner_radius_bottom_left = 14
+		sb.corner_radius_bottom_right = 4
+		sb.shadow_color = Color(0.0, 0.0, 0.0, 0.05)
+		sb.shadow_size = 2
 	else:
 		sb.bg_color = pal["bg_panel"]
 		sb.border_color = pal["border"]
+		sb.corner_radius_top_left = 14
+		sb.corner_radius_top_right = 14
+		sb.corner_radius_bottom_left = 4
+		sb.corner_radius_bottom_right = 14
+		sb.shadow_color = Color(0.0, 0.0, 0.0, 0.06)
+		sb.shadow_size = 2
 	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(8)
-	sb.content_margin_left = 12
-	sb.content_margin_right = 10
-	sb.content_margin_top = 8
-	sb.content_margin_bottom = 8
+	sb.content_margin_left = 14
+	sb.content_margin_right = 12
+	sb.content_margin_top = 10
+	sb.content_margin_bottom = 10
 	return sb
 
 static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String, current_font_size: int, on_toggle_think: Callable, on_copy_text: Callable) -> void:
@@ -282,8 +293,13 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 			u_row.add_child(u_rtl)
 			u_row.add_child(_create_copy_icon_button(action_text, on_copy_text))
 			user_panel.add_child(u_row)
-			list.add_child(user_panel)
-			last_user_card = user_panel
+			var user_wrap: MarginContainer = MarginContainer.new()
+			user_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			user_wrap.add_theme_constant_override("margin_left", 36)
+			user_wrap.add_theme_constant_override("margin_right", 0)
+			user_wrap.add_child(user_panel)
+			list.add_child(user_wrap)
+			last_user_card = user_wrap
 
 		var raw_narrative: String = str(e.get("narrative", "")).strip_edges()
 		if raw_narrative != "":
@@ -395,7 +411,12 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 				a_vbox.add_child(th_panel)
 
 			asst_panel.add_child(a_vbox)
-			list.add_child(asst_panel)
+			var asst_wrap: MarginContainer = MarginContainer.new()
+			asst_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			asst_wrap.add_theme_constant_override("margin_left", 0)
+			asst_wrap.add_theme_constant_override("margin_right", 14)
+			asst_wrap.add_child(asst_panel)
+			list.add_child(asst_wrap)
 
 	ui["last_user_card"] = last_user_card
 	if stream_box != null and stream_box.get_parent() == list:

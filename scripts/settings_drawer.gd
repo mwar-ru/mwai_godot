@@ -9,6 +9,7 @@ signal import_session_requested
 signal open_vendors_requested
 signal open_mcp_requested
 signal ui_scale_changed
+signal bg_pattern_changed
 
 var current_anchor: Control = null
 var toggle_button: Control = null
@@ -197,6 +198,63 @@ func build_ui() -> void:
 	scale_panel.add_child(scale_vbox)
 	root_vbox.add_child(scale_panel)
 
+	# Блок выбора фонового узора интерфейса
+	var pat_panel: PanelContainer = PanelContainer.new()
+	var psb: StyleBoxFlat = StyleBoxFlat.new()
+	psb.bg_color = pal["bg_canvas"]
+	psb.border_color = pal["border"]
+	psb.set_border_width_all(1)
+	psb.set_corner_radius_all(10)
+	psb.content_margin_left = 10
+	psb.content_margin_right = 10
+	psb.content_margin_top = 8
+	psb.content_margin_bottom = 8
+	pat_panel.add_theme_stylebox_override("panel", psb)
+
+	var pat_vbox: VBoxContainer = VBoxContainer.new()
+	pat_vbox.add_theme_constant_override("separation", 6)
+
+	var pat_title: Label = Label.new()
+	pat_title.text = "🖼️ Фоновый узор (чат, игра и песочница)"
+	pat_title.add_theme_font_size_override("font_size", 12)
+	pat_title.add_theme_color_override("font_color", pal["text_muted"])
+	pat_vbox.add_child(pat_title)
+
+	var pat_flow: HFlowContainer = HFlowContainer.new()
+	pat_flow.add_theme_constant_override("h_separation", 6)
+	pat_flow.add_theme_constant_override("v_separation", 6)
+
+	for pat_id in ThemeManager.BG_PATTERNS:
+		var p_btn: Button = Button.new()
+		var is_cur_pat: bool = (ThemeManager.bg_pattern == pat_id)
+		p_btn.text = ThemeManager.get_bg_pattern_label(pat_id)
+		p_btn.custom_minimum_size = Vector2(96, 30)
+		p_btn.add_theme_font_size_override("font_size", 12)
+		if is_cur_pat:
+			var act_sb: StyleBoxFlat = StyleBoxFlat.new()
+			act_sb.bg_color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.18)
+			act_sb.border_color = pal["accent"]
+			act_sb.set_border_width_all(2)
+			act_sb.set_corner_radius_all(8)
+			act_sb.content_margin_left = 10
+			act_sb.content_margin_right = 10
+			act_sb.content_margin_top = 4
+			act_sb.content_margin_bottom = 4
+			p_btn.add_theme_stylebox_override("normal", act_sb)
+			p_btn.add_theme_stylebox_override("hover", act_sb)
+			p_btn.add_theme_color_override("font_color", pal["accent"])
+			p_btn.add_theme_color_override("font_hover_color", pal["accent"])
+		var chosen_pat: String = pat_id
+		p_btn.pressed.connect(func():
+			ThemeManager.set_bg_pattern(chosen_pat)
+			bg_pattern_changed.emit()
+		)
+		pat_flow.add_child(p_btn)
+
+	pat_vbox.add_child(pat_flow)
+	pat_panel.add_child(pat_vbox)
+	root_vbox.add_child(pat_panel)
+
 	var drawer_flow: HFlowContainer = HFlowContainer.new()
 	drawer_flow.add_theme_constant_override("h_separation", 8)
 	drawer_flow.add_theme_constant_override("v_separation", 8)
@@ -273,7 +331,7 @@ func build_ui() -> void:
 	)
 	drawer_flow.add_child(clear_btn)
 
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.4.4"))
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.4.5"))
 	var check_upd_btn: Button = Button.new()
 	check_upd_btn.text = "⬆️ Обновления (v%s)" % ver_str
 	check_upd_btn.custom_minimum_size = Vector2(178, 38)

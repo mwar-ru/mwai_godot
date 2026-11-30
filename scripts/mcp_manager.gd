@@ -7,6 +7,7 @@ const MAX_RESPONSE_BYTES: int = 524288
 
 var servers: Array[Dictionary] = []
 var _sessions: Dictionary = {}
+var _proto_versions: Dictionary = {}
 
 func _init() -> void:
 	load_servers()
@@ -69,6 +70,7 @@ func remove_server(server_id: String) -> void:
 		if str(servers[i].get("id", "")) == server_id:
 			servers.remove_at(i)
 	_sessions.erase(server_id)
+	_proto_versions.erase(server_id)
 	save_servers()
 
 func get_server(server_id: String) -> Dictionary:
@@ -219,32 +221,20 @@ func strip_mcp_call_blocks(text: String) -> String:
 	var re: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60mcp_call\\s*[\\s\\S]*?\\x60\\x60\\x60")
 	return re.sub(text, "", true).strip_edges()
 
-func _parse_url(raw_url: String) -> Dictionary:
-	var u: String = raw_url.strip_edges()
-	var use_ssl: bool = u.begins_with("https://")
-	var rest: String = u
-	if use_ssl:
-		rest = u.substr(8)
-	elif u.begins_with("http://"):
-		rest = u.substr(7)
-	var slash_pos: int = rest.find("/")
-	var host_port: String = rest if slash_pos == -1 else rest.substr(0, slash_pos)
-	var path: String = "/" if slash_pos == -1 else rest.substr(slash_pos)
-	var host: String = host_port
-	var port: int = 443 if use_ssl else 80
-	var colon_pos: int = host_port.rfind(":")
-	if colon_pos != -1 and host_port.find("]") < colon_pos:
-		var port_str: String = host_port.substr(colon_pos + 1)
-		if port_str.is_valid_int():
-			port = int(port_str)
-			host = host_port.substr(0, colon_pos)
-	return {"host": host, "port": port, "path": path, "use_ssl": use_ssl}
-
 func _parse_rpc_body(raw_text: String, content_type: String, expected_id: int) -> Dictionary:
-	var trimmed: String = raw_text.strip_edges()
+	var bom: String = String.chr(0xFEFF)
+	var trimmed: String = raw_text.trim_prefix(bom).strip_edges()
 	if trimmed == "":
 		return {}
-	if content_type.contains("text/event-stream") or trimmed.begins_with("event:") or trimmed.begins_with("data:"):
+	var looks_like_sse: bool = (
+		content_type.contains("text/event-stream")
+		or trimmed.begins_with("event:")
+		or trimmed.begins_with("data:")
+		or trimmed.begins_with("id:")
+		or trimmed.begins_with(":")
+		or trimmed.contains("\ndata:")
+	)
+	if looks_like_sse:
 		var normalized: String = trimmed.replace("\r\n", "\n")
 		var blocks: PackedStringArray = normalized.split("\n\n", false)
 		var fallback: Dictionary = {}
@@ -260,9 +250,10 @@ func _parse_rpc_body(raw_text: String, content_type: String, expected_id: int) -
 			if parsed_var is Dictionary:
 				var d: Dictionary = parsed_var
 				fallback = d
-				if expected_id > 0 and int(d.get("id", -1)) == expected_id:
+				if expected_id > 0 and str(d.get("id", "")) == str(expected_id):
 					return d
-		return fallback
+		if not fallback.is_empty():
+			return fallback
 	var parsed: Variant = JSON.parse_string(trimmed)
 	if parsed is Dictionary:
 		return parsed as Dictionary
@@ -270,38 +261,21 @@ func _parse_rpc_body(raw_text: String, content_type: String, expected_id: int) -
 		for it in (parsed as Array):
 			if it is Dictionary:
 				var d: Dictionary = it
-				if expected_id <= 0 or int(d.get("id", -1)) == expected_id:
+				if expected_id <= 0 or str(d.get("id", "")) == str(expected_id):
 					return d
 	return {}
 
-func _send_rpc(tree: SceneTree, url_str: String, token: String, session_id: String, payload: Dictionary) -> Dictionary:
-	var u: Dictionary = _parse_url(url_str)
-	if str(u["host"]).strip_edges() == "":
-		return {"ok": false, "status": 0, "error": "Пустой URL MCP-сервера", "session_id": session_id, "rpc": {}}
-
-	var client: HTTPClient = HTTPClient.new()
-	var tls: TLSOptions = TLSOptions.client() if bool(u["use_ssl"]) else null
-	var err: int = client.connect_to_host(str(u["host"]), int(u["port"]), tls)
-	if err != OK:
-		return {"ok": false, "status": 0, "error": "Не удалось подключиться к хосту %s (код %d)" % [str(u["host"]), err], "session_id": session_id, "rpc": {}}
-
-	var start_ms: int = Time.get_ticks_msec()
-	var timeout_ms: int = int(REQUEST_TIMEOUT_SEC * 1000.0)
-	while client.get_status() == HTTPClient.STATUS_CONNECTING or client.get_status() == HTTPClient.STATUS_RESOLVING:
-		client.poll()
-		if Time.get_ticks_msec() - start_ms > timeout_ms:
-			client.close()
-			return {"ok": false, "status": 0, "error": "Таймаут подключения к MCP-серверу", "session_id": session_id, "rpc": {}}
-		await tree.process_frame
-
-	if client.get_status() != HTTPClient.STATUS_CONNECTED:
-		client.close()
-		return {"ok": false, "status": 0, "error": "Соединение с MCP-сервером отклонено (status=%d)" % client.get_status(), "session_id": session_id, "rpc": {}}
+func _send_rpc(tree: SceneTree, url_str: String, token: String, session_id: String, payload: Dictionary, protocol_version: String = "") -> Dictionary:
+	var clean_url: String = url_str.strip_edges()
+	if clean_url == "" or (not clean_url.begins_with("http://") and not clean_url.begins_with("https://")):
+		return {"ok": false, "status": 0, "error": "Укажите корректный URL (http:// или https://)", "session_id": session_id, "rpc": {}, "raw_text": ""}
+	if tree == null or tree.root == null:
+		return {"ok": false, "status": 0, "error": "SceneTree недоступен", "session_id": session_id, "rpc": {}, "raw_text": ""}
 
 	var headers: PackedStringArray = PackedStringArray([
 		"Content-Type: application/json",
 		"Accept: application/json, text/event-stream",
-		"User-Agent: mwai-playground-mcp/0.4.4"
+		"User-Agent: mwai-playground-mcp/0.4.5"
 	])
 	var clean_tok: String = token.strip_edges()
 	if clean_tok != "":
@@ -311,63 +285,74 @@ func _send_rpc(tree: SceneTree, url_str: String, token: String, session_id: Stri
 			headers.append("Authorization: Bearer " + clean_tok)
 	if session_id.strip_edges() != "":
 		headers.append("Mcp-Session-Id: " + session_id.strip_edges())
+	if protocol_version.strip_edges() != "":
+		headers.append("MCP-Protocol-Version: " + protocol_version.strip_edges())
+
+	var req: HTTPRequest = HTTPRequest.new()
+	req.accept_gzip = true
+	req.timeout = REQUEST_TIMEOUT_SEC
+	req.body_size_limit = MAX_RESPONSE_BYTES
+	req.max_redirects = 5
+	tree.root.add_child(req)
 
 	var body_str: String = JSON.stringify(payload)
-	var req_err: int = client.request(HTTPClient.METHOD_POST, str(u["path"]), headers, body_str)
+	var req_err: int = req.request(clean_url, headers, HTTPClient.METHOD_POST, body_str)
 	if req_err != OK:
-		client.close()
-		return {"ok": false, "status": 0, "error": "Ошибка отправки HTTP-запроса (код %d)" % req_err, "session_id": session_id, "rpc": {}}
+		req.queue_free()
+		return {"ok": false, "status": 0, "error": "Ошибка запуска HTTPRequest (код %d)" % req_err, "session_id": session_id, "rpc": {}, "raw_text": ""}
 
-	while client.get_status() == HTTPClient.STATUS_REQUESTING:
-		client.poll()
-		if Time.get_ticks_msec() - start_ms > timeout_ms:
-			client.close()
-			return {"ok": false, "status": 0, "error": "Таймаут ожидания ответа MCP-сервера", "session_id": session_id, "rpc": {}}
-		await tree.process_frame
+	var completed: Array = await req.request_completed
+	req.queue_free()
 
-	var status_code: int = client.get_response_code()
-	var resp_headers: Dictionary = client.get_response_headers_as_dictionary()
+	var result_code: int = int(completed[0])
+	var status_code: int = int(completed[1])
+	var resp_headers: PackedStringArray = completed[2]
+	var body_bytes: PackedByteArray = completed[3]
+
+	if result_code != HTTPRequest.RESULT_SUCCESS:
+		var net_err: String = "Таймаут ожидания ответа MCP-сервера" if result_code == HTTPRequest.RESULT_TIMEOUT else ("Сетевая ошибка HTTPRequest (result=%d, HTTP %d)" % [result_code, status_code])
+		return {"ok": false, "status": status_code, "error": net_err, "session_id": session_id, "rpc": {}, "raw_text": ""}
+
 	var next_session: String = session_id
 	var content_type: String = ""
-	for hk in resp_headers.keys():
-		var hkl: String = str(hk).to_lower()
-		if hkl == "mcp-session-id":
-			next_session = str(resp_headers[hk]).strip_edges()
-		elif hkl == "content-type":
-			content_type = str(resp_headers[hk]).to_lower()
+	for h_line in resp_headers:
+		var colon_i: int = h_line.find(":")
+		if colon_i == -1:
+			continue
+		var hk: String = h_line.substr(0, colon_i).strip_edges().to_lower()
+		var hv: String = h_line.substr(colon_i + 1).strip_edges()
+		if hk == "mcp-session-id" and hv != "":
+			next_session = hv
+		elif hk == "content-type":
+			content_type = hv.to_lower()
 
-	var body_bytes: PackedByteArray = PackedByteArray()
-	if client.has_response():
-		while client.get_status() == HTTPClient.STATUS_BODY:
-			client.poll()
-			var chunk: PackedByteArray = client.read_response_body_chunk()
-			if chunk.size() > 0:
-				body_bytes.append_array(chunk)
-				if body_bytes.size() > MAX_RESPONSE_BYTES:
-					client.close()
-					return {"ok": false, "status": status_code, "error": "Ответ MCP-сервера превысил 512 КБ", "session_id": next_session, "rpc": {}}
-			else:
-				await tree.process_frame
-			if Time.get_ticks_msec() - start_ms > timeout_ms:
-				client.close()
-				return {"ok": false, "status": status_code, "error": "Таймаут чтения ответа MCP-сервера", "session_id": next_session, "rpc": {}}
+	if body_bytes.size() >= 2 and body_bytes[0] == 0x1F and body_bytes[1] == 0x8B:
+		var unzipped: PackedByteArray = body_bytes.decompress_dynamic(MAX_RESPONSE_BYTES, FileAccess.COMPRESSION_GZIP)
+		if unzipped.size() > 0:
+			body_bytes = unzipped
 
-	client.close()
 	var raw_text: String = body_bytes.get_string_from_utf8()
 	var exp_id: int = int(payload.get("id", 0))
 	var rpc: Dictionary = _parse_rpc_body(raw_text, content_type, exp_id)
 	var is_ok: bool = status_code >= 200 and status_code < 300
 	var err_msg: String = ""
 	if not is_ok:
-		err_msg = "HTTP %d: %s" % [status_code, raw_text.substr(0, 220)]
+		var rpc_err_txt: String = ""
+		if rpc.has("error") and rpc["error"] is Dictionary:
+			rpc_err_txt = str((rpc["error"] as Dictionary).get("message", ""))
+		err_msg = "HTTP %d: %s" % [status_code, rpc_err_txt if rpc_err_txt != "" else raw_text.substr(0, 220)]
 	elif rpc.has("error") and rpc["error"] is Dictionary:
 		err_msg = str((rpc["error"] as Dictionary).get("message", "Ошибка JSON-RPC"))
 		is_ok = false
+	elif exp_id > 0 and rpc.is_empty():
+		is_ok = false
+		err_msg = "Сервер вернул HTTP %d (%s), но ответ не распознан как JSON-RPC: %s" % [status_code, content_type if content_type != "" else "unknown", raw_text.substr(0, 180)]
 	return {
 		"ok": is_ok,
 		"status": status_code,
 		"error": err_msg,
 		"session_id": next_session,
+		"content_type": content_type,
 		"rpc": rpc,
 		"raw_text": raw_text
 	}
@@ -382,18 +367,25 @@ func _initialize_session(tree: SceneTree, url_str: String, token: String) -> Dic
 			"capabilities": {},
 			"clientInfo": {
 				"name": "mwar's AI Playground",
-				"version": "0.4.4"
+				"version": "0.4.5"
 			}
 		}
 	})
 	if not bool(init_res.get("ok", false)):
 		return init_res
 	var sid: String = str(init_res.get("session_id", ""))
-	# Best-effort initialized notification
-	await _send_rpc(tree, url_str, token, sid, {
+	var rpc_dict: Dictionary = init_res.get("rpc", {})
+	var init_result: Dictionary = rpc_dict.get("result", {}) if rpc_dict.get("result") is Dictionary else {}
+	var proto_ver: String = str(init_result.get("protocolVersion", "2025-03-26"))
+	init_res["protocol_version"] = proto_ver
+	# Best-effort initialized notification (update session_id if server refreshes it)
+	var notif_res: Dictionary = await _send_rpc(tree, url_str, token, sid, {
 		"jsonrpc": "2.0",
 		"method": "notifications/initialized"
-	})
+	}, proto_ver)
+	var notif_sid: String = str(notif_res.get("session_id", ""))
+	if notif_sid != "":
+		init_res["session_id"] = notif_sid
 	return init_res
 
 func inspect_server(tree: SceneTree, server_id: String) -> Dictionary:
@@ -416,36 +408,55 @@ func inspect_server(tree: SceneTree, server_id: String) -> Dictionary:
 	var rpc_dict: Dictionary = init_res.get("rpc", {})
 	var init_result: Dictionary = rpc_dict.get("result", {}) if rpc_dict.get("result") is Dictionary else {}
 	var srv_info: Dictionary = init_result.get("serverInfo", {}) if init_result.get("serverInfo") is Dictionary else {}
-	var proto_ver: String = str(init_result.get("protocolVersion", "2025-03-26"))
+	var proto_ver: String = str(init_res.get("protocol_version", "2025-03-26"))
+	_proto_versions[server_id] = proto_ver
 
-	var tools_res: Dictionary = await _send_rpc(tree, url_str, token, sid, {
-		"jsonrpc": "2.0",
-		"id": 2,
-		"method": "tools/list",
-		"params": {}
-	})
-	if not bool(tools_res.get("ok", false)):
-		return {"ok": false, "error": "Ошибка tools/list: " + str(tools_res.get("error", ""))}
-
-	var next_sid: String = str(tools_res.get("session_id", sid))
-	if next_sid != "":
-		_sessions[server_id] = next_sid
-
-	var t_rpc: Dictionary = tools_res.get("rpc", {})
-	var t_result: Dictionary = t_rpc.get("result", {}) if t_rpc.get("result") is Dictionary else {}
-	var raw_tools_var: Variant = t_result.get("tools", [])
 	var tools_clean: Array = []
-	if raw_tools_var is Array:
-		for item_var in (raw_tools_var as Array):
-			if item_var is Dictionary:
-				var item: Dictionary = item_var
-				var t_name: String = str(item.get("name", "")).strip_edges()
-				if t_name != "":
-					tools_clean.append({
-						"name": t_name,
-						"description": str(item.get("description", "")),
-						"inputSchema": item.get("inputSchema", {"type": "object", "properties": {}})
-					})
+	var cursor: String = ""
+	for page in range(10):
+		var req_params: Dictionary = {"cursor": cursor} if cursor != "" else {}
+		var tools_res: Dictionary = await _send_rpc(tree, url_str, token, sid, {
+			"jsonrpc": "2.0",
+			"id": 2 + page,
+			"method": "tools/list",
+			"params": req_params
+		}, proto_ver)
+
+		if page == 0 and cursor == "" and not bool(tools_res.get("ok", false)):
+			var retry_res: Dictionary = await _send_rpc(tree, url_str, token, sid, {
+				"jsonrpc": "2.0",
+				"id": 20,
+				"method": "tools/list"
+			}, proto_ver)
+			if bool(retry_res.get("ok", false)):
+				tools_res = retry_res
+
+		if not bool(tools_res.get("ok", false)):
+			return {"ok": false, "error": "Ошибка tools/list: " + str(tools_res.get("error", ""))}
+
+		var next_sid: String = str(tools_res.get("session_id", sid))
+		if next_sid != "":
+			sid = next_sid
+			_sessions[server_id] = next_sid
+
+		var t_rpc: Dictionary = tools_res.get("rpc", {})
+		var t_result: Dictionary = t_rpc.get("result", {}) if t_rpc.get("result") is Dictionary else {}
+		var raw_tools_var: Variant = t_result.get("tools", t_rpc.get("tools", []))
+		if raw_tools_var is Array:
+			for item_var in (raw_tools_var as Array):
+				if item_var is Dictionary:
+					var item: Dictionary = item_var
+					var t_name: String = str(item.get("name", "")).strip_edges()
+					if t_name != "":
+						tools_clean.append({
+							"name": t_name,
+							"description": str(item.get("description", "")),
+							"inputSchema": item.get("inputSchema", {"type": "object", "properties": {}})
+						})
+		var next_cursor: String = str(t_result.get("nextCursor", "")).strip_edges()
+		if next_cursor == "":
+			break
+		cursor = next_cursor
 
 	srv["tools"] = tools_clean
 	srv["server_info"] = srv_info
@@ -462,12 +473,15 @@ func call_tool(tree: SceneTree, server_id: String, tool_name: String, arguments:
 	var url_str: String = str(srv.get("url", "")).strip_edges()
 	var token: String = str(srv.get("auth_token", ""))
 	var sid: String = str(_sessions.get(server_id, ""))
+	var proto_ver: String = str(_proto_versions.get(server_id, srv.get("protocol_version", "2025-03-26")))
 
 	if sid == "":
 		var init_res: Dictionary = await _initialize_session(tree, url_str, token)
 		if not bool(init_res.get("ok", false)):
 			return {"ok": false, "is_error": true, "output": "Ошибка инициализации MCP: " + str(init_res.get("error", ""))}
 		sid = str(init_res.get("session_id", ""))
+		proto_ver = str(init_res.get("protocol_version", proto_ver))
+		_proto_versions[server_id] = proto_ver
 		if sid != "":
 			_sessions[server_id] = sid
 
@@ -479,12 +493,14 @@ func call_tool(tree: SceneTree, server_id: String, tool_name: String, arguments:
 			"name": tool_name,
 			"arguments": arguments
 		}
-	})
+	}, proto_ver)
 
 	if not bool(call_res.get("ok", false)) and (int(call_res.get("status", 0)) == 400 or int(call_res.get("status", 0)) == 404):
 		var reinit: Dictionary = await _initialize_session(tree, url_str, token)
 		if bool(reinit.get("ok", false)):
 			sid = str(reinit.get("session_id", ""))
+			proto_ver = str(reinit.get("protocol_version", proto_ver))
+			_proto_versions[server_id] = proto_ver
 			if sid != "":
 				_sessions[server_id] = sid
 			call_res = await _send_rpc(tree, url_str, token, sid, {
@@ -495,7 +511,7 @@ func call_tool(tree: SceneTree, server_id: String, tool_name: String, arguments:
 					"name": tool_name,
 					"arguments": arguments
 				}
-			})
+			}, proto_ver)
 
 	if not bool(call_res.get("ok", false)):
 		return {"ok": false, "is_error": true, "output": str(call_res.get("error", "Ошибка вызова инструмента"))}

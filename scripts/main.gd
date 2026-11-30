@@ -2,6 +2,7 @@ extends Control
 
 var api: ApiClient
 var quest: QuestEngine
+var prison_demo: PrisonDemoQuest = PrisonDemoQuest.new()
 var story: StoryController
 var settings_drawer: SettingsDrawer
 var session_manager: SessionManager
@@ -78,6 +79,7 @@ func _ready() -> void:
 	settings_drawer.open_vendors_requested.connect(_on_open_vendors_pressed)
 	settings_drawer.open_mcp_requested.connect(_on_open_mcp_pressed)
 	settings_drawer.ui_scale_changed.connect(_on_ui_scale_changed)
+	settings_drawer.bg_pattern_changed.connect(_on_bg_pattern_changed)
 
 	vendors_modal = VendorsModal.new()
 	add_child(vendors_modal)
@@ -172,6 +174,8 @@ func _bind_events() -> void:
 		)
 	ui["start_gen_btn"].pressed.connect(_on_start_generate_campaign_pressed)
 	ui["load_file_btn"].pressed.connect(func(): session_manager.open_quest_picker())
+	if ui.has("demo_prison_btn"):
+		ui["demo_prison_btn"].pressed.connect(_on_start_demo_prison_pressed)
 	ui["copy_all_button"].pressed.connect(_on_copy_all_pressed)
 	ui["fast_mode_btn"].pressed.connect(_on_fast_mode_toggled)
 	ui["send_button"].pressed.connect(_submit_input)
@@ -356,9 +360,37 @@ func _on_sandbox_game_loaded(data: Dictionary) -> void:
 	show_toast("🎮 Мини-игра '%s' загружена!" % data.get("title", "Игра"))
 	_trigger_auto_save()
 
+func _on_start_demo_prison_pressed() -> void:
+	if is_generating:
+		return
+	if sandbox_manager != null and sandbox_manager.is_active:
+		sandbox_manager.set_game_focus(false)
+		sandbox_manager.is_active = false
+		if sandbox_manager.sandbox_panel != null:
+			sandbox_manager.sandbox_panel.visible = false
+	story.current_mode = "game"
+	story.game_story_log.clear()
+	_current_genre = "scifi"
+	var intro_text: String = prison_demo.start_campaign(quest)
+	if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = false
+	if ui.has("welcome_panel"): ui["welcome_panel"].visible = false
+	if ui.has("messages_scroll"): ui["messages_scroll"].visible = true
+	story.add_story_entry("", intro_text, "", {}, "⛓️ Эталонный квест (офлайн) | 0.0s | 0 tok", "offline", "офлайн")
+	story.dynamic_game_choices = prison_demo.get_location_choices(quest)
+	layout.apply_mode_visibility("game", false, true)
+	_sync_relief_background()
+	update_character_ui()
+	ui["map_view"].root_loc = quest.current_location
+	ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
+	ui["choices_container"].visible = true
+	rebuild_narrative()
+	_trigger_auto_save()
+	show_toast("⛓️ Запущен эталонный квест «Тюрьма: Колония Мацион» (офлайн)")
+
 func _on_start_generate_campaign_pressed() -> void:
 	var s = ui["setting_text_edit"].text.strip_edges()
 	if s == "": return
+	prison_demo.reset()
 	_collect_scenario_params_from_ui()
 	if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = false
 	if ui.has("welcome_panel"): ui["welcome_panel"].visible = false
@@ -371,6 +403,7 @@ func _on_start_generate_campaign_pressed() -> void:
 	story.start_campaign_generation(s, get_tree())
 
 func _on_quest_blueprint_loaded(json: Dictionary) -> void:
+	prison_demo.reset()
 	quest.apply_generated_blueprint(json, json.get("title", "Загруженный квест"))
 	if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = false
 	if ui.has("welcome_panel"): ui["welcome_panel"].visible = false
@@ -483,6 +516,30 @@ func _submit_input() -> void:
 func handle_choice(choice_text: String) -> void:
 	if is_generating or quest.is_game_over: return
 
+	if prison_demo != null and prison_demo.is_active:
+		var demo_res: Dictionary = prison_demo.handle_choice(choice_text, quest)
+		if bool(demo_res.get("handled", false)):
+			var d_narr: String = str(demo_res.get("narration", ""))
+			var d_deltas_var: Variant = demo_res.get("deltas", [])
+			if d_deltas_var is Array and (d_deltas_var as Array).size() > 0:
+				var d_parts: PackedStringArray = PackedStringArray()
+				for dv in (d_deltas_var as Array):
+					d_parts.append(str(dv))
+				d_narr += "\n\n[color=#38bdf8]📊 " + " · ".join(d_parts) + "[/color]"
+			if bool(demo_res.get("is_ending", false)):
+				var end_win: bool = bool(demo_res.get("victory", false))
+				var end_ttl: String = str(demo_res.get("ending_title", ""))
+				var end_rsn: String = str(demo_res.get("ending_reason", ""))
+				d_narr += GameStyle.format_game_over(end_win, (end_ttl + " — " + end_rsn) if end_ttl != "" else end_rsn)
+			story.add_story_entry(choice_text, d_narr, "", {}, "⛓️ Эталонный квест (офлайн) | 0.0s | 0 tok", "offline", "офлайн")
+			update_character_ui()
+			story.dynamic_game_choices = prison_demo.get_location_choices(quest)
+			ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
+			ui["choices_container"].visible = true
+			rebuild_narrative()
+			_trigger_auto_save()
+			return
+
 	var act_res = quest.execute_action(choice_text)
 	if act_res.get("found", false):
 		var narr = act_res["narration"]
@@ -498,8 +555,15 @@ func handle_choice(choice_text: String) -> void:
 		_trigger_auto_save()
 		return
 
-	if choice_text.begins_with("Перейти в ") or quest.get_connections().has(choice_text):
-		var target_loc = choice_text.replace("Перейти в ", "").strip_edges()
+	var matched_conn: String = ""
+	var low_choice: String = CommonStyle.strip_entity_tags(choice_text).strip_edges().to_lower()
+	for c_raw in quest.get_connections():
+		var c_str: String = str(c_raw)
+		if low_choice == c_str.to_lower() or low_choice == ("перейти в " + c_str.to_lower()) or low_choice == RuDeclension.format_move_label(c_str).to_lower():
+			matched_conn = c_str
+			break
+	if matched_conn != "" or choice_text.begins_with("Перейти в "):
+		var target_loc: String = matched_conn if matched_conn != "" else choice_text.replace("Перейти в ", "").strip_edges()
 		var move_res = quest.try_move(target_loc)
 		var narr = move_res.get("narration", "Вы переходите в [локация: " + target_loc + "].") if move_res is Dictionary else ""
 		if move_res is Dictionary and move_res.get("is_ending", false):
@@ -596,6 +660,7 @@ func _on_clear_mode_pressed() -> void:
 	active_pending_task.clear()
 	story.clear_current_log()
 	if story.current_mode == "game":
+		prison_demo.reset()
 		if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = true
 		if ui.has("welcome_panel"): ui["welcome_panel"].visible = true
 		if ui.has("messages_scroll"): ui["messages_scroll"].visible = false
@@ -667,6 +732,8 @@ func _on_fast_mode_toggled() -> void:
 	settings_drawer.save_settings()
 
 func set_mode(mode: String) -> void:
+	if mode != "game" and sandbox_manager != null:
+		sandbox_manager.set_game_focus(false)
 	story.current_mode = mode
 	layout.apply_mode_visibility(mode, is_generating, quest.is_game_active)
 	_sync_relief_background()
@@ -741,7 +808,8 @@ func update_character_ui() -> void:
 
 func set_ui_locked(locked: bool) -> void:
 	is_generating = locked
-	ui["input_text_edit"].editable = !locked
+	var game_focus_locked: bool = sandbox_manager != null and sandbox_manager.is_game_focused
+	ui["input_text_edit"].editable = (not locked) and (not game_focus_locked)
 	ui["send_button"].disabled = locked
 	ui["fast_mode_btn"].disabled = locked
 
@@ -886,10 +954,17 @@ func _sync_relief_background() -> void:
 	if not ui.has("relief_bg"):
 		return
 	var relief: Control = ui["relief_bg"]
-	var show_relief: bool = (story != null and story.current_mode == "game")
-	relief.visible = show_relief
+	var pat: String = ThemeManager.bg_pattern
+	relief.visible = (pat != "none")
+	var g: String = _current_genre if (story != null and story.current_mode == "game") else "scifi"
 	if relief.has_method("apply_style"):
-		relief.call("apply_style", _current_genre, ThemeManager.is_dark())
+		relief.call("apply_style", g, ThemeManager.is_dark(), pat)
+
+func _on_bg_pattern_changed() -> void:
+	_sync_relief_background()
+	if settings_drawer != null:
+		settings_drawer.build_ui()
+	show_toast("Фон: " + ThemeManager.get_bg_pattern_label(ThemeManager.bg_pattern))
 
 func _apply_theme_to_ui() -> void:
 	var font_sz: int = layout.current_font_size if layout != null else 16
@@ -901,6 +976,8 @@ func _apply_theme_to_ui() -> void:
 		ui["map_view"].queue_redraw()
 	if settings_drawer != null:
 		settings_drawer.build_ui()
+	if sandbox_manager != null:
+		sandbox_manager.apply_theme()
 	if quest != null and quest.is_game_active:
 		update_character_ui()
 		refresh_choices()

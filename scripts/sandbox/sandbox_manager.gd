@@ -7,9 +7,11 @@ var api: ApiClient
 
 var is_active: bool = false
 var is_generating_game: bool = false
-var current_game_title: String = "Мини-игра"
+var is_game_focused: bool = false
 var current_code: String = ""
+var current_game_title: String = "Мини-игра"
 var current_game_instance: Control = null
+var _active_tab: String = "game"
 
 var conversation_history: Array = []
 var auto_repair_attempts: int = 0
@@ -17,9 +19,12 @@ const MAX_AUTO_REPAIRS: int = 5
 
 var sandbox_panel: PanelContainer
 var title_label: Label
+var focus_hint_label: Label
+var game_mount_frame: PanelContainer
 var game_mount: Control
 var chat_scroll: ScrollContainer
 var chat_list: VBoxContainer
+var _chat_entries: Array[Dictionary] = []
 var _chat_plain_entries: Array[String] = []
 var _last_user_chat_card: Control = null
 var code_view_box: VBoxContainer
@@ -30,6 +35,8 @@ var btn_tab_chat: Button
 var btn_tab_code: Button
 var btn_save: Button
 var btn_copy: Button
+var btn_restart: Button
+var btn_close: Button
 
 signal sandbox_closed
 
@@ -38,6 +45,7 @@ func setup(p_parent: Control, p_ui: Dictionary, p_api: ApiClient) -> void:
 	ui = p_ui
 	api = p_api
 	_build_sandbox_ui()
+	apply_theme()
 
 func _build_sandbox_ui() -> void:
 	sandbox_panel = PanelContainer.new()
@@ -46,94 +54,103 @@ func _build_sandbox_ui() -> void:
 	sandbox_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	sandbox_panel.visible = false
 
-	var sb_style = StyleBoxFlat.new()
-	sb_style.bg_color = Color("#0f1322")
-	sb_style.border_color = Color("#38bdf8")
-	sb_style.set_border_width_all(1)
-	sb_style.set_corner_radius_all(8)
-	sb_style.content_margin_left = 10
-	sb_style.content_margin_right = 10
-	sb_style.content_margin_top = 8
-	sb_style.content_margin_bottom = 8
-	sandbox_panel.add_theme_stylebox_override("panel", sb_style)
-
-	var main_vbox = VBoxContainer.new()
+	var main_vbox: VBoxContainer = VBoxContainer.new()
 	main_vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	main_vbox.add_theme_constant_override("separation", 8)
 	sandbox_panel.add_child(main_vbox)
 
-	var top_bar = HBoxContainer.new()
+	var top_bar: HBoxContainer = HBoxContainer.new()
 	top_bar.add_theme_constant_override("separation", 6)
 
 	title_label = Label.new()
 	title_label.text = "🎮 Песочница"
-	title_label.modulate = Color("#38bdf8")
 	title_label.add_theme_font_size_override("font_size", 16)
+	title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	title_label.custom_minimum_size = Vector2(110, 0)
 	top_bar.add_child(title_label)
 
-	var spacer = Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	top_bar.add_child(spacer)
+	focus_hint_label = Label.new()
+	focus_hint_label.text = "Клик по игре — захват ввода"
+	focus_hint_label.add_theme_font_size_override("font_size", 12)
+	focus_hint_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	focus_hint_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	focus_hint_label.clip_text = true
+	top_bar.add_child(focus_hint_label)
 
 	btn_tab_game = Button.new()
 	btn_tab_game.text = "🎮 Игра"
-	btn_tab_game.custom_minimum_size = Vector2(75, 36)
+	btn_tab_game.focus_mode = Control.FOCUS_NONE
+	btn_tab_game.custom_minimum_size = Vector2(78, 36)
 	btn_tab_game.pressed.connect(func(): _switch_tab("game"))
 	top_bar.add_child(btn_tab_game)
 
 	btn_tab_chat = Button.new()
-	btn_tab_chat.text = "💬 Чат"
-	btn_tab_chat.custom_minimum_size = Vector2(75, 36)
+	btn_tab_chat.text = "💬 Лог"
+	btn_tab_chat.focus_mode = Control.FOCUS_NONE
+	btn_tab_chat.custom_minimum_size = Vector2(74, 36)
 	btn_tab_chat.pressed.connect(func(): _switch_tab("chat"))
 	top_bar.add_child(btn_tab_chat)
 
 	btn_tab_code = Button.new()
 	btn_tab_code.text = "📜 Код"
-	btn_tab_code.custom_minimum_size = Vector2(70, 36)
+	btn_tab_code.focus_mode = Control.FOCUS_NONE
+	btn_tab_code.custom_minimum_size = Vector2(72, 36)
 	btn_tab_code.pressed.connect(func(): _switch_tab("code"))
 	top_bar.add_child(btn_tab_code)
 
 	btn_copy = Button.new()
 	btn_copy.text = "📋"
-	btn_copy.tooltip_text = "Скопировать текущий код или чат"
+	btn_copy.focus_mode = Control.FOCUS_NONE
+	btn_copy.tooltip_text = "Скопировать текущий код или лог"
 	btn_copy.custom_minimum_size = Vector2(38, 36)
 	btn_copy.pressed.connect(copy_current_content)
 	top_bar.add_child(btn_copy)
 
 	btn_save = Button.new()
 	btn_save.text = "💾"
+	btn_save.focus_mode = Control.FOCUS_NONE
 	btn_save.tooltip_text = "Сохранить мини-игру в файл"
 	btn_save.custom_minimum_size = Vector2(38, 36)
 	btn_save.pressed.connect(func(): export_sandbox_game())
 	top_bar.add_child(btn_save)
 
-	var btn_restart = Button.new()
+	btn_restart = Button.new()
 	btn_restart.text = "🔄"
+	btn_restart.focus_mode = Control.FOCUS_NONE
 	btn_restart.tooltip_text = "Перезапустить игру"
 	btn_restart.custom_minimum_size = Vector2(38, 36)
 	btn_restart.pressed.connect(restart_current_game)
 	top_bar.add_child(btn_restart)
 
-	var btn_close = Button.new()
-	btn_close.text = "❌"
+	btn_close = Button.new()
+	btn_close.text = "✕"
+	btn_close.focus_mode = Control.FOCUS_NONE
 	btn_close.tooltip_text = "Выйти из песочницы в меню квестов"
-	btn_close.modulate = Color("#f87171")
 	btn_close.custom_minimum_size = Vector2(38, 36)
 	btn_close.pressed.connect(close_sandbox)
 	top_bar.add_child(btn_close)
 
 	main_vbox.add_child(top_bar)
 
-	var content_area = Control.new()
+	var content_area: Control = Control.new()
 	content_area.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	content_area.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	main_vbox.add_child(content_area)
+
+	game_mount_frame = PanelContainer.new()
+	game_mount_frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	game_mount_frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	game_mount_frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	game_mount_frame.clip_contents = true
+	content_area.add_child(game_mount_frame)
 
 	game_mount = Control.new()
 	game_mount.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	game_mount.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	game_mount.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	content_area.add_child(game_mount)
+	game_mount.focus_mode = Control.FOCUS_ALL
+	game_mount.clip_contents = true
+	game_mount_frame.add_child(game_mount)
 
 	chat_scroll = ScrollContainer.new()
 	chat_scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -155,7 +172,7 @@ func _build_sandbox_ui() -> void:
 	chat_list = VBoxContainer.new()
 	chat_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	chat_list.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	chat_list.add_theme_constant_override("separation", 8)
+	chat_list.add_theme_constant_override("separation", 10)
 	chat_margin.add_child(chat_list)
 
 	code_view_box = VBoxContainer.new()
@@ -171,12 +188,12 @@ func _build_sandbox_ui() -> void:
 	code_header_label = Label.new()
 	code_header_label.text = "GDSCRIPT"
 	code_header_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	code_header_label.modulate = Color("#94a3b8")
 	code_hdr.add_child(code_header_label)
 
 	var code_copy_btn: Button = Button.new()
 	code_copy_btn.text = "📋 Копировать код"
-	code_copy_btn.custom_minimum_size = Vector2(138, 30)
+	code_copy_btn.focus_mode = Control.FOCUS_NONE
+	code_copy_btn.custom_minimum_size = Vector2(142, 32)
 	code_copy_btn.pressed.connect(func():
 		if current_code != "":
 			DisplayServer.clipboard_set(current_code)
@@ -208,6 +225,204 @@ func _build_sandbox_ui() -> void:
 	else:
 		parent_control.add_child(sandbox_panel)
 
+	# Блокируем выход фокуса стрелками/Tab за пределы game_mount
+	var self_path: NodePath = NodePath(".")
+	game_mount.focus_neighbor_left = self_path
+	game_mount.focus_neighbor_right = self_path
+	game_mount.focus_neighbor_top = self_path
+	game_mount.focus_neighbor_bottom = self_path
+	game_mount.focus_next = self_path
+	game_mount.focus_previous = self_path
+
+func _role_color_for_kind(kind: String) -> String:
+	var dark: bool = ThemeManager.is_dark()
+	match kind:
+		"user":
+			return "#38bdf8" if dark else "#1d4ed8"
+		"ok":
+			return "#2ecc71" if dark else "#15803d"
+		"warn":
+			return "#fbbf24" if dark else "#b45309"
+		"error":
+			return "#f87171" if dark else "#b91c1c"
+		_:
+			return "#94a3b8" if dark else "#475569"
+
+func _style_tab_button(btn: Button, is_selected: bool) -> void:
+	if btn == null:
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.set_corner_radius_all(10)
+	sb.set_border_width_all(1)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 5
+	sb.content_margin_bottom = 5
+	if is_selected:
+		var ac: Color = pal["accent"]
+		sb.bg_color = Color(ac.r, ac.g, ac.b, 0.16)
+		sb.border_color = ac
+		btn.add_theme_color_override("font_color", ac)
+		btn.add_theme_color_override("font_hover_color", ac)
+	else:
+		sb.bg_color = pal["bg_subtle"]
+		sb.border_color = pal["border"]
+		btn.add_theme_color_override("font_color", pal["text_muted"])
+		btn.add_theme_color_override("font_hover_color", pal["text"])
+	btn.add_theme_stylebox_override("normal", sb)
+	var hv: StyleBoxFlat = sb.duplicate() as StyleBoxFlat
+	hv.bg_color = pal["bg_hover"]
+	btn.add_theme_stylebox_override("hover", hv)
+	btn.add_theme_stylebox_override("pressed", hv)
+
+func _update_game_frame_style() -> void:
+	if game_mount_frame == null:
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var frame_sb: StyleBoxFlat = StyleBoxFlat.new()
+	frame_sb.bg_color = pal["bg_canvas"]
+	frame_sb.set_corner_radius_all(12)
+	if is_game_focused:
+		frame_sb.border_color = pal["accent"]
+		frame_sb.set_border_width_all(2)
+	else:
+		frame_sb.border_color = pal["border"]
+		frame_sb.set_border_width_all(1)
+	frame_sb.content_margin_left = 2
+	frame_sb.content_margin_right = 2
+	frame_sb.content_margin_top = 2
+	frame_sb.content_margin_bottom = 2
+	game_mount_frame.add_theme_stylebox_override("panel", frame_sb)
+
+	if focus_hint_label != null:
+		focus_hint_label.visible = (_active_tab == "game" and current_game_instance != null)
+		if is_game_focused:
+			focus_hint_label.text = "● Ввод в игре (клик снаружи или Esc — выход)"
+			focus_hint_label.add_theme_color_override("font_color", pal["accent"])
+		else:
+			focus_hint_label.text = "Кликните по игре для захвата ввода"
+			focus_hint_label.add_theme_color_override("font_color", pal["text_muted"])
+
+func apply_theme() -> void:
+	if sandbox_panel == null:
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+
+	var sb_style: StyleBoxFlat = StyleBoxFlat.new()
+	sb_style.bg_color = pal["bg_panel"]
+	sb_style.border_color = pal["border"]
+	sb_style.set_border_width_all(1)
+	sb_style.set_corner_radius_all(12)
+	sb_style.content_margin_left = 10
+	sb_style.content_margin_right = 10
+	sb_style.content_margin_top = 8
+	sb_style.content_margin_bottom = 8
+	sandbox_panel.add_theme_stylebox_override("panel", sb_style)
+
+	if title_label != null:
+		title_label.add_theme_color_override("font_color", pal["accent"])
+
+	if btn_close != null:
+		btn_close.add_theme_color_override("font_color", Color("#f87171") if dark else Color("#dc2626"))
+
+	_style_tab_button(btn_tab_game, _active_tab == "game")
+	_style_tab_button(btn_tab_chat, _active_tab == "chat")
+	_style_tab_button(btn_tab_code, _active_tab == "code")
+	_update_game_frame_style()
+
+	if code_header_label != null:
+		code_header_label.add_theme_color_override("font_color", pal["text_muted"])
+
+	if code_text_edit != null:
+		var code_sb: StyleBoxFlat = StyleBoxFlat.new()
+		code_sb.bg_color = Color("#0b101b") if dark else Color("#f4f7fb")
+		code_sb.border_color = pal["border"]
+		code_sb.set_border_width_all(1)
+		code_sb.set_corner_radius_all(10)
+		code_sb.content_margin_left = 10
+		code_sb.content_margin_right = 10
+		code_sb.content_margin_top = 8
+		code_sb.content_margin_bottom = 8
+		code_text_edit.add_theme_stylebox_override("normal", code_sb)
+		code_text_edit.add_theme_stylebox_override("read_only", code_sb)
+		code_text_edit.add_theme_stylebox_override("focus", code_sb)
+		code_text_edit.add_theme_color_override("font_color", pal["text"])
+		code_text_edit.add_theme_color_override("font_readonly_color", pal["text"])
+		code_text_edit.add_theme_color_override("line_number_color", pal["text_muted"])
+		code_text_edit.syntax_highlighter = _create_gdscript_highlighter()
+
+	_rebuild_chat_cards()
+
+func set_game_focus(captured: bool) -> void:
+	if captured and (not is_active or _active_tab != "game" or current_game_instance == null):
+		captured = false
+	if is_game_focused == captured:
+		_update_game_frame_style()
+		return
+	is_game_focused = captured
+
+	if ui.has("input_text_edit"):
+		var inp: TextEdit = ui["input_text_edit"]
+		if is_instance_valid(inp):
+			if captured:
+				if inp.has_focus():
+					inp.release_focus()
+				inp.editable = false
+				inp.focus_mode = Control.FOCUS_NONE
+			else:
+				inp.focus_mode = Control.FOCUS_ALL
+				var parent_gen: bool = bool(parent_control.get("is_generating")) if parent_control != null else false
+				inp.editable = (not is_generating_game and not parent_gen)
+
+	if captured and game_mount != null and is_instance_valid(game_mount):
+		game_mount.grab_focus()
+	elif not captured and game_mount != null and is_instance_valid(game_mount) and game_mount.has_focus():
+		game_mount.release_focus()
+
+	_update_game_frame_style()
+
+func _input(event: InputEvent) -> void:
+	if not is_active or sandbox_panel == null or not sandbox_panel.visible:
+		return
+	if _active_tab != "game" or game_mount_frame == null or not game_mount_frame.visible:
+		if is_game_focused:
+			set_game_focus(false)
+		return
+
+	if event is InputEventMouseButton:
+		var mb: InputEventMouseButton = event as InputEventMouseButton
+		if mb.pressed and (mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT):
+			var inside: bool = game_mount_frame.get_global_rect().has_point(mb.global_position)
+			if inside:
+				set_game_focus(true)
+			elif is_game_focused:
+				set_game_focus(false)
+		return
+
+	if event is InputEventScreenTouch:
+		var st: InputEventScreenTouch = event as InputEventScreenTouch
+		if st.pressed:
+			var inside_touch: bool = game_mount_frame.get_global_rect().has_point(st.position)
+			if inside_touch:
+				set_game_focus(true)
+			elif is_game_focused:
+				set_game_focus(false)
+		return
+
+	if is_game_focused and event is InputEventKey:
+		var ke: InputEventKey = event as InputEventKey
+		if ke.pressed and not ke.echo and ke.keycode == KEY_ESCAPE:
+			set_game_focus(false)
+			get_viewport().set_input_as_handled()
+			return
+		# Не позволяем внешним кнопкам перехватывать фокус во время игры
+		var owner: Control = get_viewport().gui_get_focus_owner()
+		if owner != null and owner != game_mount and not game_mount.is_ancestor_of(owner):
+			owner.release_focus()
+			game_mount.grab_focus()
+
 func _create_gdscript_highlighter() -> CodeHighlighter:
 	var hl: CodeHighlighter = CodeHighlighter.new()
 	var dark: bool = ThemeManager.is_dark()
@@ -234,11 +449,27 @@ func _on_sandbox_copied(_txt: String) -> void:
 		parent_control.call("show_toast", "📋 Скопировано в буфер обмена")
 
 func _clear_chat_ui() -> void:
+	_chat_entries.clear()
 	_chat_plain_entries.clear()
 	_last_user_chat_card = null
 	if chat_list != null:
 		for ch in chat_list.get_children():
 			ch.queue_free()
+
+func _rebuild_chat_cards() -> void:
+	if chat_list == null:
+		return
+	for ch in chat_list.get_children():
+		ch.queue_free()
+	_last_user_chat_card = null
+	for entry in _chat_entries:
+		_render_single_chat_card(
+			str(entry.get("role_label", "")),
+			str(entry.get("raw_text", "")),
+			str(entry.get("kind", "info")),
+			bool(entry.get("is_user", false)),
+			str(entry.get("meta_line", ""))
+		)
 
 func _smart_scroll_chat() -> void:
 	if chat_scroll == null or not is_instance_valid(chat_scroll):
@@ -252,14 +483,22 @@ func _set_code_display(code_str: String) -> void:
 		var line_cnt: int = code_str.split("\n").size() if code_str != "" else 0
 		code_header_label.text = "GDSCRIPT · %d строк" % line_cnt
 
-func _append_chat_card(role_label: String, raw_text: String, role_hex: String, is_user: bool = false, meta_line: String = "") -> void:
+func _render_single_chat_card(role_label: String, raw_text: String, kind: String, is_user: bool, meta_line: String) -> void:
 	if chat_list == null:
 		return
-	_chat_plain_entries.append((role_label + ": " if role_label != "" else "") + raw_text)
+	var pal: Dictionary = ThemeManager.get_palette()
 	var font_sz: int = 15
+	var role_hex: String = _role_color_for_kind(kind)
+
+	var wrap: MarginContainer = MarginContainer.new()
+	wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wrap.add_theme_constant_override("margin_left", 36 if is_user else 0)
+	wrap.add_theme_constant_override("margin_right", 0 if is_user else 14)
+
 	var card: PanelContainer = PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	card.add_theme_stylebox_override("panel", NarrativeManager._make_message_card_style(is_user))
+	wrap.add_child(card)
 
 	var vbox: VBoxContainer = VBoxContainer.new()
 	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -275,7 +514,7 @@ func _append_chat_card(role_label: String, raw_text: String, role_hex: String, i
 
 	if is_user:
 		vbox.add_child(NarrativeManager._make_rich_label(CommonStyle.escape_bbcode(raw_text), font_sz))
-		_last_user_chat_card = card
+		_last_user_chat_card = wrap
 	else:
 		var segments: Array[Dictionary] = NarrativeManager._split_markdown_segments(raw_text)
 		for seg in segments:
@@ -289,20 +528,35 @@ func _append_chat_card(role_label: String, raw_text: String, role_hex: String, i
 	if meta_line != "":
 		var m_lbl: Label = Label.new()
 		m_lbl.text = meta_line
-		m_lbl.modulate = Color("#94a3b8")
+		m_lbl.add_theme_color_override("font_color", pal["text_muted"])
 		m_lbl.add_theme_font_size_override("font_size", 12)
 		vbox.add_child(m_lbl)
 
-	chat_list.add_child(card)
+	chat_list.add_child(wrap)
+
+func _append_chat_card(role_label: String, raw_text: String, kind: String = "info", is_user: bool = false, meta_line: String = "") -> void:
+	_chat_entries.append({
+		"role_label": role_label,
+		"raw_text": raw_text,
+		"kind": kind,
+		"is_user": is_user,
+		"meta_line": meta_line
+	})
+	_chat_plain_entries.append((role_label + ": " if role_label != "" else "") + raw_text)
+	_render_single_chat_card(role_label, raw_text, kind, is_user, meta_line)
 	_smart_scroll_chat()
 
 func _switch_tab(tab: String) -> void:
-	game_mount.visible = (tab == "game")
+	_active_tab = tab
+	if tab != "game":
+		set_game_focus(false)
+	game_mount_frame.visible = (tab == "game")
 	chat_scroll.visible = (tab == "chat")
 	code_view_box.visible = (tab == "code")
-	btn_tab_game.modulate = Color("#38bdf8") if tab == "game" else Color.WHITE
-	btn_tab_chat.modulate = Color("#38bdf8") if tab == "chat" else Color.WHITE
-	btn_tab_code.modulate = Color("#38bdf8") if tab == "code" else Color.WHITE
+	_style_tab_button(btn_tab_game, tab == "game")
+	_style_tab_button(btn_tab_chat, tab == "chat")
+	_style_tab_button(btn_tab_code, tab == "code")
+	_update_game_frame_style()
 	if tab == "chat":
 		_smart_scroll_chat()
 
@@ -314,16 +568,39 @@ func copy_current_content() -> void:
 	elif chat_scroll.visible:
 		DisplayServer.clipboard_set("\n\n".join(_chat_plain_entries))
 		if parent_control.has_method("show_toast"):
-			parent_control.call("show_toast", "📋 Чат скопирован в буфер!")
+			parent_control.call("show_toast", "📋 Лог скопирован в буфер!")
 	else:
 		if current_code != "":
 			DisplayServer.clipboard_set(current_code)
 			if parent_control.has_method("show_toast"):
 				parent_control.call("show_toast", "📋 Код игры скопирован в буфер!")
 
+func _build_platform_context() -> String:
+	var os_name: String = OS.get_name()
+	var is_touch: bool = DisplayServer.is_touchscreen_available() or os_name == "Android" or os_name == "iOS"
+	var vp: Vector2 = parent_control.get_viewport_rect().size if parent_control != null else Vector2(1280.0, 720.0)
+	var orient: String = "портретная" if vp.y > vp.x else "горизонтальная"
+	var dark: bool = ThemeManager.is_dark()
+	var bg_hex: String = "#0D121A" if dark else "#EEF2F6"
+	var panel_hex: String = "#151C27" if dark else "#FFFFFF"
+	var text_hex: String = "#EDF2F8" if dark else "#131924"
+	var accent_hex: String = "#38BDF8" if dark else "#2563EB"
+
+	var ctx: String = "ЦЕЛЕВАЯ ОС, УСТРОЙСТВО И ТЕМА:\n"
+	ctx += "- ОС: %s | Сенсорный экран: %s | Окно: %dx%d (%s)\n" % [os_name, "ДА" if is_touch else "НЕТ", int(vp.x), int(vp.y), orient]
+	ctx += "- Активная тема: %s (фон %s, панели %s, текст %s, акцент %s). Обязательно соблюдай контраст под активную тему!\n" % [
+		"Тёмная" if dark else "Светлая", bg_hex, panel_hex, text_hex, accent_hex
+	]
+	if is_touch:
+		ctx += "- ВАЖНО ДЛЯ ЭТОЙ ОС (%s): пользователь играет на сенсорном экране без физической клавиатуры! Самостоятельно спроектируй удобное встроенное сенсорное управление именно под эту игру (экранные кнопки/крестовина/джойстик, тапы по полю, свайпы/InputEventScreenDrag — выбери наиболее естественный способ для жанра игры). Крупные зоны нажатия (>= 52x52 px).\n" % os_name
+	else:
+		ctx += "- УПРАВЛЕНИЕ ДЛЯ ЭТОЙ ОС (%s): десктоп (клавиатура и/или мышь). Реализуй отзывчивое управление клавиатурой (WASD/стрелки/Пробел через _input или Input.is_key_pressed) и/или мышью в зависимости от жанра игры. Не загромождай экран мобильными кнопками без необходимости.\n" % os_name
+	return ctx
+
 func start_new_game(user_prompt: String) -> void:
 	is_active = true
 	is_generating_game = true
+	set_game_focus(false)
 	auto_repair_attempts = 0
 	current_game_title = user_prompt
 	title_label.text = "🎮 " + user_prompt
@@ -334,66 +611,106 @@ func start_new_game(user_prompt: String) -> void:
 	if ui.has("narrative_box"): ui["narrative_box"].visible = false
 	if ui.has("choices_container"): ui["choices_container"].visible = false
 	sandbox_panel.visible = true
+	apply_theme()
 	_switch_tab("chat")
 
 	_clear_chat_ui()
-	_append_chat_card("Вы", user_prompt, "#38bdf8", true)
-	_append_chat_card("Песочница", "⏳ ИИ проектирует игру и пишет чистый код на GDScript...", "#94a3b8", false)
+	_append_chat_card("Вы", user_prompt, "user", true)
+	_append_chat_card("Песочница", "⏳ ИИ проектирует игру под %s и пишет чистый код на GDScript..." % OS.get_name(), "info", false)
 
-	var system_prompt = "Ты — элитный разработчик игр на Godot 4 (GDScript).\n"
-	system_prompt += "Твоя задача — написать полностью рабочий код мини-игры или виджета по запросу пользователя.\n\n"
-	system_prompt += "СТРОЖАЙШИЕ ПРАВИЛА GDScript:\n"
-	system_prompt += "1. Первая строка: extends Control\n"
-	system_prompt += "2. Инициализируй массивы через []: var arr: Array = []. НЕ ИСПОЛЬЗУЙ Array.new()!\n"
-	system_prompt += "3. Не используй ':=' для неявного вывода типов. Пиши обычный '=': var x = 1, var p = PanelContainer.new().\n"
-	system_prompt += "4. В GDSCRIPT НЕТ ТЕРНАРНОГО ОПЕРАТОРА (cond ? a : b)! Символ '?' СТРОГО ЗАПРЕЩЁН! Пиши ТОЛЬКО: a if cond else b.\n"
-	system_prompt += "5. Кнопка — это Button! У PanelContainer НЕТ сигнала pressed! Для кликабельных клеток используй Button.new().\n"
-	system_prompt += "6. Запрещены $NodeName и get_node(). Создавай узлы через Node.new() и add_child().\n"
-	system_prompt += "7. Запрещены вложенные типы Array[Array[int]]. Пиши: var win: Array = [...]\n"
-	system_prompt += "8. Клавиши: KEY_R, KEY_ESCAPE, а не Key.R.\n\n"
-	system_prompt += "ЭТАЛОННЫЙ ПРИМЕР СЕТКИ КНОПОК:\n"
+	var system_prompt: String = "Ты — опытный разработчик игр на Godot 4.7.2 (GDScript).\n"
+	system_prompt += "Напиши полностью автономный, компилируемый код мини-игры в ОДНОМ файле GDScript без внешних ресурсов.\n\n"
+	system_prompt += _build_platform_context() + "\n"
+	system_prompt += "ШПАРГАЛКА GODOT 4.7.2 (СТРОГО СОБЛЮДАЙ — ИНАЧЕ КОД НЕ СКОМПИЛИРУЕТСЯ):\n"
+	system_prompt += "1. Первая строка: extends Control. ЗАПРЕЩЕНЫ class_name, @tool, preload(), load(), $NodeName, get_node(). Создавай все узлы через Node.new() и add_child().\n"
+	system_prompt += "2. БЕЗ синтаксиса Godot 3! Используй ТОЛЬКО Godot 4.7 API:\n"
+	system_prompt += "   - Выравнивание Label: horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER (НЕ ALIGN_CENTER!)\n"
+	system_prompt += "   - Случайные числа: randf_range(a, b) и randi_range(a, b) (НЕ rand_range!)\n"
+	system_prompt += "   - Клавиши: KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_W, KEY_A, KEY_S, KEY_D, KEY_SPACE, KEY_R и event.keycode (НЕ Key.LEFT и НЕ event.scancode!)\n"
+	system_prompt += "   - Сигналы: btn.pressed.connect(_on_click) или btn.pressed.connect(_on_cell.bind(i)) (НЕ connect(\"pressed\", self, ...))\n"
+	system_prompt += "   - Тема: add_theme_color_override, add_theme_font_size_override, add_theme_stylebox_override (НЕ add_color_override!)\n"
+	system_prompt += "   - Цвета: Color.WHITE, Color.BLACK, Color(\"#38BDF8\") (НЕ Color.white!)\n"
+	system_prompt += "   - Анимации: create_tween() (НЕ Tween.new()!)\n"
+	system_prompt += "3. Типы и синтаксис GDScript 4.7:\n"
+	system_prompt += "   - НЕ используй ':=' — пиши обычный '=' (var x = 0, var btn = Button.new()).\n"
+	system_prompt += "   - ЗАПРЕЩЁН тернарный оператор '?'! Пиши ТОЛЬКО: a if cond else b.\n"
+	system_prompt += "   - Массивы и словари: [] и {}, НЕ Array.new() и НЕ Dictionary.new(), НЕ Array[Array[int]] (пиши var grid: Array = []).\n"
+	system_prompt += "   - НЕ затеняй свойства Control (size, position, name, scale, rotation, visible, theme) — называй переменные board_size, player_pos, cell_size.\n"
+	system_prompt += "   - Кнопка — это Button.new() с focus_mode = Control.FOCUS_NONE (у PanelContainer нет pressed и нет text!).\n"
+	system_prompt += "4. Графика в 2D-аркадах: рисуй в _draw() через draw_rect, draw_circle, draw_line и вызывай queue_redraw() в _process(delta). Текст в _draw(): draw_string(ThemeDB.fallback_font, pos, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, color) — но HUD/счёт лучше делать обычными Label сверху!\n"
+	system_prompt += "5. Обязательно добавь понятный HUD (счёт/статус), экран победы/поражения и рабочую кнопку «Заново».\n\n"
+	system_prompt += "ШАБЛОН A (настольная игра / сетка на Button):\n"
 	system_prompt += "```gdscript\n"
 	system_prompt += "extends Control\n\n"
-	system_prompt += "var grid: GridContainer\n"
-	system_prompt += "var status_lbl: Label\n\n"
+	system_prompt += "var status_lbl: Label\n"
+	system_prompt += "var cells: Array = []\n\n"
 	system_prompt += "func _ready() -> void:\n"
-	system_prompt += "  set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)\n"
-	system_prompt += "  var vbox = VBoxContainer.new()\n"
-	system_prompt += "  vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)\n"
-	system_prompt += "  vbox.alignment = BoxContainer.ALIGNMENT_CENTER\n"
-	system_prompt += "  add_child(vbox)\n\n"
-	system_prompt += "  status_lbl = Label.new()\n"
-	system_prompt += "  status_lbl.text = 'Крестики-нолики'\n"
-	system_prompt += "  vbox.add_child(status_lbl)\n\n"
-	system_prompt += "  var center = CenterContainer.new()\n"
-	system_prompt += "  vbox.add_child(center)\n\n"
-	system_prompt += "  grid = GridContainer.new()\n"
-	system_prompt += "  grid.columns = 3\n"
-	system_prompt += "  center.add_child(grid)\n\n"
-	system_prompt += "  for i in range(9):\n"
-	system_prompt += "      var btn = Button.new()\n"
-	system_prompt += "      btn.custom_minimum_size = Vector2(85, 85)\n"
-	system_prompt += "      btn.pressed.connect(_on_btn.bind(i))\n"
-	system_prompt += "      grid.add_child(btn)\n\n"
-	system_prompt += "func _on_btn(idx: int) -> void:\n"
-	system_prompt += "  pass\n"
+	system_prompt += "\tset_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)\n"
+	system_prompt += "\tvar root = VBoxContainer.new()\n"
+	system_prompt += "\troot.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)\n"
+	system_prompt += "\troot.alignment = BoxContainer.ALIGNMENT_CENTER\n"
+	system_prompt += "\tadd_child(root)\n"
+	system_prompt += "\tstatus_lbl = Label.new()\n"
+	system_prompt += "\tstatus_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER\n"
+	system_prompt += "\tstatus_lbl.text = \"Ход: X\"\n"
+	system_prompt += "\troot.add_child(status_lbl)\n"
+	system_prompt += "\tvar center = CenterContainer.new()\n"
+	system_prompt += "\troot.add_child(center)\n"
+	system_prompt += "\tvar grid = GridContainer.new()\n"
+	system_prompt += "\tgrid.columns = 3\n"
+	system_prompt += "\tcenter.add_child(grid)\n"
+	system_prompt += "\tfor i in range(9):\n"
+	system_prompt += "\t\tvar btn = Button.new()\n"
+	system_prompt += "\t\tbtn.focus_mode = Control.FOCUS_NONE\n"
+	system_prompt += "\t\tbtn.custom_minimum_size = Vector2(84, 84)\n"
+	system_prompt += "\t\tbtn.pressed.connect(_on_cell.bind(i))\n"
+	system_prompt += "\t\tgrid.add_child(btn)\n"
+	system_prompt += "\t\tcells.append(btn)\n\n"
+	system_prompt += "func _on_cell(idx: int) -> void:\n"
+	system_prompt += "\tcells[idx].text = \"X\"\n"
 	system_prompt += "```\n\n"
-	system_prompt += "Выведи полный код игры внутри блока ```gdscript ... ``` без посторонних рассуждений."
+	system_prompt += "ШАБЛОН B (динамическая 2D-аркада с _draw() и _process(delta)):\n"
+	system_prompt += "```gdscript\n"
+	system_prompt += "extends Control\n\n"
+	system_prompt += "var player_pos: Vector2 = Vector2(200.0, 200.0)\n"
+	system_prompt += "var score: int = 0\n"
+	system_prompt += "var hud_lbl: Label\n\n"
+	system_prompt += "func _ready() -> void:\n"
+	system_prompt += "\tset_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)\n"
+	system_prompt += "\thud_lbl = Label.new()\n"
+	system_prompt += "\thud_lbl.position = Vector2(16, 12)\n"
+	system_prompt += "\thud_lbl.text = \"Счёт: 0\"\n"
+	system_prompt += "\tadd_child(hud_lbl)\n\n"
+	system_prompt += "func _process(delta: float) -> void:\n"
+	system_prompt += "\tvar speed = 260.0\n"
+	system_prompt += "\tif Input.is_key_pressed(KEY_LEFT) or Input.is_key_pressed(KEY_A):\n"
+	system_prompt += "\t\tplayer_pos.x -= speed * delta\n"
+	system_prompt += "\tif Input.is_key_pressed(KEY_RIGHT) or Input.is_key_pressed(KEY_D):\n"
+	system_prompt += "\t\tplayer_pos.x += speed * delta\n"
+	system_prompt += "\tplayer_pos.x = clampf(player_pos.x, 20.0, maxf(40.0, size.x - 20.0))\n"
+	system_prompt += "\tqueue_redraw()\n\n"
+	system_prompt += "func _draw() -> void:\n"
+	system_prompt += "\tdraw_rect(Rect2(Vector2.ZERO, size), Color(\"#0D121A\"))\n"
+	system_prompt += "\tdraw_circle(player_pos, 18.0, Color(\"#38BDF8\"))\n"
+	system_prompt += "```\n\n"
+	system_prompt += "Выведи ТОЛЬКО полный готовый код игры внутри одного блока ```gdscript ... ``` без длинных пояснений."
 
 	conversation_history = [
 		{"role": "system", "content": system_prompt},
-		{"role": "user", "content": "Создай игру: " + user_prompt}
+		{"role": "user", "content": "Создай игру под " + OS.get_name() + ": " + user_prompt}
 	]
 
 	api.send_chat(conversation_history, get_tree(), true)
 
 func edit_game(edit_prompt: String) -> void:
 	is_generating_game = true
+	set_game_focus(false)
 	auto_repair_attempts = 0
-	_append_chat_card("Правка", edit_prompt, "#38bdf8", true)
-	_append_chat_card("Песочница", "⏳ Применение изменений к коду игры...", "#94a3b8", false)
+	_append_chat_card("Правка", edit_prompt, "user", true)
+	_append_chat_card("Песочница", "⏳ Применение изменений к коду игры...", "info", false)
 
-	var user_msg = "Внеси правки в текущую игру: \"" + edit_prompt + "\"\n\n"
+	var user_msg: String = "Внеси правки в текущую игру (учитывая ОС " + OS.get_name() + " и активную тему): \"" + edit_prompt + "\"\n\n"
+	user_msg += _build_platform_context() + "\n"
 	user_msg += "Текущий код игры:\n```gdscript\n" + current_code + "\n```\n\n"
 	user_msg += "Выдай ПОЛНЫЙ обновлённый код игры в блоке ```gdscript ... ``` с соблюдением правил Godot 4 (Button для кликабельных клеток, без Array.new, без $Node, без '?' тернарного оператора)."
 
@@ -402,7 +719,7 @@ func edit_game(edit_prompt: String) -> void:
 
 func _trigger_auto_repair(error_reason: String) -> void:
 	if auto_repair_attempts >= MAX_AUTO_REPAIRS:
-		_append_chat_card("Диагностика", "❌ Не удалось автоматически исправить код после 5 попыток. Ошибка: %s" % error_reason, "#f87171", false)
+		_append_chat_card("Диагностика", "❌ Не удалось автоматически исправить код после 5 попыток. Ошибка: %s" % error_reason, "error", false)
 		_switch_tab("chat")
 		return
 
@@ -410,18 +727,18 @@ func _trigger_auto_repair(error_reason: String) -> void:
 	is_generating_game = true
 	parent_control.call("set_ui_locked", true)
 	ui["live_status_label"].text = "🛠️ ИИ исправляет ошибку в коде (попытка %d из %d)..." % [auto_repair_attempts, MAX_AUTO_REPAIRS]
-	_append_chat_card("Авто-ремонт", "⚠️ Ошибка в коде (попытка %d): %s. Запущен авто-ремонт..." % [auto_repair_attempts, error_reason], "#fbbf24", false)
+	_append_chat_card("Авто-ремонт", "⚠️ Ошибка в коде (попытка %d): %s. Запущен авто-ремонт..." % [auto_repair_attempts, error_reason], "warn", false)
 
-	var repair_msg = "Твой код вызвал ошибку в Godot 4:\n"
+	var repair_msg: String = "Твой код вызвал ошибку компиляции в Godot 4.7.2:\n"
 	repair_msg += "ОШИБКА: " + error_reason + "\n\n"
-	repair_msg += "ОБЯЗАТЕЛЬНЫЕ ПРАВИЛА:\n"
-	repair_msg += "1. Используй Button.new() для клеток, НЕ используй PanelContainer (у него нет pressed)!\n"
-	repair_msg += "2. Инициализируй массивы через []: var a = [], НЕ используй Array.new()!\n"
-	repair_msg += "3. Не используй ':='. Пиши обычный '=': var x = 0.\n"
-	repair_msg += "4. Удали '?' тернарные операторы! Пиши 'b if a else c' или обычный if/else.\n"
-	repair_msg += "5. НЕ используй Array[Array[int]]. Пиши var win: Array = [...].\n"
-	repair_msg += "6. Не используй $NodeName или get_node().\n\n"
-	repair_msg += "Выдай ПОЛНЫЙ исправленный код в блоке ```gdscript ... ```."
+	repair_msg += "ПРОВЕРЬ И ИСПРАВЬ ПО ШПАРГАЛКЕ GODOT 4.7.2:\n"
+	repair_msg += "1. Первая строка: extends Control. Убери class_name, @tool, preload(), load(), $NodeName, get_node().\n"
+	repair_msg += "2. Только Godot 4 API: HORIZONTAL_ALIGNMENT_CENTER (не ALIGN_CENTER), randf_range/randi_range (не rand_range), event.keycode (не scancode), KEY_SPACE (не Key.SPACE), Color.WHITE (не Color.white), btn.pressed.connect(_fn), create_tween().\n"
+	repair_msg += "3. Используй Button.new() для кликабельных элементов (у PanelContainer нет pressed и нет text).\n"
+	repair_msg += "4. Массивы и словари: [] и {} (НЕ Array.new(), НЕ Dictionary.new(), НЕ Array[Array[int]]).\n"
+	repair_msg += "5. Не используй ':=' (пиши обычный '='), удали все '?' тернарные операторы (пиши 'a if cond else b').\n"
+	repair_msg += "6. Не затеняй свойства Control (size, position, name, scale, rotation).\n\n"
+	repair_msg += "Выдай ПОЛНЫЙ исправленный код внутри одного блока ```gdscript ... ```."
 
 	conversation_history.append({"role": "user", "content": repair_msg})
 	api.send_chat(conversation_history, get_tree(), true)
@@ -430,12 +747,11 @@ func on_stream_completed(narrative: String, _thinking: String, stats: Dictionary
 	is_generating_game = false
 	conversation_history.append({"role": "assistant", "content": narrative})
 
-	# Метаданные (модель, время, токены), как в основном чате
 	var used_model: String = api.model_name
 	var content_time: float = float(stats.get("content_time", 0.0))
 	var content_tokens: int = int(stats.get("content_tokens", 0))
 	var meta_line: String = "🤖 %s | ⏱️ %.1fs | 🔢 %d tok" % [used_model, content_time, content_tokens]
-	_append_chat_card("ИИ-разработчик", narrative, "#2ecc71", false, meta_line)
+	_append_chat_card("ИИ-разработчик", narrative, "ok", false, meta_line)
 
 	var extracted: String = _extract_gdscript(narrative)
 	if extracted != "":
@@ -443,99 +759,129 @@ func on_stream_completed(narrative: String, _thinking: String, stats: Dictionary
 		_set_code_display(current_code)
 		_compile_and_run(current_code)
 	else:
-		_append_chat_card("Диагностика", "❌ В ответе не найден блок кода GDScript.", "#f87171", false)
+		_append_chat_card("Диагностика", "❌ В ответе не найден блок кода GDScript.", "error", false)
 		_trigger_auto_repair("В твоём ответе отсутствует блок кода ```gdscript ... ```. Сгенерируй код игры.")
 
 func on_stream_error(msg: String) -> void:
 	is_generating_game = false
-	_append_chat_card("Ошибка API", "❌ " + msg, "#f87171", false)
+	_append_chat_card("Ошибка API", "❌ " + msg, "error", false)
 	_switch_tab("chat")
 
 func _extract_gdscript(text: String) -> String:
-	var re = RegEx.create_from_string("(?s)```(?:gdscript|godot|gd)?\\s*\\n(extends\\s+Control.*?)\\n```")
-	var m = re.search(text)
+	var re: RegEx = RegEx.create_from_string("(?s)```(?:gdscript|godot|gd)?\\s*\\n(extends\\s+Control.*?)\\n```")
+	var m: RegExMatch = re.search(text)
 	if m:
 		return m.get_string(1).strip_edges()
 
-	var start = text.find("extends Control")
+	var start: int = text.find("extends Control")
 	if start != -1:
-		var end = text.find("```", start)
+		var end: int = text.find("```", start)
 		if end != -1:
 			return text.substr(start, end - start).strip_edges()
 		return text.substr(start).strip_edges()
 	return ""
 
-# Автоматическая очистка и исправление типичных галлюцинаций ИИ перед компиляцией
 func _sanitize_code(code: String) -> String:
 	var clean: String = code.replace("\r\n", "\n")
+	# Удаляем class_name и @tool — динамический GDScript.new() не допускает дублирующихся class_name
+	var re_cls: RegEx = RegEx.create_from_string("(?m)^[ \\t]*(?:class_name\\s+\\w+|@?tool)\\s*$\\n?")
+	clean = re_cls.sub(clean, "", true)
+
+	# Преобразуем C-комментарии // в #
+	var re_slash_lines: RegEx = RegEx.create_from_string("(?m)^([ \\t]*)//(.*)$")
+	clean = re_slash_lines.sub(clean, "$1#$2", true)
+
+	# Авто-исправления частых ошибок Godot 3 -> Godot 4.7 от малых моделей (gemma4:12b)
 	clean = clean.replace("rect_size", "size").replace("rect_position", "position")
 	clean = clean.replace("rand_range(", "randf_range(")
+	clean = clean.replace("stepify(", "snapped(")
+	clean = clean.replace("OS.get_window_size()", "get_viewport_rect().size")
+	clean = clean.replace(".scancode", ".keycode")
+	clean = clean.replace("set_anchors_preset(", "set_anchors_and_offsets_preset(")
+	clean = clean.replace("add_color_override(", "add_theme_color_override(")
+	clean = clean.replace("add_font_size_override(", "add_theme_font_size_override(")
+	clean = clean.replace("add_constant_override(", "add_theme_constant_override(")
+	clean = clean.replace("add_stylebox_override(", "add_theme_stylebox_override(")
+	clean = clean.replace("Label.ALIGN_CENTER", "HORIZONTAL_ALIGNMENT_CENTER")
+	clean = clean.replace("Label.ALIGN_LEFT", "HORIZONTAL_ALIGNMENT_LEFT")
+	clean = clean.replace("Label.ALIGN_RIGHT", "HORIZONTAL_ALIGNMENT_RIGHT")
+	clean = clean.replace("Label.VALIGN_CENTER", "VERTICAL_ALIGNMENT_CENTER")
+	clean = RegEx.create_from_string("\\bALIGN_CENTER\\b").sub(clean, "HORIZONTAL_ALIGNMENT_CENTER", true)
+	clean = RegEx.create_from_string("\\bALIGN_LEFT\\b").sub(clean, "HORIZONTAL_ALIGNMENT_LEFT", true)
+	clean = RegEx.create_from_string("\\bALIGN_RIGHT\\b").sub(clean, "HORIZONTAL_ALIGNMENT_RIGHT", true)
+	clean = RegEx.create_from_string("\\bVALIGN_CENTER\\b").sub(clean, "VERTICAL_ALIGNMENT_CENTER", true)
+	clean = clean.replace(".align =", ".horizontal_alignment =")
+
+	# Godot 3 Color.lowercase -> Godot 4 Color.UPPERCASE
+	var low_colors: Dictionary = {
+		"Color.white": "Color.WHITE", "Color.black": "Color.BLACK", "Color.red": "Color.RED",
+		"Color.green": "Color.GREEN", "Color.blue": "Color.BLUE", "Color.yellow": "Color.YELLOW",
+		"Color.gray": "Color.GRAY", "Color.cyan": "Color.CYAN", "Color.orange": "Color.ORANGE",
+		"Color.purple": "Color.PURPLE", "Color.transparent": "Color.TRANSPARENT"
+	}
+	for ck in low_colors:
+		clean = clean.replace(ck, low_colors[ck])
+
+	# Godot 3 obj.connect("sig", self, "_fn") -> obj.sig.connect(_fn)
+	var re_conn3: RegEx = RegEx.create_from_string("([\\w\\.]+)\\.connect\\(\\"(\\w+)\\"\\s*,\\s*self\\s*,\\s*\\"(\\w+)\\"\\)")
+	clean = re_conn3.sub(clean, "$1.$2.connect($3)", true)
+
 	var re_onready: RegEx = RegEx.create_from_string("(?m)^([ \\t]*)onready\\s+var\\b")
 	clean = re_onready.sub(clean, "$1@onready var", true)
 
-	# 1. Заменяем Array.new() и Dictionary.new() на встроенные литералы
 	clean = clean.replace("Array.new()", "[]")
 	clean = clean.replace("Dictionary.new()", "{}")
 
-	# 2. Заменяем строгий вывод типа := на обычный = (устраняет ошибку Cannot infer type from Variant)
 	clean = RegEx.create_from_string("(?<!:):=([^=])").sub(clean, "= $1", true)
 
-	# 3. АВТО-КОНВЕРТЕР ТЕРНАРНОГО ОПЕРАТОРА: var x = cond ? a : b  ->  var x = a if cond else b
-	var re_ternary = RegEx.create_from_string("(?m)^([ \\t]*(?:var\\s+\\w+(?:\\s*:\\s*\\w+)?\\s*=|return|[\\w\\[\\]\\.]+\\s*=)\\s*)([^?\\r\\n]+?)\\s*\\?\\s*([^:\\r\\n]+?)\\s*:\\s*([^;\\r\\n]+)$")
+	var re_ternary: RegEx = RegEx.create_from_string("(?m)^([ \\t]*(?:var\\s+\\w+(?:\\s*:\\s*\\w+)?\\s*=|return|[\\w\\[\\]\\.]+\\s*=)\\s*)([^?\\r\\n]+?)\\s*\\?\\s*([^:\\r\\n]+?)\\s*:\\s*([^;\\r\\n]+)$")
 	clean = re_ternary.sub(clean, "$1$3 if $2 else $4", true)
 
-	# 4. Заменяем запрещённые вложенные типы Array[Array[...]] на безопасный Array
-	var re_nested_array = RegEx.create_from_string("Array\\[\\s*Array\\[[^\\]]*\\]\\s*\\]")
+	var re_nested_array: RegEx = RegEx.create_from_string("Array\\[\\s*Array\\[[^\\]]*\\]\\s*\\]")
 	clean = re_nested_array.sub(clean, "Array", true)
 
-	# 5. Удаляем строки со слэшами в начале (например /board.set_...)
-	var re_slash_lines = RegEx.create_from_string("(?m)^[ \\t]*/+.*$\\r?\\n?")
-	clean = re_slash_lines.sub(clean, "", true)
-
-	# 6. Удаляем вызовы несуществующих свойств GridContainer
-	var re_fake_grid = RegEx.create_from_string("(?m)^[ \\t]*\\w+\\.(?:set_rows|set_row_gap|set_column_gap|cell_size|cell_size_min_size|set_anchor_\\w+)\\s*[:=(].*$\\r?\\n?")
+	var re_fake_grid: RegEx = RegEx.create_from_string("(?m)^[ \\t]*\\w+\\.(?:set_rows|set_row_gap|set_column_gap|cell_size|cell_size_min_size|set_anchor_\\w+)\\s*[:=(].*$\\r?\\n?")
 	clean = re_fake_grid.sub(clean, "", true)
 
-	# 7. Исправляем несуществующую функцию cast(Node, val) на чистый val
-	var re_fake_cast = RegEx.create_from_string("cast\\s*\\([^,]+,\\s*([^\\)]+)\\)")
+	var re_fake_cast: RegEx = RegEx.create_from_string("cast\\s*\\([^,]+,\\s*([^\\)]+)\\)")
 	clean = re_fake_cast.sub(clean, "$1", true)
 
-	# 8. Заменяем несуществующий get_child_at на get_child
 	clean = clean.replace(".get_child_at(", ".get_child(")
 
-	# 9. Заменяем ошибочный Key.R на KEY_R
-	var re_key = RegEx.create_from_string("\\bKey\\.([A-Z0-9_]+)\\b")
+	var re_key: RegEx = RegEx.create_from_string("\\bKey\\.([A-Z0-9_]+)\\b")
 	clean = re_key.sub(clean, "KEY_$1", true)
 
-	# 10. Снимаем опасный каст массивов: as Array[Button] -> ничего
-	var re_arr_cast = RegEx.create_from_string("as\\s+Array\\[\\w+\\]")
+	var re_arr_cast: RegEx = RegEx.create_from_string("as\\s+Array\\[\\w+\\]")
 	clean = re_arr_cast.sub(clean, "", true)
 
-	# 11. Исправляем add_theme_constant_override с числом в кавычках ("10" -> 10)
-	var re_theme_int = RegEx.create_from_string('add_theme_constant_override\\s*\\(\\s*("[^"]+")\\s*,\\s*"(\\d+)"\\s*\\)')
+	var re_theme_int: RegEx = RegEx.create_from_string("add_theme_constant_override\\s*\\(\\s*(\"[^\"]+\")\\s*,\\s*\"(\\d+)\"\\s*\\)")
 	clean = re_theme_int.sub(clean, "add_theme_constant_override($1, $2)", true)
 
-	# 12. Удаляем выдуманные константы Control.OFFSET_*
-	var re_offset = RegEx.create_from_string('\\bControl\\.OFFSET_\\w+\\b')
+	var re_offset: RegEx = RegEx.create_from_string("\\bControl\\.OFFSET_\\w+\\b")
 	clean = re_offset.sub(clean, "0", true)
 
 	return clean
 
 func _compile_and_run(code: String) -> void:
+	set_game_focus(false)
 	if is_instance_valid(current_game_instance):
 		current_game_instance.queue_free()
 		current_game_instance = null
 
-	var sanitized = _sanitize_code(code)
+	var sanitized: String = _sanitize_code(code)
 
-	var script = GDScript.new()
+	var script: GDScript = GDScript.new()
 	script.source_code = sanitized
-	var err = script.reload()
+	var err: int = script.reload()
 
 	if err != OK or not script.can_instantiate():
-		var specific_err = "Код не скомпилировался движком Godot 4 (ошибка reload() = %d)." % err
+		var specific_err: String = "Код не скомпилировался движком Godot 4 (ошибка reload() = %d)." % err
 		if "?" in sanitized:
 			specific_err = "В коде найден символ '?' (тернарный оператор). В GDScript знака '?' нет! Используй: a if cond else b."
+		elif "preload(" in sanitized or "load(\"res://" in sanitized:
+			specific_err = "Запрещены preload()/load() внешних файлов — рисуй всю графику процедурно через Control/Button/_draw()."
+		elif "Tween.new()" in sanitized:
+			specific_err = "В Godot 4 нет Tween.new() — используй create_tween()."
 		elif "Array.new" in sanitized:
 			specific_err = "Array.new() запрещён. Инициализируй через []: var a = []."
 		elif "PanelContainer" in sanitized and ".pressed" in sanitized:
@@ -543,12 +889,12 @@ func _compile_and_run(code: String) -> void:
 		_trigger_auto_repair(specific_err)
 		return
 
-	var instance = script.new()
+	var instance: Variant = script.new()
 	if not (instance is Control):
 		_trigger_auto_repair("Скрипт обязан расширять Control (extends Control) в первой строке.")
 		return
 
-	current_game_instance = instance
+	current_game_instance = instance as Control
 	current_game_instance.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	current_game_instance.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	current_game_instance.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -556,13 +902,14 @@ func _compile_and_run(code: String) -> void:
 	game_mount.add_child(current_game_instance)
 	_switch_tab("game")
 	auto_repair_attempts = 0
-	_append_chat_card("Песочница", "✅ Игра успешно скомпилирована и запущена!", "#2ecc71", false)
+	_append_chat_card("Песочница", "✅ Игра успешно скомпилирована и запущена!", "ok", false)
 
 func restart_current_game() -> void:
 	if current_code != "":
 		_compile_and_run(current_code)
 
 func close_sandbox() -> void:
+	set_game_focus(false)
 	if is_instance_valid(current_game_instance):
 		current_game_instance.queue_free()
 		current_game_instance = null
@@ -581,20 +928,20 @@ func export_sandbox_game() -> String:
 	if current_code == "":
 		return ""
 
-	var downloads_dir = OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS)
-	var base_folder = downloads_dir + "/mwai_playground/saved_games"
+	var downloads_dir: String = OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS)
+	var base_folder: String = downloads_dir + "/mwai_playground/saved_games"
 	DirAccess.make_dir_recursive_absolute(base_folder)
 
-	var safe_title = current_game_title.to_lower()
-	var re = RegEx.create_from_string("[^a-zA-Z0-9_]")
+	var safe_title: String = current_game_title.to_lower()
+	var re: RegEx = RegEx.create_from_string("[^a-zA-Z0-9_]")
 	safe_title = re.sub(safe_title, "_", true).strip_edges()
 	if safe_title.length() > 30:
 		safe_title = safe_title.substr(0, 30)
 
-	var file_name = "game_" + safe_title + "_" + str(int(Time.get_unix_time_from_system())) + ".json"
-	var full_path = base_folder + "/" + file_name
+	var file_name: String = "game_" + safe_title + "_" + str(int(Time.get_unix_time_from_system())) + ".json"
+	var full_path: String = base_folder + "/" + file_name
 
-	var data = {
+	var data: Dictionary = {
 		"type": "sandbox_game",
 		"version": 1,
 		"title": current_game_title,
@@ -603,27 +950,29 @@ func export_sandbox_game() -> String:
 		"conversation_history": conversation_history
 	}
 
-	var f = FileAccess.open(full_path, FileAccess.WRITE)
+	var f: FileAccess = FileAccess.open(full_path, FileAccess.WRITE)
 	if f:
 		f.store_string(JSON.stringify(data, "  "))
-		_append_chat_card("Сохранение", "💾 Игра успешно сохранена в файл:\n" + full_path, "#2ecc71", false)
+		_append_chat_card("Сохранение", "💾 Игра успешно сохранена в файл:\n" + full_path, "ok", false)
 		if parent_control.has_method("show_toast"):
 			parent_control.call("show_toast", "💾 Игра сохранена в Downloads!")
 		return full_path
 	return ""
 
 func load_game_from_data(data: Dictionary) -> bool:
-	var code = data.get("sandbox_code", "")
+	var code: String = str(data.get("sandbox_code", ""))
 	if code == "":
 		return false
 
 	is_active = true
 	is_generating_game = false
-	current_game_title = data.get("title", "Загруженная игра")
+	set_game_focus(false)
+	current_game_title = str(data.get("title", "Загруженная игра"))
 	title_label.text = "🎮 " + current_game_title
 	current_code = code
-	_set_code_display(str(code))
-	conversation_history = data.get("conversation_history", []).duplicate(true)
+	_set_code_display(current_code)
+	var ch_var: Variant = data.get("conversation_history", [])
+	conversation_history = (ch_var as Array).duplicate(true) if ch_var is Array else []
 
 	if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = false
 	if ui.has("welcome_panel"): ui["welcome_panel"].visible = false
@@ -631,9 +980,10 @@ func load_game_from_data(data: Dictionary) -> bool:
 	if ui.has("narrative_box"): ui["narrative_box"].visible = false
 	if ui.has("choices_container"): ui["choices_container"].visible = false
 	sandbox_panel.visible = true
+	apply_theme()
 
 	_clear_chat_ui()
-	_append_chat_card("Песочница", "📂 Загружена игра: **" + current_game_title + "**", "#38bdf8", false)
+	_append_chat_card("Песочница", "📂 Загружена игра: **" + current_game_title + "**", "user", false)
 
 	_compile_and_run(current_code)
 	return true

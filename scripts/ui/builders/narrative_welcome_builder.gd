@@ -210,6 +210,15 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 
 	welcome_panel.add_child(btn_row)
 	r["btn_row"] = btn_row
+
+	var demo_prison_btn: Button = Button.new()
+	demo_prison_btn.text = "⛓️ Демо-квест: Тюрьма «Колония Мацион» (офлайн, без генерации ИИ)"
+	demo_prison_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	demo_prison_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	demo_prison_btn.custom_minimum_size = Vector2(0, 44)
+	demo_prison_btn.tooltip_text = "Эталонная офлайн-кампания на 90 дней: 9 локаций, суточный цикл, сытость, ночные шмоны и 3 финала"
+	welcome_panel.add_child(demo_prison_btn)
+	r["demo_prison_btn"] = demo_prison_btn
 	r["welcome_panel"] = welcome_panel
 	r["welcome_scroll"] = welcome_scroll
 
