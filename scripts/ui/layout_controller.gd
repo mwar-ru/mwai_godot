@@ -4,6 +4,7 @@ extends RefCounted
 var host: Control
 var ui: Dictionary = {}
 var is_mobile_view: bool = false
+var is_compact_bar: bool = false
 var current_font_size: int = 14
 var current_scale_factor: float = 1.0
 
@@ -95,6 +96,10 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		maxf(320.0, float(win_size.y) / maxf(current_scale_factor, 0.5))
 	)
 
+	is_compact_bar = is_mobile_view or (vp.x < 920.0)
+	if ui.has("left_vbox"):
+		ui["left_vbox"].custom_minimum_size = Vector2(0, 0)
+
 	# 2. ПРОПОРЦИОНАЛЬНЫЙ БАЗОВЫЙ РАЗМЕР ШРИФТА: 14px ПК / 15px мобильный-портрет (при едином DPI-скейле)
 	current_font_size = 15 if is_mobile_view else 14
 	var font_changed: bool = (current_font_size != _last_font_size)
@@ -136,39 +141,42 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["send_button"].custom_minimum_size.y = base_btn_h + 6.0
 		ui["send_button"].custom_minimum_size.x = base_btn_h + 6.0
 
-	# Адаптация ширин кнопок
-	if is_mobile_view:
-		ui["mode_chat_btn"].custom_minimum_size.x = 78.0
-		ui["mode_game_btn"].custom_minimum_size.x = 78.0
-		ui["smart_bar_button"].custom_minimum_size.x = 100.0
-		if ui.has("fast_mode_btn"):
-			ui["fast_mode_btn"].custom_minimum_size.x = 128.0
+	# Адаптация ширин кнопок без жёстких переполнений при сужении окна
+	ui["mode_chat_btn"].custom_minimum_size.x = 0.0
+	ui["mode_game_btn"].custom_minimum_size.x = 0.0
+	ui["smart_bar_button"].custom_minimum_size.x = 110.0 if is_compact_bar else 150.0
+	if ui.has("fast_mode_btn"):
+		ui["fast_mode_btn"].custom_minimum_size.x = 0.0
+	if ui.has("web_search_btn"):
+		ui["web_search_btn"].custom_minimum_size = Vector2(0.0, base_btn_h)
+	if is_compact_bar:
+		ui["mode_chat_btn"].text = "💬" if vp.x < 520.0 else "💬 Чат"
+		ui["mode_game_btn"].text = "🎮" if vp.x < 520.0 else "🎮 Игра"
 		if ui.has("vendors_btn"):
-			ui["vendors_btn"].custom_minimum_size.x = 42.0
+			ui["vendors_btn"].custom_minimum_size.x = 36.0
 			ui["vendors_btn"].text = "🔌"
 		if ui.has("mcp_btn"):
-			ui["mcp_btn"].custom_minimum_size.x = 42.0
+			ui["mcp_btn"].custom_minimum_size.x = 36.0
 			ui["mcp_btn"].text = "🧩"
 		if ui.has("settings_btn"):
-			ui["settings_btn"].custom_minimum_size.x = 42.0
+			ui["settings_btn"].custom_minimum_size.x = 36.0
 		if ui.has("theme_btn"):
-			ui["theme_btn"].custom_minimum_size.x = 42.0
+			ui["theme_btn"].custom_minimum_size.x = 36.0
+			ui["theme_btn"].text = ThemeManager.get_mode_label().substr(0, 2).strip_edges()
 	else:
-		ui["mode_chat_btn"].custom_minimum_size.x = 92.0
-		ui["mode_game_btn"].custom_minimum_size.x = 92.0
-		ui["smart_bar_button"].custom_minimum_size.x = 160.0
-		if ui.has("fast_mode_btn"):
-			ui["fast_mode_btn"].custom_minimum_size.x = 132.0
+		ui["mode_chat_btn"].text = "💬 Чат"
+		ui["mode_game_btn"].text = "🎮 Игра"
 		if ui.has("vendors_btn"):
-			ui["vendors_btn"].custom_minimum_size.x = 126.0
+			ui["vendors_btn"].custom_minimum_size.x = 0.0
 			ui["vendors_btn"].text = "🔌 Провайдеры"
 		if ui.has("mcp_btn"):
-			ui["mcp_btn"].custom_minimum_size.x = 86.0
+			ui["mcp_btn"].custom_minimum_size.x = 0.0
 			ui["mcp_btn"].text = "🧩 MCP"
 		if ui.has("settings_btn"):
-			ui["settings_btn"].custom_minimum_size.x = 38.0
+			ui["settings_btn"].custom_minimum_size.x = 36.0
 		if ui.has("theme_btn"):
-			ui["theme_btn"].custom_minimum_size.x = 102.0
+			ui["theme_btn"].custom_minimum_size.x = 0.0
+			ui["theme_btn"].text = ThemeManager.get_mode_label()
 
 	if settings_drawer and settings_drawer.is_open and font_changed:
 		settings_drawer.build_ui()
@@ -190,7 +198,7 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["char_panel"].size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		ui["char_panel"].size_flags_vertical = Control.SIZE_EXPAND_FILL
 	else:
-		var right_w: int = int(clampf(vp.x * 0.27, 280.0, 420.0))
+		var right_w: int = int(clampf(vp.x * 0.27, 220.0, 380.0))
 		var map_h: int = int(clampf(vp.y * 0.34, 200.0, 300.0))
 		ui["mobile_top_row"].visible = false
 		ui["desktop_right_vbox"].visible = is_game

@@ -245,7 +245,8 @@ func _bind_events() -> void:
 		var b = Button.new()
 		var p_data = quest.presets[p_key]
 		b.text = "📜 " + p_data["name"]
-		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # <--- ПЕРЕНОС ДЛЯ ДЛИННЫХ НАЗВАНИЙ
+		b.autowrap_mode = TextServer.AUTOWRAP_OFF
+		b.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 		b.custom_minimum_size = Vector2(0, 38)
 		b.pressed.connect(func(): _apply_preset_to_ui(p_data))
 		ui["quest_preset_buttons_box"].add_child(b)
@@ -850,7 +851,7 @@ func update_smartbar_ui() -> void:
 	var is_fav: bool = vendor_manager != null and vendor_manager.is_favorite(str(v_dict.get("id", api.base_url)), api.model_name)
 	var prefix: String = "★ " if is_fav else "🤖 "
 	var vendor_part: String = (" · " + v_short) if v_short != "" else ""
-	var is_compact: bool = layout != null and layout.is_mobile_view
+	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
 	if is_compact:
 		ui["smart_bar_button"].text = "%s%s ▾" % [prefix, api.model_name]
 	else:
@@ -864,6 +865,7 @@ func update_smartbar_ui() -> void:
 			ui["mcp_btn"].text = "🧩 MCP (%d)" % mcp_cnt
 		else:
 			ui["mcp_btn"].text = "🧩 MCP"
+	_update_fast_mode_btn_ui()
 	_update_web_search_btn_ui()
 	if not _is_update_downloading and not _pending_update_info.is_empty():
 		_refresh_update_status_label()
@@ -905,7 +907,14 @@ func _set_live_status_color(is_accent: bool) -> void:
 
 func _update_fast_mode_btn_ui() -> void:
 	var btn: Button = ui["fast_mode_btn"]
-	btn.text = "⚡ Быстро" if api.fast_mode else "🧠 С мыслями"
+	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
+	btn.autowrap_mode = TextServer.AUTOWRAP_OFF
+	btn.custom_minimum_size.x = 0.0
+	if is_compact:
+		btn.text = "⚡" if api.fast_mode else "🧠"
+	else:
+		btn.text = "⚡ Быстро" if api.fast_mode else "🧠 С мыслями"
+	btn.tooltip_text = "Быстрый режим (без размышлений)" if api.fast_mode else "Режим с размышлениями"
 	btn.modulate = Color.WHITE
 	if api.fast_mode:
 		var fast_col: Color = Color("#fbbf24") if ThemeManager.is_dark() else Color("#b45309")
@@ -942,7 +951,9 @@ func _update_web_search_btn_ui() -> void:
 	var btn: Button = ui["web_search_btn"]
 	var is_chat: bool = story == null or story.current_mode == "chat"
 	btn.visible = is_chat
-	var is_compact: bool = layout != null and layout.is_mobile_view
+	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
+	btn.autowrap_mode = TextServer.AUTOWRAP_OFF
+	btn.custom_minimum_size.x = 0.0
 	if web_search_manager.enabled:
 		btn.text = "🌐" if is_compact else "🌐 Поиск: Вкл"
 	else:
@@ -1313,7 +1324,9 @@ func _apply_theme_to_ui() -> void:
 	theme = ThemeManager.create_theme(font_sz)
 	var pal: Dictionary = ThemeManager.get_palette()
 	if ui.has("theme_btn"):
-		ui["theme_btn"].text = ThemeManager.get_mode_label()
+		var _compact_t: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
+		ui["theme_btn"].text = ThemeManager.get_mode_label().substr(0, 2).strip_edges() if _compact_t else ThemeManager.get_mode_label()
+		ui["theme_btn"].tooltip_text = ThemeManager.get_mode_label()
 	if ui.has("sb_bg_status"):
 		ui["sb_bg_status"].add_theme_color_override("font_color", pal["accent"])
 	if ui.has("sb_update_status"):

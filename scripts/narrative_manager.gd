@@ -230,7 +230,7 @@ static func _split_markdown_segments(raw_text: String) -> Array[Dictionary]:
 			segments.append({"type": "prose", "content": "\n".join(buf)})
 	return segments
 
-static func _create_code_block_panel(code_text: String, lang: String, font_size: int, on_copy_text: Callable) -> PanelContainer:
+static func _create_code_block_panel(code_text: String, lang: String, font_size: int, on_copy_text: Callable, linkify_text: bool = false) -> PanelContainer:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
 	var panel: PanelContainer = PanelContainer.new()
@@ -280,7 +280,9 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 	hdr.add_child(copy_btn)
 	box.add_child(hdr)
 
-	var code_rtl: RichTextLabel = _make_rich_label("[code]" + CommonStyle.highlight_code_bbcode(code_text, lang) + "[/code]", max(12, font_size - 1))
+	var body_bb: String = CommonStyle.linkify_user_bbcode(code_text) if linkify_text else ("[code]" + CommonStyle.highlight_code_bbcode(code_text, lang) + "[/code]")
+	var code_rtl: RichTextLabel = _make_rich_label(body_bb, max(12, font_size - 1))
+	code_rtl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if linkify_text else TextServer.AUTOWRAP_ARBITRARY
 	box.add_child(code_rtl)
 	return panel
 
@@ -292,6 +294,8 @@ static func _make_rich_label(bbcode_text: String, font_size: int) -> RichTextLab
 	rtl.scroll_active = false
 	rtl.selection_enabled = true
 	rtl.context_menu_enabled = true
+	rtl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rtl.custom_minimum_size = Vector2(0, 0)
 	rtl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rtl.mouse_filter = Control.MOUSE_FILTER_PASS
 	rtl.add_theme_font_size_override("normal_font_size", font_size)
@@ -398,7 +402,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 			user_panel.add_child(u_vbox)
 			var user_wrap: MarginContainer = MarginContainer.new()
 			user_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			user_wrap.add_theme_constant_override("margin_left", 36)
+			user_wrap.add_theme_constant_override("margin_left", 18)
 			user_wrap.add_theme_constant_override("margin_right", 0)
 			user_wrap.add_child(user_panel)
 			list.add_child(user_wrap)
@@ -452,6 +456,11 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 				a_row.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
 				a_vbox.add_child(a_row)
 
+			if mcp_calls_var is Array and (mcp_calls_var as Array).size() > 0:
+				var web_srcs: Array[Dictionary] = _extract_web_sources(mcp_calls_var as Array)
+				if not web_srcs.is_empty():
+					a_vbox.add_child(_create_web_sources_panel(web_srcs, current_font_size))
+
 			var saved_model: String = str(e.get("model", ""))
 			var saved_addr: String = str(e.get("address", ""))
 			var addr_badge: String = (" (" + saved_addr + ")") if saved_addr != "" else ""
@@ -480,6 +489,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 					meta_lbl.add_theme_color_override("font_color", muted_col)
 					meta_lbl.add_theme_font_size_override("font_size", max(11, current_font_size - 3))
 					meta_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					meta_lbl.custom_minimum_size = Vector2(0, 0)
 					meta_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 					footer_row.add_child(meta_lbl)
 				else:
@@ -532,7 +542,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 			var asst_wrap: MarginContainer = MarginContainer.new()
 			asst_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			asst_wrap.add_theme_constant_override("margin_left", 0)
-			asst_wrap.add_theme_constant_override("margin_right", 14)
+			asst_wrap.add_theme_constant_override("margin_right", 6)
 			asst_wrap.add_child(asst_panel)
 			list.add_child(asst_wrap)
 
@@ -541,6 +551,80 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 		list.move_child(stream_box, list.get_child_count() - 1)
 
 	smart_scroll(ui)
+
+static func _extract_web_sources(mcp_calls: Array) -> Array[Dictionary]:
+	var seen: Dictionary = {}
+	var out: Array[Dictionary] = []
+	var re_num: RegEx = RegEx.create_from_string("^\\d+\\.\\s+(.+)$")
+	var re_hdr: RegEx = RegEx.create_from_string("(?i)^Заголовок:\\s*(.+)$")
+	var re_url: RegEx = RegEx.create_from_string("(?i)^URL:\\s*(https?://\\S+)$")
+	for mc_var in mcp_calls:
+		if not (mc_var is Dictionary):
+			continue
+		var mc: Dictionary = mc_var
+		var tn: String = str(mc.get("tool_name", "")).to_lower()
+		var sn: String = str(mc.get("server_name", ""))
+		if tn != "web_search" and tn != "web_fetch" and not ("Веб-поиск" in sn):
+			continue
+		var raw_out: String = str(mc.get("output", ""))
+		var lines: PackedStringArray = raw_out.replace("\r\n", "\n").split("\n")
+		var last_title: String = ""
+		for ln in lines:
+			var s: String = ln.strip_edges()
+			if re_num != null:
+				var mn: RegExMatch = re_num.search(s)
+				if mn != null:
+					last_title = mn.get_string(1).strip_edges()
+					continue
+			if re_hdr != null:
+				var mh: RegExMatch = re_hdr.search(s)
+				if mh != null:
+					last_title = mh.get_string(1).strip_edges()
+					continue
+			if re_url != null:
+				var mu: RegExMatch = re_url.search(s)
+				if mu != null:
+					var u: String = mu.get_string(1).strip_edges()
+					while u.length() > 8 and (u.ends_with(".") or u.ends_with(",") or u.ends_with(")") or u.ends_with(";")):
+						u = u.substr(0, u.length() - 1)
+					if not seen.has(u):
+						seen[u] = true
+						var lbl: String = last_title if last_title != "" else u
+						if lbl.length() > 78:
+							lbl = lbl.substr(0, 75) + "…"
+						out.append({"title": lbl, "url": u})
+					last_title = ""
+					if out.size() >= 8:
+						return out
+	return out
+
+static func _create_web_sources_panel(sources: Array[Dictionary], font_size: int) -> PanelContainer:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var panel: PanelContainer = PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	var ac: Color = pal["accent"]
+	sb.bg_color = Color(ac.r, ac.g, ac.b, 0.06 if dark else 0.05)
+	sb.border_color = pal["border"]
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(8)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	panel.add_theme_stylebox_override("panel", sb)
+	var ac_hex: String = "#" + ac.to_html(false)
+	var mut_hex: String = "#" + (pal["text_muted"] as Color).to_html(false)
+	var bb_lines: Array[String] = ["[color=%s][b]🌐 Источники из поиска:[/b][/color]" % mut_hex]
+	for idx in range(sources.size()):
+		var src: Dictionary = sources[idx]
+		var u: String = str(src.get("url", ""))
+		var t: String = CommonStyle.escape_bbcode(str(src.get("title", u)))
+		bb_lines.append("[color=%s][%d][/color] [url=%s][color=%s][u]%s[/u][/color][/url]" % [mut_hex, idx + 1, u, ac_hex, t])
+	var rtl: RichTextLabel = _make_rich_label("\n".join(bb_lines), max(11, font_size - 2))
+	panel.add_child(rtl)
+	return panel
 
 static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text: Callable) -> PanelContainer:
 	var pal: Dictionary = ThemeManager.get_palette()
@@ -616,7 +700,7 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	res_lbl.add_theme_color_override("font_color", err_c if is_err else pal["text_muted"])
 	res_lbl.add_theme_font_size_override("font_size", max(11, font_size - 4))
 	details.add_child(res_lbl)
-	details.add_child(_create_code_block_panel(out_display, out_lang, max(12, font_size - 2), on_copy_text))
+	details.add_child(_create_code_block_panel(out_display, out_lang, max(12, font_size - 2), on_copy_text, out_lang == "text"))
 
 	hdr_btn.pressed.connect(func():
 		var next_open: bool = not details.visible

@@ -56,7 +56,7 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	diff_row.add_theme_constant_override("separation", 10)
 	var welcome_diff_lbl: Label = Label.new()
 	welcome_diff_lbl.text = "Сложность:"
-	welcome_diff_lbl.custom_minimum_size = Vector2(115, 0)
+	welcome_diff_lbl.custom_minimum_size = Vector2(96, 0)
 	welcome_diff_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	diff_row.add_child(welcome_diff_lbl)
 	r["welcome_diff_lbl"] = welcome_diff_lbl
@@ -77,7 +77,7 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	acts_row.add_theme_constant_override("separation", 10)
 	var welcome_acts_lbl: Label = Label.new()
 	welcome_acts_lbl.text = "Акты (1–5):"
-	welcome_acts_lbl.custom_minimum_size = Vector2(115, 0)
+	welcome_acts_lbl.custom_minimum_size = Vector2(96, 0)
 	welcome_acts_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	acts_row.add_child(welcome_acts_lbl)
 	r["welcome_acts_lbl"] = welcome_acts_lbl
@@ -115,7 +115,7 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	loc_row.add_theme_constant_override("separation", 10)
 	var welcome_loc_lbl: Label = Label.new()
 	welcome_loc_lbl.text = "Локации (3–8):"
-	welcome_loc_lbl.custom_minimum_size = Vector2(115, 0)
+	welcome_loc_lbl.custom_minimum_size = Vector2(96, 0)
 	welcome_loc_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	loc_row.add_child(welcome_loc_lbl)
 	r["welcome_loc_lbl"] = welcome_loc_lbl
@@ -175,20 +175,26 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 
 	var start_gen_btn: Button = Button.new()
 	start_gen_btn.text = "✨ Сгенерировать квест"
-	start_gen_btn.custom_minimum_size = Vector2(200, 42)
+	start_gen_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
+	start_gen_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	start_gen_btn.custom_minimum_size = Vector2(0, 42)
 	actions_flow.add_child(start_gen_btn)
 	r["start_gen_btn"] = start_gen_btn
 
 	var demo_prison_btn: Button = Button.new()
 	demo_prison_btn.text = "⛓️ Демо-квест: Тюрьма (офлайн)"
-	demo_prison_btn.custom_minimum_size = Vector2(220, 42)
+	demo_prison_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
+	demo_prison_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	demo_prison_btn.custom_minimum_size = Vector2(0, 42)
 	demo_prison_btn.tooltip_text = "Пройти эталонный квест «Тюрьма: Колония Мацион» без генерации ИИ"
 	actions_flow.add_child(demo_prison_btn)
 	r["demo_prison_btn"] = demo_prison_btn
 
 	var load_file_btn: Button = Button.new()
 	load_file_btn.text = "📂 Загрузить квест"
-	load_file_btn.custom_minimum_size = Vector2(165, 42)
+	load_file_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
+	load_file_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	load_file_btn.custom_minimum_size = Vector2(0, 42)
 	actions_flow.add_child(load_file_btn)
 	r["load_file_btn"] = load_file_btn
 
