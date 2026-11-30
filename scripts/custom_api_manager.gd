@@ -553,7 +553,7 @@ func execute_endpoint(tree: SceneTree, api_id: String, ep_id_or_name: String, ca
 	var resolved_body: String = resolve_vars(body_str)
 
 	var has_ct: bool = false
-	var req_headers: PackedStringArray = PackedStringArray(["User-Agent: mwai-playground/0.5.0"])
+	var req_headers: PackedStringArray = PackedStringArray(["User-Agent: mwai-playground/0.5.1"])
 	var redacted_headers: Dictionary = {}
 	for hk_var in header_map.keys():
 		var hk: String = str(hk_var)

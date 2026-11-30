@@ -476,6 +476,17 @@ func _smart_scroll_chat() -> void:
 	if chat_scroll == null or not is_instance_valid(chat_scroll):
 		return
 	NarrativeManager.smart_scroll_container(chat_scroll, _last_user_chat_card)
+	call_deferred("_smart_scroll_chat_delayed")
+
+func _smart_scroll_chat_delayed() -> void:
+	if chat_scroll == null or not is_instance_valid(chat_scroll) or not chat_scroll.is_visible_in_tree():
+		return
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return
+	await tree.create_timer(0.14).timeout
+	if chat_scroll != null and is_instance_valid(chat_scroll) and chat_scroll.is_visible_in_tree():
+		NarrativeManager._apply_smart_scroll(chat_scroll, _last_user_chat_card)
 
 func _set_code_display(code_str: String) -> void:
 	if code_text_edit != null:
@@ -513,9 +524,9 @@ func _render_single_chat_card(role_label: String, raw_text: String, kind: String
 	hdr_row.add_child(NarrativeManager._create_copy_icon_button(raw_text, _on_sandbox_copied))
 	vbox.add_child(hdr_row)
 
+	var is_scroll_anchor: bool = is_user or (role_label != "ИИ-разработчик")
 	if is_user:
-		vbox.add_child(NarrativeManager._make_rich_label(CommonStyle.escape_bbcode(raw_text), font_sz))
-		_last_user_chat_card = wrap
+		vbox.add_child(NarrativeManager._make_rich_label(CommonStyle.linkify_user_bbcode(raw_text), font_sz))
 	else:
 		var segments: Array[Dictionary] = NarrativeManager._split_markdown_segments(raw_text)
 		for seg in segments:
@@ -525,6 +536,8 @@ func _render_single_chat_card(role_label: String, raw_text: String, kind: String
 				var prose_s: String = str(seg.get("content", "")).strip_edges()
 				if prose_s != "":
 					vbox.add_child(NarrativeManager._make_rich_label(CommonStyle.markdown_to_bbcode(prose_s, font_sz), font_sz))
+	if is_scroll_anchor:
+		_last_user_chat_card = wrap
 
 	if meta_line != "":
 		var m_lbl: Label = Label.new()
@@ -706,13 +719,14 @@ func start_new_game(user_prompt: String) -> void:
 	system_prompt += "   - Тема: add_theme_color_override, add_theme_font_size_override, add_theme_stylebox_override (НЕ add_color_override!)\n"
 	system_prompt += "   - Цвета: Color.WHITE, Color.BLACK, Color(\"#38BDF8\") (НЕ Color.white!)\n"
 	system_prompt += "   - Анимации: create_tween() (НЕ Tween.new()!)\n"
+	system_prompt += "   - Контейнеры и флаги: Control.SIZE_EXPAND_FILL (НЕ SIZE_EXPAND_GROW и НЕ SIZE_GROW!), Control.PRESET_FULL_RECT, BoxContainer.ALIGNMENT_CENTER, MOUSE_BUTTON_LEFT, TextServer.AUTOWRAP_WORD_SMART (НЕ Label.AUTOWRAP_WORD!). Глобальные HORIZONTAL_ALIGNMENT_CENTER / KEY_UP / MOUSE_BUTTON_LEFT пиши БЕЗ префикса Label./Input./Key.!\n"
 	system_prompt += "3. Типы и синтаксис GDScript 4.7:\n"
 	system_prompt += "   - НЕ используй ':=' — пиши обычный '=' (var x = 0, var btn = Button.new()).\n"
 	system_prompt += "   - ЗАПРЕЩЁН тернарный оператор '?'! Пиши ТОЛЬКО: a if cond else b.\n"
 	system_prompt += "   - Массивы и словари: [] и {}, НЕ Array.new() и НЕ Dictionary.new(), НЕ Array[Array[int]] (пиши var grid: Array = []).\n"
 	system_prompt += "   - НЕ затеняй свойства Control (size, position, name, scale, rotation, visible, theme) — называй переменные board_size, player_pos, cell_size.\n"
 	system_prompt += "   - Кнопка — это Button.new() с focus_mode = Control.FOCUS_NONE (у PanelContainer нет pressed и нет text!).\n"
-	system_prompt += "4. Графика в 2D-аркадах: рисуй в _draw() через draw_rect, draw_circle, draw_line и вызывай queue_redraw() в _process(delta). Текст в _draw(): draw_string(ThemeDB.fallback_font, pos, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, color) — но HUD/счёт лучше делать обычными Label сверху!\n"
+	system_prompt += "4. Графика в 2D-аркадах (Змейка, Арканоид, Тетрис и т.д.): рисуй прямо в func _draw() корневого Control через draw_rect, draw_circle, draw_line и вызывай queue_redraw() в _process(delta). Если рисуешь на дочернем Control через board.draw.connect(...), вызывай именно board.queue_redraw() (НИКОГДА не рисуй на дочернем узле из self._draw()!). Не задавай фиксированные ширины вроде Vector2(800, 50) — используй size_flags_horizontal = Control.SIZE_EXPAND_FILL. Текст HUD/счёт делай обычными Label сверху!\n"
 	system_prompt += "5. Обязательно добавь понятный HUD (счёт/статус), экран победы/поражения и рабочую кнопку «Заново».\n\n"
 	system_prompt += "ШАБЛОН A (настольная игра / сетка на Button):\n"
 	system_prompt += "```gdscript\n"
@@ -775,7 +789,7 @@ func start_new_game(user_prompt: String) -> void:
 		{"role": "user", "content": "Создай игру под " + OS.get_name() + ": " + user_prompt}
 	]
 
-	api.send_chat(conversation_history, get_tree(), true)
+	api.send_chat(conversation_history, get_tree(), true, false)
 
 func edit_game(edit_prompt: String) -> void:
 	is_generating_game = true
@@ -790,7 +804,7 @@ func edit_game(edit_prompt: String) -> void:
 	user_msg += "Выдай ПОЛНЫЙ обновлённый код игры в блоке ```gdscript ... ``` с соблюдением правил Godot 4 (Button для кликабельных клеток, без Array.new, без $Node, без '?' тернарного оператора)."
 
 	conversation_history.append({"role": "user", "content": user_msg})
-	api.send_chat(conversation_history, get_tree(), true)
+	api.send_chat(conversation_history, get_tree(), true, false)
 
 func _trigger_auto_repair(error_reason: String) -> void:
 	if auto_repair_attempts >= MAX_AUTO_REPAIRS:
@@ -808,15 +822,19 @@ func _trigger_auto_repair(error_reason: String) -> void:
 	repair_msg += "ОШИБКА: " + error_reason + "\n\n"
 	repair_msg += "ПРОВЕРЬ И ИСПРАВЬ ПО ШПАРГАЛКЕ GODOT 4.7.2:\n"
 	repair_msg += "1. Первая строка: extends Control. Убери class_name, @tool, preload(), load(), $NodeName, get_node().\n"
-	repair_msg += "2. Только Godot 4 API: HORIZONTAL_ALIGNMENT_CENTER (не ALIGN_CENTER), randf_range/randi_range (не rand_range), event.keycode (не scancode), KEY_SPACE (не Key.SPACE), Color.WHITE (не Color.white), btn.pressed.connect(_fn), create_tween().\n"
+	repair_msg += "2. Только Godot 4 API: Control.SIZE_EXPAND_FILL (НЕ SIZE_EXPAND_GROW!), HORIZONTAL_ALIGNMENT_CENTER (без Label.), BoxContainer.ALIGNMENT_CENTER, randf_range/randi_range, event.keycode, KEY_SPACE, MOUSE_BUTTON_LEFT, Color.WHITE, btn.pressed.connect(_fn), create_tween().\n"
 	repair_msg += "3. Используй Button.new() для кликабельных элементов (у PanelContainer нет pressed и нет text).\n"
 	repair_msg += "4. Массивы и словари: [] и {} (НЕ Array.new(), НЕ Dictionary.new(), НЕ Array[Array[int]]).\n"
 	repair_msg += "5. Не используй ':=' (пиши обычный '='), удали все '?' тернарные операторы (пиши 'a if cond else b').\n"
-	repair_msg += "6. Не затеняй свойства Control (size, position, name, scale, rotation).\n\n"
+	repair_msg += "6. Не затеняй свойства Control (size, position, name, scale, rotation, visible, theme).\n\n"
 	repair_msg += "Выдай ПОЛНЫЙ исправленный код внутри одного блока ```gdscript ... ```."
 
+	# Не раздуваем контекст несколькими копиями сломанного кода: оставляем system, исходный запрос и последнюю попытку
+	if conversation_history.size() > 4:
+		var compact_hist: Array = [conversation_history[0], conversation_history[1], conversation_history[-1]]
+		conversation_history = compact_hist
 	conversation_history.append({"role": "user", "content": repair_msg})
-	api.send_chat(conversation_history, get_tree(), true)
+	api.send_chat(conversation_history, get_tree(), true, false)
 
 func on_stream_completed(narrative: String, _thinking: String, stats: Dictionary) -> void:
 	is_generating_game = false
@@ -887,12 +905,31 @@ func _sanitize_code(code: String) -> String:
 	clean = RegEx.create_from_string("\\bVALIGN_CENTER\\b").sub(clean, "VERTICAL_ALIGNMENT_CENTER", true)
 	clean = clean.replace(".align =", ".horizontal_alignment =")
 
+	# Частые галлюцинации констант Godot 4 от LLM (включая SIZE_EXPAND_GROW!)
+	clean = clean.replace("Control.SIZE_EXPAND_GROW", "Control.SIZE_EXPAND_FILL")
+	clean = clean.replace("Control.SIZE_FILL_EXPAND", "Control.SIZE_EXPAND_FILL")
+	clean = clean.replace("Control.SIZE_GROW", "Control.SIZE_EXPAND_FILL")
+	clean = RegEx.create_from_string("\\bSIZE_EXPAND_GROW\\b").sub(clean, "Control.SIZE_EXPAND_FILL", true)
+	clean = clean.replace("Control.PRESET_WIDE", "Control.PRESET_FULL_RECT")
+	clean = RegEx.create_from_string("\\bControl\\.PRESET_FULL\\b").sub(clean, "Control.PRESET_FULL_RECT", true)
+	clean = RegEx.create_from_string("\\b(?:Label|Control|RichTextLabel)\\.(HORIZONTAL_ALIGNMENT_\\w+|VERTICAL_ALIGNMENT_\\w+)\\b").sub(clean, "$1", true)
+	clean = RegEx.create_from_string("\\b(?:BoxContainer|VBoxContainer|HBoxContainer)\\.ALIGN_(BEGIN|CENTER|END)\\b").sub(clean, "BoxContainer.ALIGNMENT_$1", true)
+	clean = RegEx.create_from_string("\\b(?:Label|RichTextLabel)\\.AUTOWRAP_(WORD_SMART|WORD|ARBITRARY|OFF)\\b").sub(clean, "TextServer.AUTOWRAP_$1", true)
+	clean = RegEx.create_from_string("\\b(?:Input|Key|OS|Event)\\.KEY_([A-Z0-9_]+)\\b").sub(clean, "KEY_$1", true)
+	clean = RegEx.create_from_string("\\b(?:MouseButton|Input)\\.(?:MOUSE_BUTTON_)?(LEFT|RIGHT|MIDDLE|WHEEL_UP|WHEEL_DOWN)\\b").sub(clean, "MOUSE_BUTTON_$1", true)
+	clean = RegEx.create_from_string("\\bBUTTON_(LEFT|RIGHT|MIDDLE)\\b").sub(clean, "MOUSE_BUTTON_$1", true)
+	clean = clean.replace("rand_i_range(", "randi_range(").replace("rand_f_range(", "randf_range(")
+	clean = RegEx.create_from_string("(?m)^([ \\t]*)export(?:\\([^\\)]*\\))?\\s+var\\b").sub(clean, "$1@export var", true)
+
 	# Godot 3 Color.lowercase -> Godot 4 Color.UPPERCASE
 	var low_colors: Dictionary = {
 		"Color.white": "Color.WHITE", "Color.black": "Color.BLACK", "Color.red": "Color.RED",
 		"Color.green": "Color.GREEN", "Color.blue": "Color.BLUE", "Color.yellow": "Color.YELLOW",
-		"Color.gray": "Color.GRAY", "Color.cyan": "Color.CYAN", "Color.orange": "Color.ORANGE",
-		"Color.purple": "Color.PURPLE", "Color.transparent": "Color.TRANSPARENT"
+		"Color.gray": "Color.GRAY", "Color.grey": "Color.GRAY", "Color.cyan": "Color.CYAN",
+		"Color.orange": "Color.ORANGE", "Color.purple": "Color.PURPLE", "Color.transparent": "Color.TRANSPARENT",
+		"Color.magenta": "Color.MAGENTA", "Color.pink": "Color.PINK", "Color.gold": "Color.GOLD",
+		"Color.lime": "Color.LIME", "Color.teal": "Color.TEAL",
+		"Color.light_gray": "Color.LIGHT_GRAY", "Color.dark_gray": "Color.DARK_GRAY"
 	}
 	for ck in low_colors:
 		clean = clean.replace(ck, low_colors[ck])
@@ -937,6 +974,117 @@ func _sanitize_code(code: String) -> String:
 
 	return clean
 
+func _get_godot_log_size() -> int:
+	var lp: String = "user://logs/godot.log"
+	if not FileAccess.file_exists(lp):
+		return -1
+	var f: FileAccess = FileAccess.open(lp, FileAccess.READ)
+	if f == null:
+		return -1
+	var sz: int = f.get_length()
+	f.close()
+	return sz
+
+func _read_godot_log_tail(prev_size: int) -> String:
+	if prev_size < 0:
+		return ""
+	var lp: String = "user://logs/godot.log"
+	if not FileAccess.file_exists(lp):
+		return ""
+	var f: FileAccess = FileAccess.open(lp, FileAccess.READ)
+	if f == null:
+		return ""
+	var cur_sz: int = f.get_length()
+	if cur_sz <= prev_size:
+		f.close()
+		return ""
+	f.seek(prev_size)
+	var raw: String = f.get_buffer(mini(cur_sz - prev_size, 8192)).get_string_from_utf8()
+	f.close()
+	var found: Array[String] = []
+	for line in raw.replace("\r\n", "\n").split("\n"):
+		var t: String = line.strip_edges()
+		if t == "":
+			continue
+		if ("SCRIPT ERROR" in t) or ("Parse Error" in t) or ("Compile Error" in t) or t.begins_with("ERROR:"):
+			found.append(t)
+			if found.size() >= 4:
+				break
+	return " | ".join(found).left(480)
+
+func _strip_gd_strings_and_comments(line: String) -> String:
+	var out: String = ""
+	var in_str: String = ""
+	var esc: bool = false
+	for i in range(line.length()):
+		var ch: String = line[i]
+		if in_str != "":
+			if esc:
+				esc = false
+			elif ch == "\\":
+				esc = true
+			elif ch == in_str:
+				in_str = ""
+			continue
+		if ch == "#":
+			break
+		if ch == "\"" or ch == "'":
+			in_str = ch
+			continue
+		out += ch
+	return out
+
+func _diagnose_compile_error(sanitized: String, err: int, log_tail: String) -> String:
+	var hints: Array[String] = []
+	var re_cls_const: RegEx = RegEx.create_from_string("\\b([A-Z][A-Za-z0-9_]*)\\.([A-Z][A-Z0-9_]{2,})\\b")
+	var re_shadow: RegEx = RegEx.create_from_string("^var\\s+(size|position|name|scale|rotation|visible|theme|focus_mode|mouse_filter|modulate|rect)\\b")
+	var lines: PackedStringArray = sanitized.split("\n")
+	var in_triple: bool = false
+	for idx in range(lines.size()):
+		var ln: int = idx + 1
+		var raw_l: String = lines[idx]
+		if "\"\"\"" in raw_l:
+			if raw_l.count("\"\"\"") % 2 == 1:
+				in_triple = not in_triple
+			continue
+		if in_triple:
+			continue
+		var code_l: String = _strip_gd_strings_and_comments(raw_l)
+		if re_cls_const != null:
+			for m in re_cls_const.search_all(code_l):
+				var cls_name: String = m.get_string(1)
+				var const_name: String = m.get_string(2)
+				if ClassDB.class_exists(cls_name) and not ClassDB.class_has_integer_constant(cls_name, const_name):
+					hints.append("Строка %d: у класса %s нет константы %s в Godot 4." % [ln, cls_name, const_name])
+		if re_shadow != null and re_shadow.search(code_l) != null:
+			hints.append("Строка %d: переменная затеняет встроенное свойство Control (%s)." % [ln, raw_l.strip_edges()])
+		if "?" in code_l:
+			hints.append("Строка %d: запрещённый тернарный оператор '?' (используй 'a if cond else b')." % ln)
+		if "preload(" in code_l or "load(" in code_l:
+			hints.append("Строка %d: запрещены preload()/load() внешних файлов." % ln)
+		if "Tween.new()" in code_l:
+			hints.append("Строка %d: в Godot 4 нет Tween.new() — используй create_tween()." % ln)
+		if "Array.new" in code_l:
+			hints.append("Строка %d: Array.new() запрещён — пиши []." % ln)
+		if "yield(" in code_l:
+			hints.append("Строка %d: в Godot 4 нет yield() — используй await." % ln)
+		if raw_l.begins_with("\t ") or raw_l.begins_with(" \t"):
+			hints.append("Строка %d: смешаны табы и пробелы в отступе." % ln)
+		if hints.size() >= 4:
+			break
+
+	if hints.is_empty() and "PanelContainer" in sanitized and ".pressed" in sanitized:
+		hints.append("У PanelContainer нет сигнала pressed — используй Button.new().")
+
+	var parts: Array[String] = []
+	if log_tail != "":
+		parts.append("Godot: " + log_tail)
+	if not hints.is_empty():
+		parts.append("Найдено: " + "; ".join(hints))
+	if parts.is_empty():
+		return "Код не скомпилировался движком Godot 4 (ошибка reload() = %d)." % err
+	return " | ".join(parts)
+
 func _compile_and_run(code: String) -> void:
 	set_game_focus(false)
 	if is_instance_valid(current_game_instance):
@@ -944,23 +1092,15 @@ func _compile_and_run(code: String) -> void:
 		current_game_instance = null
 
 	var sanitized: String = _sanitize_code(code)
+	var prev_log_sz: int = _get_godot_log_size()
 
 	var script: GDScript = GDScript.new()
 	script.source_code = sanitized
 	var err: int = script.reload()
 
 	if err != OK or not script.can_instantiate():
-		var specific_err: String = "Код не скомпилировался движком Godot 4 (ошибка reload() = %d)." % err
-		if "?" in sanitized:
-			specific_err = "В коде найден символ '?' (тернарный оператор). В GDScript знака '?' нет! Используй: a if cond else b."
-		elif "preload(" in sanitized or "load(\"res://" in sanitized:
-			specific_err = "Запрещены preload()/load() внешних файлов — рисуй всю графику процедурно через Control/Button/_draw()."
-		elif "Tween.new()" in sanitized:
-			specific_err = "В Godot 4 нет Tween.new() — используй create_tween()."
-		elif "Array.new" in sanitized:
-			specific_err = "Array.new() запрещён. Инициализируй через []: var a = []."
-		elif "PanelContainer" in sanitized and ".pressed" in sanitized:
-			specific_err = "У PanelContainer нет сигнала pressed! Для клеток используй Button.new()."
+		var log_tail: String = _read_godot_log_tail(prev_log_sz)
+		var specific_err: String = _diagnose_compile_error(sanitized, err, log_tail)
 		_trigger_auto_repair(specific_err)
 		return
 
@@ -969,6 +1109,8 @@ func _compile_and_run(code: String) -> void:
 		_trigger_auto_repair("Скрипт обязан расширять Control (extends Control) в первой строке.")
 		return
 
+	current_code = sanitized
+	_set_code_display(current_code)
 	current_game_instance = instance as Control
 	_switch_tab("game")
 	var play_sz: Vector2 = _get_playable_size()

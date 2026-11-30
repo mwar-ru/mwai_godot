@@ -122,6 +122,37 @@ func _get_headers(active_provider: String) -> PackedStringArray:
 				h.append("Authorization: Bearer " + tok)
 	return PackedStringArray(h)
 
+static func build_current_datetime_context() -> String:
+	var dt: Dictionary = Time.get_datetime_dict_from_system(false)
+	var tz: Dictionary = Time.get_time_zone_from_system()
+	var bias_min: int = int(tz.get("bias", 0))
+	var tz_name: String = str(tz.get("name", "")).strip_edges()
+	var sign_ch: String = "+" if bias_min >= 0 else "-"
+	var abs_min: int = absi(bias_min)
+	var tz_h: int = int(abs_min / 60)
+	var tz_m: int = abs_min % 60
+	var utc_str: String = "UTC%s%02d:%02d" % [sign_ch, tz_h, tz_m]
+	var weekdays: Array[String] = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"]
+	var wd_idx: int = clampi(int(dt.get("weekday", 0)), 0, 6)
+	var date_str: String = "%04d-%02d-%02d %02d:%02d:%02d" % [
+		int(dt.get("year", 2026)), int(dt.get("month", 1)), int(dt.get("day", 1)),
+		int(dt.get("hour", 0)), int(dt.get("minute", 0)), int(dt.get("second", 0))
+	]
+	var tz_label: String = ("%s (%s)" % [tz_name, utc_str]) if tz_name != "" else utc_str
+	return "[Текущая дата и время пользователя: %s (%s), часовой пояс: %s. Опирайся на эту дату и время при любых вопросах о текущем времени, дате, расписании, событиях и сроках.]" % [date_str, weekdays[wd_idx], tz_label]
+
+func _inject_current_datetime(msgs: Array) -> void:
+	var dt_line: String = build_current_datetime_context()
+	var re_prev: RegEx = RegEx.create_from_string("^\\[Текущая дата и время пользователя:[^\\n]*\\]\\n*")
+	for m in msgs:
+		if m is Dictionary and str(m.get("role", "")) == "system":
+			var cur: String = str(m.get("content", ""))
+			if re_prev != null:
+				cur = re_prev.sub(cur, "", false).strip_edges(true, false)
+			m["content"] = (dt_line + "\n\n" + cur) if cur != "" else dt_line
+			return
+	msgs.insert(0, {"role": "system", "content": dt_line})
+
 func _ensure_has_user_message(msgs: Array, is_game: bool) -> void:
 	for m in msgs:
 		if m is Dictionary and str(m.get("role", "")) == "user" and str(m.get("content", "")).strip_edges() != "":
@@ -308,7 +339,7 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 	if json.has("eval_count"):
 		state["content_tokens"] = int(json["eval_count"])
 
-func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
+func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_json: bool = true) -> void:
 	var req_fast_mode: bool = fast_mode
 	var active_prov: String = detect_provider()
 	var u: Dictionary = _parse_url(base_url)
@@ -336,6 +367,8 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 	var endpoint: String = ""
 	var payload_dict: Dictionary = {}
 	var effective_msgs: Array = messages.duplicate(true)
+	_inject_current_datetime(effective_msgs)
+	var use_json_mode: bool = is_game and expect_json
 
 	var host_l: String = str(u.get("host", "")).to_lower()
 	var is_local_srv: bool = is_local_host(host_l)
@@ -354,7 +387,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 
 	match active_prov:
 		"ollama":
-			_ensure_has_user_message(effective_msgs, is_game)
+			_ensure_has_user_message(effective_msgs, use_json_mode)
 			var ollama_path: String = path_prefix.trim_suffix("/v1")
 			endpoint = ollama_path + "/api/chat"
 			payload_dict = {
@@ -363,13 +396,13 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 				"stream": true,
 				"options": {"temperature": 0.35 if is_game else 0.7, "num_ctx": 16384}
 			}
-			if is_game:
+			if use_json_mode:
 				payload_dict["format"] = "json"
 			if req_fast_mode:
 				payload_dict["think"] = false
 				payload_dict["options"]["think"] = false
 		"f5ai":
-			_ensure_has_user_message(effective_msgs, is_game)
+			_ensure_has_user_message(effective_msgs, use_json_mode)
 			endpoint = path_prefix + "/chat/completions"
 			payload_dict = {
 				"model": model_name,
@@ -378,7 +411,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 			}
 		"anthropic":
 			endpoint = path_prefix.trim_suffix("/v1") + "/v1/messages"
-			payload_dict = _build_anthropic_request(effective_msgs, is_game)
+			payload_dict = _build_anthropic_request(effective_msgs, use_json_mode)
 		"gemini":
 			var clean_model: String = model_name.strip_edges()
 			if clean_model.begins_with("models/"):
@@ -386,9 +419,9 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 			endpoint = path_prefix.trim_suffix("/v1beta").trim_suffix("/v1") + "/v1beta/models/" + clean_model + ":streamGenerateContent?alt=sse"
 			if auth_token.strip_edges() != "":
 				endpoint += "&key=" + auth_token.strip_edges().uri_encode()
-			payload_dict = _build_gemini_request(effective_msgs, is_game)
+			payload_dict = _build_gemini_request(effective_msgs, use_json_mode)
 		_:
-			_ensure_has_user_message(effective_msgs, is_game)
+			_ensure_has_user_message(effective_msgs, use_json_mode)
 			endpoint = path_prefix + "/chat/completions"
 			if not endpoint.begins_with("/"):
 				endpoint = "/" + endpoint
@@ -603,6 +636,7 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 		return {"error": "Connect failed"}
 
 	var effective_msgs: Array = messages.duplicate(true)
+	_inject_current_datetime(effective_msgs)
 	var host_l: String = str(u.get("host", "")).to_lower()
 	var is_local_srv: bool = is_local_host(host_l)
 	var is_zai_host: bool = ("z.ai" in host_l) or ("bigmodel.cn" in host_l)

@@ -146,7 +146,7 @@ static func fetch_markdown_source(tree: SceneTree, raw_source: String) -> Dictio
 	var target_url: String = normalize_md_url(src)
 	var headers: PackedStringArray = PackedStringArray([
 		"Accept: text/markdown, text/plain, */*",
-		"User-Agent: mwai-playground/0.5.0"
+		"User-Agent: mwai-playground/0.5.1"
 	])
 	var req: HTTPRequest = HTTPRequest.new()
 	req.accept_gzip = true
@@ -226,6 +226,56 @@ func find_server_for_call(server_id: String, tool_name: String) -> Dictionary:
 			return s
 	return {}
 
+func _describe_schema_node(node: Dictionary, depth: int = 0) -> String:
+	var raw_type: Variant = node.get("type", "")
+	var type_str: String = ""
+	if raw_type is Array:
+		var t_parts: Array[String] = []
+		for rt in (raw_type as Array):
+			t_parts.append(str(rt))
+		type_str = "|".join(t_parts)
+	elif raw_type != null:
+		type_str = str(raw_type)
+
+	var enum_str: String = ""
+	var enum_var: Variant = node.get("enum", null)
+	if enum_var is Array and (enum_var as Array).size() > 0:
+		var e_parts: Array[String] = []
+		var e_arr: Array = enum_var as Array
+		for i in range(mini(12, e_arr.size())):
+			e_parts.append(JSON.stringify(e_arr[i]))
+		enum_str = " enum:[%s]" % ", ".join(e_parts)
+
+	var def_str: String = ""
+	if node.has("default"):
+		def_str = " default:" + JSON.stringify(node.get("default"))
+
+	var sub_props_var: Variant = node.get("properties", null)
+	if (type_str.contains("object") or sub_props_var is Dictionary) and sub_props_var is Dictionary and depth < 2:
+		var sub_props: Dictionary = sub_props_var as Dictionary
+		if not sub_props.is_empty():
+			var sub_req_var: Variant = node.get("required", [])
+			var sub_req: Array = sub_req_var if sub_req_var is Array else []
+			var inner_parts: Array[String] = []
+			var count: int = 0
+			for sk_var in sub_props.keys():
+				if count >= 10:
+					break
+				count += 1
+				var sk: String = str(sk_var)
+				var sp_var: Variant = sub_props[sk_var]
+				var sp: Dictionary = sp_var if sp_var is Dictionary else {}
+				var s_mark: String = "*" if sub_req.has(sk) else ""
+				inner_parts.append("%s%s: %s" % [sk, s_mark, _describe_schema_node(sp, depth + 1)])
+			return "{%s}%s" % [", ".join(inner_parts), def_str]
+
+	var items_var: Variant = node.get("items", null)
+	if type_str.contains("array") and items_var is Dictionary and depth < 2:
+		return "array<%s>%s%s" % [_describe_schema_node(items_var as Dictionary, depth + 1), enum_str, def_str]
+
+	var base_t: String = type_str if type_str != "" else ("enum" if enum_str != "" else "any")
+	return "%s%s%s" % [base_t, enum_str, def_str]
+
 func _summarize_tool_params(tool: Dictionary) -> String:
 	var schema_var: Variant = tool.get("inputSchema", {})
 	if not (schema_var is Dictionary):
@@ -242,13 +292,13 @@ func _summarize_tool_params(tool: Dictionary) -> String:
 		var k: String = str(key_var)
 		var p_var: Variant = props[key_var]
 		var p: Dictionary = p_var if p_var is Dictionary else {}
-		var p_type: String = str(p.get("type", "any"))
+		var shape: String = _describe_schema_node(p, 0)
 		var req_mark: String = "*" if req_arr.has(k) else ""
 		var desc: String = str(p.get("description", "")).strip_edges()
-		if desc.length() > 110:
-			desc = desc.substr(0, 110) + "..."
+		if desc.length() > 220:
+			desc = desc.substr(0, 220) + "..."
 		var desc_part: String = (": " + desc) if desc != "" else ""
-		parts.append("%s%s (%s)%s" % [k, req_mark, p_type, desc_part])
+		parts.append("%s%s (%s)%s" % [k, req_mark, shape, desc_part])
 	return "; ".join(parts)
 
 func build_agent_system_prompt() -> String:
@@ -270,6 +320,7 @@ func build_agent_system_prompt() -> String:
 		"РЕЖИМ MCP-АГЕНТА:",
 		"У пользователя подключены внешние MCP-сервисы. Если запрос пользователя требует данных или действий из подключённого сервиса, НЕ выдумывай ответ — вызови нужный инструмент.",
 		"Если обычный вопрос не связан с MCP-сервисами, отвечай напрямую без вызова инструментов.",
+		"СТРОГО соблюдай имена параметров, типы данных и допустимые значения (enum) из описания каждого инструмента. Не выдумывай вложенные объекты сортировки/фильтров, если в схеме указана строка или другой тип.",
 		"",
 		"Чтобы вызвать инструмент, выведи блок в точном формате:",
 		fence + "mcp_call",
@@ -277,6 +328,7 @@ func build_agent_system_prompt() -> String:
 		fence,
 		"",
 		"Система выполнит указанные вызовы и пришлёт сообщение [MCP_TOOL_RESULTS] с реальными ответами. После этого либо сделай следующий шаг, либо дай аккуратный итоговый ответ в Markdown.",
+		"Если инструмент вернул ошибку валидации параметров — внимательно проверь схему параметров и исправь аргументы в следующем вызове.",
 		"",
 		"ПОДКЛЮЧЁННЫЕ MCP-СЕРВИСЫ:"
 	]
@@ -306,11 +358,84 @@ func build_agent_system_prompt() -> String:
 			var t: Dictionary = t_var
 			var t_name: String = str(t.get("name", ""))
 			var t_desc: String = str(t.get("description", "")).strip_edges()
-			if t_desc.length() > 200:
-				t_desc = t_desc.substr(0, 200) + "..."
+			if t_desc.length() > 260:
+				t_desc = t_desc.substr(0, 260) + "..."
 			var desc_s: String = (" — " + t_desc) if t_desc != "" else ""
 			lines.append("- %s%s%s%s\n  Параметры: %s" % [bt, t_name, bt, desc_s, _summarize_tool_params(t)])
 	return "\n".join(lines)
+
+func _append_parsed_call_json(raw_json: String, kind: String, calls: Array[Dictionary]) -> void:
+	var parsed: Variant = JSON.parse_string(raw_json)
+	var items: Array = []
+	if parsed is Array:
+		items = parsed as Array
+	elif parsed is Dictionary:
+		items.append(parsed)
+	for item_var in items:
+		if not (item_var is Dictionary):
+			continue
+		var item: Dictionary = item_var
+		var t_name: String = str(item.get("tool", item.get("endpoint", item.get("name", "")))).strip_edges()
+		if t_name == "":
+			continue
+		var sid: String = str(item.get("serverId", item.get("server_id", item.get("serverld", item.get("apiId", item.get("api_id", "")))))).strip_edges()
+		if kind == "api_call" and sid != "" and not sid.begins_with("api:"):
+			sid = "api:" + sid
+		var args_var: Variant = item.get("arguments", item.get("args", item.get("params", {})))
+		var args: Dictionary = args_var if args_var is Dictionary else {}
+		calls.append({
+			"serverId": sid,
+			"tool": t_name,
+			"arguments": args
+		})
+
+func _find_unfenced_call_ranges(text: String) -> Array[Dictionary]:
+	var ranges: Array[Dictionary] = []
+	var re: RegEx = RegEx.create_from_string("(?im)(?:^|\\n)[ \\t]*(?:\\x60{0,2})(mcp_call|api_call)(?:\\x60{0,2})[ \\t]*:?[ \\t]*\\r?\\n?[ \\t]*([\\[{])")
+	var search_pos: int = 0
+	var txt_len: int = text.length()
+	while search_pos < txt_len:
+		var m: RegExMatch = re.search(text, search_pos)
+		if m == null:
+			break
+		var kind: String = m.get_string(1).to_lower()
+		var json_start: int = m.get_end(0) - 1
+		var open_ch: String = text.substr(json_start, 1)
+		var close_ch: String = "]" if open_ch == "[" else "}"
+		var depth: int = 0
+		var in_str: bool = false
+		var esc: bool = false
+		var json_end: int = -1
+		for idx in range(json_start, txt_len):
+			var ch: String = text.substr(idx, 1)
+			if in_str:
+				if esc:
+					esc = false
+				elif ch == "\\":
+					esc = true
+				elif ch == "\"":
+					in_str = false
+			else:
+				if ch == "\"":
+					in_str = true
+				elif ch == open_ch:
+					depth += 1
+				elif ch == close_ch:
+					depth -= 1
+					if depth == 0:
+						json_end = idx + 1
+						break
+		if json_end > json_start:
+			ranges.append({
+				"start": m.get_start(0),
+				"end": json_end,
+				"kind": kind,
+				"json": text.substr(json_start, json_end - json_start)
+			})
+			search_pos = json_end
+		else:
+			search_pos = m.get_end(0)
+	return ranges
 
 func extract_mcp_calls(text: String) -> Array[Dictionary]:
 	var calls: Array[Dictionary] = []
@@ -321,34 +446,24 @@ func extract_mcp_calls(text: String) -> Array[Dictionary]:
 		var raw_json: String = m.get_string(2).strip_edges()
 		if raw_json == "":
 			continue
-		var parsed: Variant = JSON.parse_string(raw_json)
-		var items: Array = []
-		if parsed is Array:
-			items = parsed as Array
-		elif parsed is Dictionary:
-			items.append(parsed)
-		for item_var in items:
-			if not (item_var is Dictionary):
-				continue
-			var item: Dictionary = item_var
-			var t_name: String = str(item.get("tool", item.get("endpoint", item.get("name", "")))).strip_edges()
-			if t_name == "":
-				continue
-			var sid: String = str(item.get("serverId", item.get("server_id", item.get("apiId", item.get("api_id", ""))))).strip_edges()
-			if kind == "api_call" and sid != "" and not sid.begins_with("api:"):
-				sid = "api:" + sid
-			var args_var: Variant = item.get("arguments", item.get("args", {}))
-			var args: Dictionary = args_var if args_var is Dictionary else {}
-			calls.append({
-				"serverId": sid,
-				"tool": t_name,
-				"arguments": args
-			})
+		_append_parsed_call_json(raw_json, kind, calls)
+	if calls.is_empty():
+		var without_fenced: String = re.sub(text, "", true)
+		var unfenced: Array[Dictionary] = _find_unfenced_call_ranges(without_fenced)
+		for r in unfenced:
+			_append_parsed_call_json(str(r.get("json", "")), str(r.get("kind", "mcp_call")), calls)
 	return calls
 
 func strip_mcp_call_blocks(text: String) -> String:
 	var re: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60(?:mcp_call|api_call)\\s*[\\s\\S]*?\\x60\\x60\\x60")
-	return re.sub(text, "", true).strip_edges()
+	var cleaned: String = re.sub(text, "", true)
+	var ranges: Array[Dictionary] = _find_unfenced_call_ranges(cleaned)
+	for i in range(ranges.size() - 1, -1, -1):
+		var r: Dictionary = ranges[i]
+		var st: int = int(r.get("start", 0))
+		var en: int = int(r.get("end", 0))
+		cleaned = cleaned.substr(0, st) + cleaned.substr(en)
+	return cleaned.strip_edges()
 
 func _parse_rpc_body(raw_text: String, content_type: String, expected_id: int) -> Dictionary:
 	var bom: String = String.chr(0xFEFF)
@@ -404,7 +519,7 @@ func _send_rpc(tree: SceneTree, url_str: String, token: String, session_id: Stri
 	var headers: PackedStringArray = PackedStringArray([
 		"Content-Type: application/json",
 		"Accept: application/json, text/event-stream",
-		"User-Agent: mwai-playground-mcp/0.5.0"
+		"User-Agent: mwai-playground-mcp/0.5.1"
 	])
 	var clean_tok: String = token.strip_edges()
 	if clean_tok != "":
@@ -496,7 +611,7 @@ func _initialize_session(tree: SceneTree, url_str: String, token: String) -> Dic
 			"capabilities": {},
 			"clientInfo": {
 				"name": "mwar's AI Playground",
-				"version": "0.5.0"
+				"version": "0.5.1"
 			}
 		}
 	})

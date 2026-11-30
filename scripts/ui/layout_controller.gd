@@ -20,26 +20,35 @@ func _init(p_host: Control, p_ui: Dictionary) -> void:
 	host = p_host
 	ui = p_ui
 
-func compute_effective_scale(win_size: Vector2i, mobile_layout: bool) -> float:
+func compute_effective_scale(win: Window, win_size: Vector2i, mobile_layout: bool) -> float:
 	var is_touch_os: bool = OS.has_feature("android") or OS.has_feature("ios")
+	var scr: int = win.current_screen if win != null else DisplayServer.SCREEN_PRIMARY
+	var os_scale: float = maxf(1.0, DisplayServer.screen_get_scale(scr))
+	var screen_dpi: int = DisplayServer.screen_get_dpi(scr)
 	var base_auto: float = 1.0
 	if is_touch_os:
-		if not mobile_layout:
-			# Горизонтальная мобильная вёрстка остаётся крупной и удобной для пальца
-			base_auto = clampf(float(win_size.y) / 680.0, 1.0, 1.75)
-		else:
-			base_auto = clampf(float(win_size.y) / 860.0, 0.95, 2.15)
+		# На смартфоне/планшете комбинируем физическую плотность экрана (DPI/160) и целевую логическую ширину
+		var dpi_scale: float = clampf(float(screen_dpi) / 160.0, 1.0, 3.5) if screen_dpi > 60 else 2.0
+		var target_logical_w: float = 400.0 if mobile_layout else 820.0
+		var fit_scale: float = float(win_size.x) / target_logical_w
+		base_auto = clampf(lerpf(fit_scale, dpi_scale, 0.35), 1.0, 3.25)
 	else:
-		# На ПК используем строго дискретный масштаб (1.0 / 1.25 / 1.5), чтобы шрифты никогда не мылились от дробного скейла
-		var short_side: float = minf(float(win_size.x), float(win_size.y))
-		if short_side <= 1200.0:
-			base_auto = 1.0
-		elif short_side <= 1600.0:
-			base_auto = 1.25
-		else:
-			base_auto = 1.5
+		# На ПК учитываем реальный масштаб ОС и DPI монитора + размер окна, привязывая к чётким шагам 0.25 (без мыла!)
+		var dpi_scale: float = clampf(float(screen_dpi) / 96.0, 1.0, 2.5) if screen_dpi > 60 else 1.0
+		var native_density: float = clampf(maxf(os_scale, dpi_scale), 1.0, 2.5)
+		var logical_w: float = float(win_size.x) / native_density
+		var size_adj: float = 1.0
+		if logical_w < 840.0:
+			size_adj = clampf(logical_w / 860.0, 0.85, 1.0)
+		elif logical_w > 1920.0:
+			size_adj = 1.15
+		base_auto = clampf(roundf(native_density * size_adj * 4.0) / 4.0, 0.75, 2.5)
 	var user_mult: float = ThemeManager.ui_scale_portrait if mobile_layout else ThemeManager.ui_scale_landscape
-	return clampf(base_auto * user_mult, 0.60, 2.60)
+	var final_scale: float = base_auto * user_mult
+	if not is_touch_os:
+		# На ПК сохраняем чёткий шаг 0.05 для резкой растеризации шрифтов FreeType
+		final_scale = roundf(final_scale * 20.0) / 20.0
+	return clampf(final_scale, 0.65, 3.40)
 
 func update_layout(current_mode: String, quest_active: bool, is_generating: bool, quest, settings_drawer, on_rebuild_narrative: Callable) -> void:
 	if not ui.has("narrative_box") or not ui.has("map_panel"):
@@ -47,12 +56,19 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 	var win: Window = host.get_window()
 	var win_size: Vector2i = win.size
 
-	# Вертикальная ориентация определяется по физическому соотношению сторон окна
-	is_mobile_view = (win_size.x < win_size.y or win_size.x < 750)
+	# Определяем портретный/узкий режим с учётом реального масштаба экрана
+	var scr_i: int = win.current_screen if win != null else DisplayServer.SCREEN_PRIMARY
+	var est_density: float = maxf(1.0, DisplayServer.screen_get_scale(scr_i))
+	if not (OS.has_feature("android") or OS.has_feature("ios")):
+		var dpi_i: int = DisplayServer.screen_get_dpi(scr_i)
+		if dpi_i > 60:
+			est_density = maxf(est_density, float(dpi_i) / 96.0)
+	var est_logical_w: float = float(win_size.x) / maxf(est_density, 1.0)
+	is_mobile_view = (win_size.x < win_size.y or est_logical_w < 740.0)
 
-	# 1. МЯГКОЕ МАСШТАБИРОВАНИЕ ДВИЖКА + РАЗДЕЛЬНЫЙ РУЧНОЙ БАЗОВЫЙ МАСШТАБ
-	var target_scale: float = compute_effective_scale(win_size, is_mobile_view)
-	win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+	# 1. НАТИВНЫЙ HiDPI-РЕНДЕР (CONTENT_SCALE_MODE_DISABLED + content_scale_factor = кристально чёткие шрифты)
+	var target_scale: float = compute_effective_scale(win, win_size, is_mobile_view)
+	win.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
 	win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_IGNORE
 	win.content_scale_size = Vector2i(0, 0)
 	if absf(target_scale - _last_scale_factor) > 0.005:
@@ -79,12 +95,14 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		maxf(320.0, float(win_size.y) / maxf(current_scale_factor, 0.5))
 	)
 
-	# 2. БАЗОВЫЙ РАЗМЕР ШРИФТА: компактный 14px для горизонтального ПК и 18px для вертикального
-	current_font_size = 18 if is_mobile_view else 14
+	# 2. ПРОПОРЦИОНАЛЬНЫЙ БАЗОВЫЙ РАЗМЕР ШРИФТА: 14px ПК / 15px мобильный-портрет (при едином DPI-скейле)
+	current_font_size = 15 if is_mobile_view else 14
 	var font_changed: bool = (current_font_size != _last_font_size)
 	if font_changed:
 		_last_font_size = current_font_size
+		host.theme.default_font_size = current_font_size
 		host.theme.set_font_size("font_size", "Button", current_font_size)
+		host.theme.set_font_size("font_size", "CheckBox", current_font_size)
 		host.theme.set_font_size("font_size", "Label", current_font_size)
 		host.theme.set_font_size("font_size", "LineEdit", current_font_size)
 		host.theme.set_font_size("font_size", "TextEdit", current_font_size)
@@ -96,8 +114,9 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["narrative_box"].add_theme_font_size_override("mono_font_size", current_font_size)
 		on_rebuild_narrative.call()
 
-	# 3. ВЫСОТА ЭЛЕМЕНТОВ (1-строчный smart_bar_button и аккуратные кнопки)
-	var base_btn_h: float = 44.0 if is_mobile_view else 34.0
+	# 3. ПРОПОРЦИОНАЛЬНАЯ ВЫСОТА ЭЛЕМЕНТОВ
+	var is_touch_device: bool = OS.has_feature("android") or OS.has_feature("ios")
+	var base_btn_h: float = (42.0 if is_touch_device else 36.0) if is_mobile_view else 34.0
 	if absf(base_btn_h - _last_btn_h) > 0.5:
 		_last_btn_h = base_btn_h
 		ui["smart_bar_button"].custom_minimum_size.y = base_btn_h + 2.0

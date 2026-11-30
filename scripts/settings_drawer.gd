@@ -10,6 +10,7 @@ signal open_vendors_requested
 signal open_mcp_requested
 signal ui_scale_changed
 signal bg_pattern_changed
+signal install_update_requested
 
 var current_anchor: Control = null
 var toggle_button: Control = null
@@ -21,6 +22,7 @@ var address_to_last_model: Dictionary = {}
 var api: ApiClient
 var vendor_manager: VendorManager = VendorManager.new()
 var timeout_spin: SpinBox
+var web_search_enabled: bool = false
 
 const SETTINGS_FILE = "user://settings.json"
 
@@ -343,10 +345,10 @@ func build_ui() -> void:
 	)
 	drawer_flow.add_child(clear_btn)
 
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.0"))
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.1"))
 	var check_upd_btn: Button = Button.new()
-	check_upd_btn.text = "⬆️ Обновления (v%s)" % ver_str
-	check_upd_btn.custom_minimum_size = Vector2(178, 38)
+	check_upd_btn.text = "🔄 Проверить обновления (v%s)" % ver_str
+	check_upd_btn.custom_minimum_size = Vector2(0, 38)
 	check_upd_btn.pressed.connect(func():
 		var upd: Node = get_node_or_null("/root/UpdateManager")
 		if upd != null and upd.has_method("check_for_updates"):
@@ -354,9 +356,40 @@ func build_ui() -> void:
 	)
 	drawer_flow.add_child(check_upd_btn)
 
+	var upd_node: Node = get_node_or_null("/root/UpdateManager")
+	var cached_rel_var: Variant = upd_node.get("last_release_info") if upd_node != null else {}
+	if cached_rel_var is Dictionary and not (cached_rel_var as Dictionary).is_empty():
+		var rel_d: Dictionary = cached_rel_var as Dictionary
+		var new_tag: String = str(rel_d.get("tag", rel_d.get("version", "")))
+		var install_upd_btn: Button = Button.new()
+		install_upd_btn.text = "⬇️ Установить %s" % new_tag
+		install_upd_btn.custom_minimum_size = Vector2(0, 38)
+		var ac: Color = ThemeManager.get_palette()["accent"]
+		var isb: StyleBoxFlat = StyleBoxFlat.new()
+		isb.bg_color = Color(ac.r, ac.g, ac.b, 0.16 if ThemeManager.is_dark() else 0.12)
+		isb.border_color = ac
+		isb.set_border_width_all(1)
+		isb.set_corner_radius_all(8)
+		isb.content_margin_left = 12
+		isb.content_margin_right = 12
+		isb.content_margin_top = 6
+		isb.content_margin_bottom = 6
+		var isb_h: StyleBoxFlat = isb.duplicate() as StyleBoxFlat
+		isb_h.bg_color = Color(ac.r, ac.g, ac.b, 0.28 if ThemeManager.is_dark() else 0.22)
+		install_upd_btn.add_theme_stylebox_override("normal", isb)
+		install_upd_btn.add_theme_stylebox_override("hover", isb_h)
+		install_upd_btn.add_theme_stylebox_override("pressed", isb_h)
+		install_upd_btn.add_theme_color_override("font_color", ac)
+		install_upd_btn.add_theme_color_override("font_hover_color", ac)
+		install_upd_btn.add_theme_color_override("font_pressed_color", ac)
+		install_upd_btn.pressed.connect(func():
+			close()
+			install_update_requested.emit()
+		)
+		drawer_flow.add_child(install_upd_btn)
+
 	var auto_upd_cb: CheckBox = CheckBox.new()
 	auto_upd_cb.text = "Автопроверка обновлений"
-	var upd_node: Node = get_node_or_null("/root/UpdateManager")
 	auto_upd_cb.button_pressed = bool(upd_node.get("auto_check_updates")) if upd_node != null else true
 	auto_upd_cb.toggled.connect(func(pressed: bool):
 		var upd: Node = get_node_or_null("/root/UpdateManager")
@@ -415,6 +448,7 @@ func save_settings() -> void:
 		"history": address_history,
 		"model_history": model_history,
 		"fast_mode": api.fast_mode,
+		"web_search_enabled": web_search_enabled,
 		"request_timeout_sec": api.request_timeout_sec,
 		"available_models": available_models,
 		"address_to_last_model": address_to_last_model
@@ -438,6 +472,7 @@ func load_settings() -> void:
 		api.auth_token = str(d.get("auth_token", ""))
 		api.model_name = str(d.get("model_name", api.model_name))
 		api.fast_mode = bool(d.get("fast_mode", true))
+		web_search_enabled = bool(d.get("web_search_enabled", false))
 		api.request_timeout_sec = float(d.get("request_timeout_sec", 0.0))
 		address_history = d.get("history", [])
 		model_history = d.get("model_history", [])

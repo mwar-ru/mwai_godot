@@ -14,6 +14,7 @@ var model_switcher: ModelSwitcherPopup
 var mcp_manager: McpManager
 var mcp_modal: McpModal
 var custom_api_manager: CustomApiManager
+var web_search_manager: WebSearchManager
 
 var _mmb_scrolling: bool = false
 var _mmb_origin: Vector2 = Vector2.ZERO
@@ -29,18 +30,46 @@ var active_pending_task: Dictionary = {}
 var _has_virtual_keyboard: bool = false
 var _last_kb_height: int = 0
 var _current_genre: String = "scifi"
+const MAX_MCP_AGENT_STEPS: int = 8
+
 var _pending_update_info: Dictionary = {}
+var _is_update_downloading: bool = false
 var _mcp_agent_active: bool = false
+var _mcp_agent_wrapup: bool = false
 var _mcp_agent_step: int = 0
 var _mcp_agent_messages: Array = []
 var _mcp_agent_traces: Array = []
 var _mcp_agent_user_text: String = ""
+var _mcp_agent_user_timestamp: String = ""
 var _mcp_agent_thinking: String = ""
+var _pending_user_timestamp: String = ""
 
 func _log_step(msg: String) -> void:
 	var logger: Node = get_node_or_null("/root/AppLogger")
 	if logger != null and logger.has_method("info"):
 		logger.call("info", msg)
+
+func _format_now_timestamp() -> String:
+	var dt: Dictionary = Time.get_datetime_dict_from_system(false)
+	return "%02d.%02d.%04d %02d:%02d" % [
+		int(dt.get("day", 1)),
+		int(dt.get("month", 1)),
+		int(dt.get("year", 2026)),
+		int(dt.get("hour", 0)),
+		int(dt.get("minute", 0))
+	]
+
+func _stamp_latest_log_entry(user_ts: String = "") -> void:
+	var log_arr: Array = story.get_active_log()
+	if log_arr.is_empty():
+		return
+	var last_var: Variant = log_arr[log_arr.size() - 1]
+	if last_var is Dictionary:
+		var last_d: Dictionary = last_var
+		if str(last_d.get("timestamp", "")).strip_edges() == "":
+			last_d["timestamp"] = _format_now_timestamp()
+		if user_ts != "" and str(last_d.get("user_timestamp", "")).strip_edges() == "":
+			last_d["user_timestamp"] = user_ts
 
 func _ready() -> void:
 	_log_step("Main._ready: старт инициализации")
@@ -51,6 +80,7 @@ func _ready() -> void:
 	vendor_manager = VendorManager.new()
 	mcp_manager = McpManager.new()
 	custom_api_manager = CustomApiManager.new()
+	web_search_manager = WebSearchManager.new()
 	_apply_window_icon()
 	ThemeManager.load_prefs()
 	theme = CommonStyle.create_base_theme()
@@ -84,10 +114,13 @@ func _ready() -> void:
 	settings_drawer = SettingsDrawer.new()
 	add_child(settings_drawer)
 	settings_drawer.setup(api, vendor_manager)
+	web_search_manager.enabled = settings_drawer.web_search_enabled
 	settings_drawer.open_vendors_requested.connect(_on_open_vendors_pressed)
 	settings_drawer.open_mcp_requested.connect(_on_open_mcp_pressed)
 	settings_drawer.ui_scale_changed.connect(_on_ui_scale_changed)
 	settings_drawer.bg_pattern_changed.connect(_on_bg_pattern_changed)
+	if settings_drawer.has_signal("install_update_requested"):
+		settings_drawer.install_update_requested.connect(_on_update_now_pressed)
 
 	vendors_modal = VendorsModal.new()
 	add_child(vendors_modal)
@@ -124,8 +157,10 @@ func _ready() -> void:
 
 	_bind_events()
 	_bind_updater()
+	_inject_web_search_btn()
 	_apply_theme_to_ui()
 	_update_fast_mode_btn_ui()
+	_update_web_search_btn_ui()
 
 	var initial_mode = "chat"
 	var pending_to_resume = {}
@@ -204,12 +239,7 @@ func _bind_events() -> void:
 		ui["mcp_btn"].pressed.connect(_on_open_mcp_pressed)
 	if ui.has("theme_btn"):
 		ui["theme_btn"].pressed.connect(_on_theme_button_pressed)
-	if ui.has("update_now_btn"):
-		ui["update_now_btn"].pressed.connect(_on_update_now_pressed)
-	if ui.has("update_skip_btn"):
-		ui["update_skip_btn"].pressed.connect(_on_update_skip_pressed)
-	if ui.has("update_close_btn"):
-		ui["update_close_btn"].pressed.connect(func(): ui["update_banner"].visible = false)
+	# Кнопка установки обновлений перенесена в SettingsDrawer; в статус-баре отображается только текст
 
 	for p_key in quest.presets:
 		var b = Button.new()
@@ -640,7 +670,8 @@ func _submit_input() -> void:
 		set_ui_locked(true); ui["live_thinking_box"].clear()
 		active_pending_task = {"type": "chat_message", "content": text}
 		_trigger_auto_save()
-		var has_tools: bool = (mcp_manager != null and mcp_manager.has_active_tools()) or (custom_api_manager != null and custom_api_manager.has_active_apis())
+		_pending_user_timestamp = _format_now_timestamp()
+		var has_tools: bool = (mcp_manager != null and mcp_manager.has_active_tools()) or (custom_api_manager != null and custom_api_manager.has_active_apis()) or (web_search_manager != null and web_search_manager.enabled)
 		if has_tools:
 			_start_mcp_agent_chat(text)
 		else:
@@ -738,6 +769,8 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		return
 
 	var result = story.handle_stream_completed(narrative, thinking, stats_data, ui["setting_text_edit"].text)
+	_stamp_latest_log_entry(_pending_user_timestamp)
+	_pending_user_timestamp = ""
 	update_smartbar_ui()
 
 	if result.has("blueprint_applied"):
@@ -763,6 +796,7 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		_trigger_auto_save()
 		return
 
+	rebuild_narrative()
 	set_ui_locked(false)
 	_trigger_auto_save()
 	if story.current_mode == "chat" and story.chat_queue.size() > 0:
@@ -780,6 +814,8 @@ func _on_stream_error(msg: String) -> void:
 		return
 
 	story.add_story_entry(story.pending_user_action, "[color=#f87171]❌ Ошибка обращения к модели:\n" + msg + "[/color]")
+	_stamp_latest_log_entry(_pending_user_timestamp)
+	_pending_user_timestamp = ""
 	story.pending_user_action = ""
 	set_ui_locked(false)
 	_trigger_auto_save()
@@ -828,6 +864,9 @@ func update_smartbar_ui() -> void:
 			ui["mcp_btn"].text = "🧩 MCP (%d)" % mcp_cnt
 		else:
 			ui["mcp_btn"].text = "🧩 MCP"
+	_update_web_search_btn_ui()
+	if not _is_update_downloading and not _pending_update_info.is_empty():
+		_refresh_update_status_label()
 
 func _on_viewport_resized() -> void:
 	if _has_virtual_keyboard:
@@ -880,6 +919,54 @@ func _on_fast_mode_toggled() -> void:
 	api.fast_mode = !api.fast_mode
 	_update_fast_mode_btn_ui()
 	settings_drawer.save_settings()
+
+func _inject_web_search_btn() -> void:
+	if ui.has("web_search_btn") or not ui.has("fast_mode_btn"):
+		return
+	var fast_btn: Button = ui["fast_mode_btn"]
+	var parent_ctrl: Node = fast_btn.get_parent()
+	if parent_ctrl == null:
+		return
+	var ws_btn: Button = Button.new()
+	ws_btn.text = "🌐 Поиск"
+	ws_btn.custom_minimum_size = Vector2(0, 36)
+	ws_btn.tooltip_text = "Включить встроенный поиск в сети (DuckDuckGo / Wikipedia + чтение страниц, без API-ключей)"
+	ws_btn.pressed.connect(_on_web_search_toggled)
+	parent_ctrl.add_child(ws_btn)
+	parent_ctrl.move_child(ws_btn, fast_btn.get_index())
+	ui["web_search_btn"] = ws_btn
+
+func _update_web_search_btn_ui() -> void:
+	if not ui.has("web_search_btn") or web_search_manager == null:
+		return
+	var btn: Button = ui["web_search_btn"]
+	var is_chat: bool = story == null or story.current_mode == "chat"
+	btn.visible = is_chat
+	var is_compact: bool = layout != null and layout.is_mobile_view
+	if web_search_manager.enabled:
+		btn.text = "🌐" if is_compact else "🌐 Поиск: Вкл"
+	else:
+		btn.text = "🌐" if is_compact else "🌐 Поиск"
+	btn.modulate = Color.WHITE
+	if web_search_manager.enabled:
+		var ac: Color = ThemeManager.get_palette()["accent"]
+		btn.add_theme_color_override("font_color", ac)
+		btn.add_theme_color_override("font_hover_color", ac)
+		btn.add_theme_color_override("font_pressed_color", ac)
+	else:
+		btn.remove_theme_color_override("font_color")
+		btn.remove_theme_color_override("font_hover_color")
+		btn.remove_theme_color_override("font_pressed_color")
+
+func _on_web_search_toggled() -> void:
+	if web_search_manager == null:
+		return
+	web_search_manager.enabled = not web_search_manager.enabled
+	if settings_drawer != null:
+		settings_drawer.web_search_enabled = web_search_manager.enabled
+		settings_drawer.save_settings()
+	_update_web_search_btn_ui()
+	show_toast("🌐 Поиск в сети включён" if web_search_manager.enabled else "🌐 Поиск в сети выключен")
 
 func set_mode(mode: String) -> void:
 	if mode != "game" and sandbox_manager != null:
@@ -1002,12 +1089,18 @@ func _on_open_mcp_pressed() -> void:
 
 func _start_mcp_agent_chat(user_text: String) -> void:
 	_mcp_agent_active = true
+	_mcp_agent_wrapup = false
 	_mcp_agent_step = 0
 	_mcp_agent_traces.clear()
 	_mcp_agent_user_text = user_text
+	_mcp_agent_user_timestamp = _pending_user_timestamp if _pending_user_timestamp != "" else _format_now_timestamp()
 	_mcp_agent_thinking = ""
 	_mcp_agent_messages.clear()
 	var tool_prompts: Array[String] = []
+	if web_search_manager != null and web_search_manager.enabled:
+		var wp: String = web_search_manager.build_agent_system_prompt()
+		if wp != "":
+			tool_prompts.append(wp)
 	if mcp_manager != null:
 		var mp: String = mcp_manager.build_agent_system_prompt()
 		if mp != "":
@@ -1040,14 +1133,40 @@ func _handle_mcp_agent_turn(narrative: String, thinking: String, stats_data: Dic
 	if int(stats_data.get("prompt_tokens", 0)) > 0:
 		story.chat_context_tokens = int(stats_data.get("prompt_tokens", 0))
 	var calls: Array[Dictionary] = mcp_manager.extract_mcp_calls(narrative)
-	if not calls.is_empty() and _mcp_agent_step < 4:
+	if not calls.is_empty() and not _mcp_agent_wrapup and _mcp_agent_step < MAX_MCP_AGENT_STEPS:
 		_mcp_agent_step += 1
 		var res_blocks: Array[String] = []
+		var step_had_error: bool = false
 		for c in calls:
 			var t_name: String = str(c.get("tool", ""))
 			var s_id: String = str(c.get("serverId", ""))
 			var args_var: Variant = c.get("arguments", {})
 			var args_d: Dictionary = args_var if args_var is Dictionary else {}
+			if web_search_manager != null and web_search_manager.enabled and WebSearchManager.is_web_call(s_id, t_name):
+				var clean_wt: String = "web_fetch" if t_name.strip_edges().to_lower() == "web_fetch" else "web_search"
+				if clean_wt == "web_fetch":
+					ui["live_status_label"].text = "🌐 Читаю страницу: %s..." % str(args_d.get("url", "")).substr(0, 48)
+				else:
+					ui["live_status_label"].text = "🌐 Ищу в сети: «%s»..." % str(args_d.get("query", args_d.get("q", ""))).substr(0, 48)
+				_set_live_status_color(true)
+				var t0_web: int = Time.get_ticks_msec()
+				var web_res: Dictionary = await web_search_manager.execute_tool(get_tree(), clean_wt, args_d)
+				var elapsed_web_ms: int = maxi(1, Time.get_ticks_msec() - t0_web)
+				var web_out: String = str(web_res.get("output", ""))
+				var web_err: bool = bool(web_res.get("is_error", false))
+				if web_err:
+					step_had_error = true
+				_mcp_agent_traces.append({
+					"server_name": "🌐 Веб-поиск",
+					"tool_name": clean_wt,
+					"arguments": args_d.duplicate(true),
+					"elapsed_ms": elapsed_web_ms,
+					"is_error": web_err,
+					"output": web_out.substr(0, 6000),
+					"expanded": false
+				})
+				res_blocks.append("Результат [Веб-поиск / %s] (%s):\n%s" % [clean_wt, "ОШИБКА" if web_err else "OK", web_out.substr(0, 6500)])
+				continue
 			var is_api_call: bool = s_id.begins_with("api:")
 			var api_match: Dictionary = {}
 			if custom_api_manager != null and is_api_call:
@@ -1068,6 +1187,8 @@ func _handle_mcp_agent_turn(narrative: String, thinking: String, stats_data: Dic
 				var api_out: String = str(api_res.get("output", ""))
 				var api_err: bool = bool(api_res.get("is_error", true))
 				var red_req: Variant = api_res.get("redacted_request", args_d)
+				if api_err:
+					step_had_error = true
 				_mcp_agent_traces.append({
 					"server_name": "API: " + api_name,
 					"tool_name": ep_label,
@@ -1090,6 +1211,8 @@ func _handle_mcp_agent_turn(narrative: String, thinking: String, stats_data: Dic
 			var elapsed_mcp_ms: int = maxi(1, Time.get_ticks_msec() - t0_mcp)
 			var out_txt: String = str(call_res.get("output", ""))
 			var is_err: bool = (not bool(call_res.get("ok", false))) or bool(call_res.get("is_error", false))
+			if is_err:
+				step_had_error = true
 			_mcp_agent_traces.append({
 				"server_name": srv_name,
 				"tool_name": t_name,
@@ -1100,19 +1223,38 @@ func _handle_mcp_agent_turn(narrative: String, thinking: String, stats_data: Dic
 				"expanded": false
 			})
 			res_blocks.append("Результат MCP [%s / %s] (%s):\n%s" % [srv_name, t_name, "ОШИБКА" if is_err else "OK", out_txt.substr(0, 5000)])
+		var err_hint: String = " Часть вызовов завершилась ошибкой — проверь точную схему параметров инструмента (типы, enum, имена полей) перед повторным вызовом." if step_had_error else ""
 		_mcp_agent_messages.append({"role": "assistant", "content": narrative})
-		_mcp_agent_messages.append({"role": "user", "content": "[MCP_TOOL_RESULTS]\n" + "\n\n".join(res_blocks) + "\n\nИспользуй эти реальные данные и дай пользователю итоговый ответ в Markdown (или вызови следующий инструмент, если необходимо)."})
+		_mcp_agent_messages.append({"role": "user", "content": "[MCP_TOOL_RESULTS]\n" + "\n\n".join(res_blocks) + "\n\nИспользуй эти реальные данные." + err_hint + " Дай пользователю итоговый ответ в Markdown (или вызови следующий инструмент, если необходимо)."})
 		ui["narrative_box"].clear()
 		ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, CommonStyle.escape_bbcode(_mcp_agent_user_text)])
 		api.send_chat(_mcp_agent_messages, get_tree(), false)
 		return
 
-	var final_text: String = mcp_manager.strip_mcp_call_blocks(narrative)
+	# Если лимит шагов исчерпан, но модель снова прислала только mcp_call — делаем 1 финальный шаг подведения итогов
+	var stripped_now: String = mcp_manager.strip_mcp_call_blocks(narrative)
+	if not calls.is_empty() and stripped_now == "" and not _mcp_agent_wrapup:
+		_mcp_agent_wrapup = true
+		ui["live_status_label"].text = "🧩 Формирую итоговый ответ по результатам инструментов..."
+		_set_live_status_color(true)
+		_mcp_agent_messages.append({"role": "assistant", "content": narrative})
+		_mcp_agent_messages.append({"role": "user", "content": "Лимит шагов вызова инструментов исчерпан. Больше НЕ вызывай MCP/API и НЕ пиши блоки mcp_call/api_call — дай пользователю понятный итоговый ответ в Markdown на основе уже полученных результатов (и честно сообщи, если часть вызовов завершилась ошибкой)."})
+		ui["narrative_box"].clear()
+		ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, CommonStyle.escape_bbcode(_mcp_agent_user_text)])
+		api.send_chat(_mcp_agent_messages, get_tree(), false)
+		return
+
+	var final_text: String = stripped_now
 	if final_text == "":
-		final_text = narrative.strip_edges()
+		if calls.is_empty():
+			final_text = narrative.strip_edges()
+		else:
+			final_text = "Достигнут лимит шагов вызова инструментов. Подробности всех выполненных запросов и ответов раскрываются в карточках MCP выше."
 	var entry: Dictionary = {
 		"action": _mcp_agent_user_text,
+		"user_timestamp": _mcp_agent_user_timestamp,
 		"narrative": final_text,
+		"timestamp": _format_now_timestamp(),
 		"thinking": _mcp_agent_thinking,
 		"thinking_expanded": false,
 		"stats": stats_data,
@@ -1122,6 +1264,8 @@ func _handle_mcp_agent_turn(narrative: String, thinking: String, stats_data: Dic
 	}
 	story.chat_story_log.append(entry)
 	_mcp_agent_active = false
+	_mcp_agent_wrapup = false
+	_pending_user_timestamp = ""
 	update_smartbar_ui()
 	rebuild_narrative()
 	set_ui_locked(false)
@@ -1172,6 +1316,8 @@ func _apply_theme_to_ui() -> void:
 		ui["theme_btn"].text = ThemeManager.get_mode_label()
 	if ui.has("sb_bg_status"):
 		ui["sb_bg_status"].add_theme_color_override("font_color", pal["accent"])
+	if ui.has("sb_update_status"):
+		ui["sb_update_status"].add_theme_color_override("font_color", pal["accent"])
 	if ui.has("welcome_title_lbl"):
 		ui["welcome_title_lbl"].add_theme_color_override("font_color", pal["accent"])
 	for wl_key in ["welcome_diff_lbl", "welcome_acts_lbl", "welcome_loc_lbl", "welcome_permadeath_lbl"]:
@@ -1180,6 +1326,7 @@ func _apply_theme_to_ui() -> void:
 	_set_live_status_color(is_generating or is_bg_expanding)
 	if ui.has("fast_mode_btn"):
 		_update_fast_mode_btn_ui()
+	_update_web_search_btn_ui()
 	if layout != null and story != null and quest != null:
 		layout.apply_mode_visibility(story.current_mode, is_generating, quest.is_game_active)
 	_sync_relief_background()
@@ -1214,56 +1361,98 @@ func _bind_updater() -> void:
 	if updater.has_signal("update_available"):
 		updater.connect("update_available", _on_update_available)
 	if updater.has_signal("up_to_date"):
-		updater.connect("up_to_date", func(ver: String): show_toast("Установлена актуальная версия v" + ver))
+		updater.connect("up_to_date", func(ver: String):
+			_pending_update_info.clear()
+			_is_update_downloading = false
+			if ui.has("sb_update_status"):
+				ui["sb_update_status"].visible = false
+			show_toast("Установлена актуальная версия v" + ver)
+		)
 	if updater.has_signal("check_failed"):
 		updater.connect("check_failed", func(err_msg: String): show_toast("Обновление: " + err_msg))
 	if updater.has_signal("download_progress"):
 		updater.connect("download_progress", _on_update_download_progress)
 	if updater.has_signal("update_install_started"):
-		updater.connect("update_install_started", func(msg: String): show_toast(msg))
+		updater.connect("update_install_started", func(msg: String):
+			_is_update_downloading = false
+			if ui.has("sb_update_status"):
+				ui["sb_update_status"].text = "✅ Установка обновления..."
+				ui["sb_update_status"].visible = true
+			show_toast(msg)
+		)
 	if updater.has_signal("update_install_failed"):
-		updater.connect("update_install_failed", func(msg: String): show_toast("Ошибка обновления: " + msg))
-	# Если UpdateManager уже успел найти обновление до подключения сигнала — сразу показываем баннер
+		updater.connect("update_install_failed", func(msg: String):
+			_is_update_downloading = false
+			_refresh_update_status_label()
+			show_toast("Ошибка обновления: " + msg)
+		)
 	var cached_rel: Variant = updater.get("last_release_info")
 	if cached_rel is Dictionary and not (cached_rel as Dictionary).is_empty():
 		_on_update_available(cached_rel as Dictionary)
 
+func _refresh_update_status_label() -> void:
+	if not ui.has("sb_update_status"):
+		return
+	var lbl: Label = ui["sb_update_status"]
+	if _pending_update_info.is_empty():
+		lbl.visible = false
+		return
+	var ver: String = str(_pending_update_info.get("tag", _pending_update_info.get("version", "")))
+	var is_compact: bool = layout != null and layout.is_mobile_view
+	lbl.text = ("🆕 %s (⚙️)" % ver) if is_compact else ("🆕 Обновление %s (установка в ⚙️)" % ver)
+	lbl.tooltip_text = "Доступно обновление %s — откройте ⚙️ Настройки для установки" % ver
+	lbl.add_theme_color_override("font_color", ThemeManager.get_palette()["accent"])
+	lbl.visible = true
+
 func _on_update_available(info: Dictionary) -> void:
 	_pending_update_info = info
-	if not ui.has("update_banner"):
-		return
-	var pal: Dictionary = ThemeManager.get_palette()
-	var bsb: StyleBoxFlat = StyleBoxFlat.new()
-	bsb.bg_color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.14)
-	bsb.border_color = pal["accent"]
-	bsb.set_border_width_all(1)
-	bsb.set_corner_radius_all(8)
-	bsb.content_margin_left = 10
-	bsb.content_margin_right = 10
-	bsb.content_margin_top = 6
-	bsb.content_margin_bottom = 6
-	ui["update_banner"].add_theme_stylebox_override("panel", bsb)
+	_is_update_downloading = false
+	_refresh_update_status_label()
+	if settings_drawer != null and settings_drawer.is_open:
+		settings_drawer.build_ui()
+		settings_drawer.call_deferred("_position_drawer")
 	var ver: String = str(info.get("tag", info.get("version", "")))
-	if ui.has("update_banner_label"):
-		ui["update_banner_label"].text = "⬆️ Доступно обновление %s (текущая v%s)" % [ver, str(info.get("current_version", ""))]
-	ui["update_banner"].visible = true
-	show_toast("Доступно обновление %s" % ver)
+	show_toast("Доступно обновление %s (установка в ⚙️ Настройках)" % ver)
 
 func _on_update_now_pressed() -> void:
 	var updater: Node = get_node_or_null("/root/UpdateManager")
-	if updater != null and updater.has_method("download_and_apply_update"):
-		updater.call("download_and_apply_update", _pending_update_info)
+	if updater == null:
+		return
+	var info: Dictionary = _pending_update_info
+	if info.is_empty():
+		var cached_rel: Variant = updater.get("last_release_info")
+		if cached_rel is Dictionary:
+			info = cached_rel as Dictionary
+	if info.is_empty():
+		return
+	_pending_update_info = info
+	_is_update_downloading = true
+	var ver: String = str(info.get("tag", info.get("version", "")))
+	if ui.has("sb_update_status"):
+		ui["sb_update_status"].text = "⬇️ %s: 0%%" % ver
+		ui["sb_update_status"].visible = true
+	if updater.has_method("download_and_apply_update"):
+		updater.call("download_and_apply_update", info)
 
 func _on_update_skip_pressed() -> void:
 	var updater: Node = get_node_or_null("/root/UpdateManager")
 	var ver: String = str(_pending_update_info.get("version", ""))
 	if updater != null and updater.has_method("skip_version") and not ver.is_empty():
 		updater.call("skip_version", ver)
-	if ui.has("update_banner"):
-		ui["update_banner"].visible = false
+	_pending_update_info.clear()
+	_is_update_downloading = false
+	if ui.has("sb_update_status"):
+		ui["sb_update_status"].visible = false
 	show_toast("Версия v%s пропущена до следующего релиза" % ver)
 
 func _on_update_download_progress(received: int, total: int) -> void:
-	if total > 0 and ui.has("update_banner_label"):
-		var pct: int = int(round(float(received) * 100.0 / float(total)))
-		ui["update_banner_label"].text = "Загрузка обновления: %d%%..." % pct
+	if not ui.has("sb_update_status"):
+		return
+	var ver: String = str(_pending_update_info.get("tag", _pending_update_info.get("version", "")))
+	if total > 0:
+		var pct: int = clampi(int(round(float(received) * 100.0 / float(total))), 0, 100)
+		ui["sb_update_status"].text = "⬇️ %s: %d%%" % [ver, pct]
+	else:
+		var kb: int = maxi(1, int(received / 1024))
+		ui["sb_update_status"].text = "⬇️ %s: %d КБ" % [ver, kb]
+	ui["sb_update_status"].visible = true

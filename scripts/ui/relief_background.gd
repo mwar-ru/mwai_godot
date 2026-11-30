@@ -356,6 +356,170 @@ func _draw_compass(c: Control, pos: Vector2, r: float, angle: float, stroke: Col
 	c.draw_arc(pos, r * 0.78, 0.0, TAU, 22, stroke, 1.3, true)
 	_draw_poly_rot(c, pos, [Vector2(0, -r * 0.62), Vector2(r * 0.22, 0), Vector2(0, r * 0.62), Vector2(-r * 0.22, 0)], angle, stroke, fill, true)
 
+func _draw_ufo(c: Control, pos: Vector2, r: float, angle: float, stroke: Color, fill: Color) -> void:
+	var body: Array = []
+	for i in range(15):
+		var t: float = float(i) / 14.0 * TAU
+		body.append(Vector2(cos(t) * r * 0.92, sin(t) * r * 0.30))
+	_draw_poly_rot(c, pos, body, angle, stroke, fill, true)
+	c.draw_arc(pos + _rot(Vector2(0, -r * 0.12), angle), r * 0.42, angle + PI, angle + TAU, 12, stroke, 1.3, true)
+	c.draw_line(pos + _rot(Vector2(-r * 0.35, r * 0.32), angle), pos + _rot(Vector2(-r * 0.50, r * 0.68), angle), stroke, 1.2, true)
+	c.draw_line(pos + _rot(Vector2(0.0, r * 0.34), angle), pos + _rot(Vector2(0.0, r * 0.72), angle), stroke, 1.2, true)
+	c.draw_line(pos + _rot(Vector2(r * 0.35, r * 0.32), angle), pos + _rot(Vector2(r * 0.50, r * 0.68), angle), stroke, 1.2, true)
+
+func _draw_satellite(c: Control, pos: Vector2, r: float, angle: float, stroke: Color, fill: Color) -> void:
+	_draw_poly_rot(c, pos, [Vector2(-r * 0.26, -r * 0.26), Vector2(r * 0.26, -r * 0.26), Vector2(r * 0.26, r * 0.26), Vector2(-r * 0.26, r * 0.26)], angle, stroke, fill, true)
+	_draw_poly_rot(c, pos, [Vector2(-r * 0.95, -r * 0.20), Vector2(-r * 0.36, -r * 0.20), Vector2(-r * 0.36, r * 0.20), Vector2(-r * 0.95, r * 0.20)], angle, stroke, Color(0, 0, 0, 0), true)
+	_draw_poly_rot(c, pos, [Vector2(r * 0.36, -r * 0.20), Vector2(r * 0.95, -r * 0.20), Vector2(r * 0.95, r * 0.20), Vector2(r * 0.36, r * 0.20)], angle, stroke, Color(0, 0, 0, 0), true)
+	c.draw_line(pos + _rot(Vector2(0, -r * 0.26), angle), pos + _rot(Vector2(0, -r * 0.68), angle), stroke, 1.2, true)
+
+func _draw_comet(c: Control, pos: Vector2, r: float, angle: float, stroke: Color, fill: Color) -> void:
+	var head: Vector2 = pos + _rot(Vector2(r * 0.45, -r * 0.32), angle)
+	c.draw_circle(head, r * 0.28, fill)
+	c.draw_arc(head, r * 0.28, 0.0, TAU, 14, stroke, 1.3, true)
+	c.draw_line(pos + _rot(Vector2(r * 0.20, -r * 0.14), angle), pos + _rot(Vector2(-r * 0.85, r * 0.58), angle), stroke, 1.3, true)
+	c.draw_line(pos + _rot(Vector2(r * 0.26, -r * 0.38), angle), pos + _rot(Vector2(-r * 0.62, r * 0.10), angle), stroke, 1.1, true)
+	c.draw_line(pos + _rot(Vector2(r * 0.38, -r * 0.02), angle), pos + _rot(Vector2(-r * 0.36, r * 0.72), angle), stroke, 1.1, true)
+
+func _draw_constellation(c: Control, pos: Vector2, r: float, angle: float, stroke: Color) -> void:
+	var pts: Array = [Vector2(-r * 0.82, r * 0.42), Vector2(-r * 0.22, -r * 0.36), Vector2(r * 0.34, r * 0.08), Vector2(r * 0.86, -r * 0.54)]
+	_draw_poly_rot(c, pos, pts, angle, stroke, Color(0, 0, 0, 0), false)
+	for p in pts:
+		c.draw_circle(pos + _rot(p as Vector2, angle), maxf(1.6, r * 0.12), stroke)
+
+func _draw_galaxy(c: Control, pos: Vector2, r: float, angle: float, stroke: Color) -> void:
+	var spiral: Array = []
+	for i in range(22):
+		var t: float = float(i) * 0.42
+		var rad: float = (float(i) / 21.0) * r * 0.92
+		spiral.append(Vector2(cos(t) * rad, sin(t) * rad * 0.78))
+	_draw_poly_rot(c, pos, spiral, angle, stroke, Color(0, 0, 0, 0), false)
+	c.draw_circle(pos, maxf(1.8, r * 0.14), stroke)
+
+func _draw_astronaut(c: Control, pos: Vector2, r: float, angle: float, stroke: Color, fill: Color) -> void:
+	c.draw_circle(pos, r * 0.68, fill)
+	c.draw_arc(pos, r * 0.68, 0.0, TAU, 20, stroke, 1.3, true)
+	_draw_poly_rot(c, pos, [Vector2(-r * 0.42, -r * 0.28), Vector2(r * 0.42, -r * 0.28), Vector2(r * 0.42, r * 0.22), Vector2(-r * 0.42, r * 0.22)], angle, stroke, Color(0, 0, 0, 0), true)
+
+func _draw_flower(c: Control, pos: Vector2, r: float, angle: float, stroke: Color, fill: Color) -> void:
+	for i in range(5):
+		var t: float = angle + float(i) * TAU / 5.0
+		var pc: Vector2 = pos + Vector2(cos(t), sin(t)) * (r * 0.46)
+		c.draw_circle(pc, r * 0.28, fill)
+		c.draw_arc(pc, r * 0.28, 0.0, TAU, 12, stroke, 1.2, true)
+	c.draw_arc(pos, r * 0.20, 0.0, TAU, 12, stroke, 1.3, true)
+
+func _draw_sun(c: Control, pos: Vector2, r: float, angle: float, stroke: Color, fill: Color) -> void:
+	c.draw_circle(pos, r * 0.40, fill)
+	c.draw_arc(pos, r * 0.40, 0.0, TAU, 16, stroke, 1.3, true)
+	for i in range(8):
+		var t: float = angle + float(i) * TAU / 8.0
+		c.draw_line(pos + Vector2(cos(t), sin(t)) * (r * 0.56), pos + Vector2(cos(t), sin(t)) * (r * 0.90), stroke, 1.25, true)
+
+func _draw_mushroom(c: Control, pos: Vector2, r: float, angle: float, stroke: Color, fill: Color) -> void:
+	var cap: Array = [Vector2(-r * 0.78, r * 0.08), Vector2(-r * 0.64, -r * 0.44), Vector2(0.0, -r * 0.68), Vector2(r * 0.64, -r * 0.44), Vector2(r * 0.78, r * 0.08)]
+	_draw_poly_rot(c, pos, cap, angle, stroke, fill, true)
+	_draw_poly_rot(c, pos, [Vector2(-r * 0.28, r * 0.08), Vector2(-r * 0.22, r * 0.72), Vector2(r * 0.22, r * 0.72), Vector2(r * 0.28, r * 0.08)], angle, stroke, Color(0, 0, 0, 0), false)
+
+func _draw_raindrop(c: Control, pos: Vector2, r: float, angle: float, stroke: Color, fill: Color) -> void:
+	var pts: Array = [Vector2(0, -r * 0.88), Vector2(r * 0.54, r * 0.05), Vector2(r * 0.44, r * 0.58), Vector2(0, r * 0.78), Vector2(-r * 0.44, r * 0.58), Vector2(-r * 0.54, r * 0.05)]
+	_draw_poly_rot(c, pos, pts, angle, stroke, fill, true)
+
+func _draw_butterfly(c: Control, pos: Vector2, r: float, angle: float, stroke: Color, fill: Color) -> void:
+	_draw_poly_rot(c, pos, [Vector2(0, -r * 0.15), Vector2(-r * 0.78, -r * 0.64), Vector2(-r * 0.84, r * 0.14), Vector2(-r * 0.48, r * 0.62), Vector2(0, r * 0.24)], angle, stroke, fill, true)
+	_draw_poly_rot(c, pos, [Vector2(0, -r * 0.15), Vector2(r * 0.78, -r * 0.64), Vector2(r * 0.84, r * 0.14), Vector2(r * 0.48, r * 0.62), Vector2(0, r * 0.24)], angle, stroke, fill, true)
+	c.draw_line(pos + _rot(Vector2(0, -r * 0.42), angle), pos + _rot(Vector2(0, r * 0.56), angle), stroke, 1.3, true)
+
+func _draw_sprout(c: Control, pos: Vector2, r: float, angle: float, stroke: Color, fill: Color) -> void:
+	c.draw_line(pos + _rot(Vector2(0, r * 0.78), angle), pos + _rot(Vector2(0, -r * 0.16), angle), stroke, 1.35, true)
+	_draw_poly_rot(c, pos, [Vector2(0, r * 0.06), Vector2(-r * 0.66, -r * 0.06), Vector2(-r * 0.52, -r * 0.54), Vector2(-r * 0.06, -r * 0.34)], angle, stroke, fill, true)
+	_draw_poly_rot(c, pos, [Vector2(0, -r * 0.14), Vector2(r * 0.66, -r * 0.26), Vector2(r * 0.56, -r * 0.74), Vector2(r * 0.08, -r * 0.52)], angle, stroke, fill, true)
+
+func _draw_shield(c: Control, pos: Vector2, r: float, angle: float, stroke: Color, fill: Color) -> void:
+	var pts: Array = [Vector2(0, -r * 0.88), Vector2(r * 0.72, -r * 0.56), Vector2(r * 0.64, r * 0.18), Vector2(0, r * 0.90), Vector2(-r * 0.64, r * 0.18), Vector2(-r * 0.72, -r * 0.56)]
+	_draw_poly_rot(c, pos, pts, angle, stroke, fill, true)
+	c.draw_line(pos + _rot(Vector2(0, -r * 0.58), angle), pos + _rot(Vector2(0, r * 0.56), angle), stroke, 1.1, true)
+	c.draw_line(pos + _rot(Vector2(-r * 0.42, -r * 0.12), angle), pos + _rot(Vector2(r * 0.42, -r * 0.12), angle), stroke, 1.1, true)
+
+func _draw_potion(c: Control, pos: Vector2, r: float, angle: float, stroke: Color, fill: Color) -> void:
+	var pts: Array = [Vector2(-r * 0.22, -r * 0.84), Vector2(r * 0.22, -r * 0.84), Vector2(r * 0.22, -r * 0.40), Vector2(r * 0.68, r * 0.24), Vector2(r * 0.46, r * 0.78), Vector2(-r * 0.46, r * 0.78), Vector2(-r * 0.68, r * 0.24), Vector2(-r * 0.22, -r * 0.40)]
+	_draw_poly_rot(c, pos, pts, angle, stroke, fill, true)
+	c.draw_line(pos + _rot(Vector2(-r * 0.44, r * 0.28), angle), pos + _rot(Vector2(r * 0.44, r * 0.28), angle), stroke, 1.2, true)
+
+func _draw_castle(c: Control, pos: Vector2, r: float, angle: float, stroke: Color, fill: Color) -> void:
+	var pts: Array = [
+		Vector2(-r * 0.66, r * 0.76), Vector2(-r * 0.66, -r * 0.42), Vector2(-r * 0.44, -r * 0.42), Vector2(-r * 0.44, -r * 0.78),
+		Vector2(-r * 0.16, -r * 0.78), Vector2(-r * 0.16, -r * 0.48), Vector2(r * 0.16, -r * 0.48), Vector2(r * 0.16, -r * 0.78),
+		Vector2(r * 0.44, -r * 0.78), Vector2(r * 0.44, -r * 0.42), Vector2(r * 0.66, -r * 0.42), Vector2(r * 0.66, r * 0.76)
+	]
+	_draw_poly_rot(c, pos, pts, angle, stroke, fill, true)
+
+func _draw_key(c: Control, pos: Vector2, r: float, angle: float, stroke: Color) -> void:
+	c.draw_arc(pos + _rot(Vector2(-r * 0.44, 0), angle), r * 0.34, 0.0, TAU, 16, stroke, 1.35, true)
+	c.draw_line(pos + _rot(Vector2(-r * 0.10, 0), angle), pos + _rot(Vector2(r * 0.86, 0), angle), stroke, 1.35, true)
+	c.draw_line(pos + _rot(Vector2(r * 0.50, 0), angle), pos + _rot(Vector2(r * 0.50, r * 0.34), angle), stroke, 1.35, true)
+	c.draw_line(pos + _rot(Vector2(r * 0.78, 0), angle), pos + _rot(Vector2(r * 0.78, r * 0.26), angle), stroke, 1.35, true)
+
+func _draw_scroll(c: Control, pos: Vector2, r: float, angle: float, stroke: Color, fill: Color) -> void:
+	_draw_poly_rot(c, pos, [Vector2(-r * 0.54, -r * 0.68), Vector2(r * 0.54, -r * 0.68), Vector2(r * 0.54, r * 0.68), Vector2(-r * 0.54, r * 0.68)], angle, stroke, fill, true)
+	c.draw_line(pos + _rot(Vector2(-r * 0.30, -r * 0.24), angle), pos + _rot(Vector2(r * 0.28, -r * 0.24), angle), stroke, 1.1, true)
+	c.draw_line(pos + _rot(Vector2(-r * 0.30, r * 0.04), angle), pos + _rot(Vector2(r * 0.28, r * 0.04), angle), stroke, 1.1, true)
+	c.draw_line(pos + _rot(Vector2(-r * 0.30, r * 0.32), angle), pos + _rot(Vector2(r * 0.12, r * 0.32), angle), stroke, 1.1, true)
+
+func _draw_lantern(c: Control, pos: Vector2, r: float, angle: float, stroke: Color, fill: Color) -> void:
+	_draw_poly_rot(c, pos, [Vector2(-r * 0.42, -r * 0.54), Vector2(r * 0.42, -r * 0.54), Vector2(r * 0.50, r * 0.52), Vector2(-r * 0.50, r * 0.52)], angle, stroke, fill, true)
+	c.draw_arc(pos + _rot(Vector2(0, -r * 0.66), angle), r * 0.24, angle + PI, angle + TAU, 10, stroke, 1.2, true)
+	c.draw_arc(pos, r * 0.16, 0.0, TAU, 10, stroke, 1.2, true)
+
+func _draw_micro(c: Control, pos: Vector2, r: float, angle: float, kind: int, stroke: Color, fill: Color) -> void:
+	match kind % 3:
+		0:
+			c.draw_line(pos + _rot(Vector2(0, -r), angle), pos + _rot(Vector2(0, r), angle), stroke, 1.1, true)
+			c.draw_line(pos + _rot(Vector2(-r, 0), angle), pos + _rot(Vector2(r, 0), angle), stroke, 1.1, true)
+		1:
+			c.draw_arc(pos, r * 0.68, 0.0, TAU, 12, stroke, 1.1, true)
+		_:
+			_draw_poly_rot(c, pos, [Vector2(0, -r * 0.85), Vector2(r * 0.68, 0), Vector2(0, r * 0.85), Vector2(-r * 0.68, 0)], angle, stroke, fill, true)
+
+func _draw_space_motif(idx: int, pos: Vector2, r: float, rot: float) -> void:
+	match idx % 10:
+		0: _draw_planet(_overlay, pos, r, rot, _vector_stroke, _vector_fill)
+		1: _draw_star4(_overlay, pos, r * 0.82, rot, _vector_stroke, _vector_fill)
+		2: _draw_crescent(_overlay, pos, r * 0.88, rot, _vector_stroke)
+		3: _draw_rocket(_overlay, pos, r * 0.94, rot, _vector_stroke, _vector_fill)
+		4: _draw_ufo(_overlay, pos, r * 0.95, rot * 0.5, _vector_stroke, _vector_fill)
+		5: _draw_satellite(_overlay, pos, r * 0.92, rot, _vector_stroke, _vector_fill)
+		6: _draw_comet(_overlay, pos, r * 0.96, rot, _vector_stroke, _vector_fill)
+		7: _draw_constellation(_overlay, pos, r * 0.95, rot, _vector_stroke)
+		8: _draw_galaxy(_overlay, pos, r * 0.92, rot, _vector_stroke)
+		_: _draw_astronaut(_overlay, pos, r * 0.86, rot * 0.5, _vector_stroke, _vector_fill)
+
+func _draw_nature_motif(idx: int, pos: Vector2, r: float, rot: float) -> void:
+	match idx % 10:
+		0: _draw_leaf(_overlay, pos, r * 0.94, rot, _vector_stroke, _vector_fill)
+		1: _draw_pine(_overlay, pos, r * 0.96, rot * 0.30, _vector_stroke, _vector_fill)
+		2: _draw_mountain(_overlay, pos, r * 1.02, rot * 0.18, _vector_stroke, _vector_fill)
+		3: _draw_cloud(_overlay, pos, r * 0.95, rot * 0.22, _vector_stroke)
+		4: _draw_flower(_overlay, pos, r * 0.88, rot, _vector_stroke, _vector_fill)
+		5: _draw_sun(_overlay, pos, r * 0.88, rot, _vector_stroke, _vector_fill)
+		6: _draw_mushroom(_overlay, pos, r * 0.88, rot * 0.35, _vector_stroke, _vector_fill)
+		7: _draw_raindrop(_overlay, pos, r * 0.82, rot * 0.4, _vector_stroke, _vector_fill)
+		8: _draw_butterfly(_overlay, pos, r * 0.92, rot * 0.6, _vector_stroke, _vector_fill)
+		_: _draw_sprout(_overlay, pos, r * 0.90, rot * 0.35, _vector_stroke, _vector_fill)
+
+func _draw_fantasy_motif(idx: int, pos: Vector2, r: float, rot: float) -> void:
+	match idx % 10:
+		0: _draw_d20(_overlay, pos, r * 0.92, rot, _vector_stroke, _vector_fill)
+		1: _draw_sword(_overlay, pos, r * 0.96, rot, _vector_stroke)
+		2: _draw_crown(_overlay, pos, r * 0.90, rot * 0.35, _vector_stroke, _vector_fill)
+		3: _draw_compass(_overlay, pos, r * 0.92, rot, _vector_stroke, _vector_fill)
+		4: _draw_shield(_overlay, pos, r * 0.90, rot * 0.35, _vector_stroke, _vector_fill)
+		5: _draw_potion(_overlay, pos, r * 0.88, rot * 0.45, _vector_stroke, _vector_fill)
+		6: _draw_castle(_overlay, pos, r * 0.92, rot * 0.20, _vector_stroke, _vector_fill)
+		7: _draw_key(_overlay, pos, r * 0.92, rot, _vector_stroke)
+		8: _draw_scroll(_overlay, pos, r * 0.88, rot * 0.45, _vector_stroke, _vector_fill)
+		_: _draw_lantern(_overlay, pos, r * 0.88, rot * 0.35, _vector_stroke, _vector_fill)
+
 func _draw_tg_overlay() -> void:
 	if _overlay == null or not _is_tg_pattern(_active_pat):
 		return
@@ -375,49 +539,40 @@ func _draw_tg_overlay() -> void:
 		base_seed = 1337 + ThemeManager.bg_random_seed * 97
 	rng.seed = base_seed
 
-	var step: float = 112.0
-	var cols: int = int(ceil(sz.x / step)) + 1
-	var rows: int = int(ceil(sz.y / step)) + 1
+	# Плотная телеграмм-сетка с разным масштабом элементов + мелкие акценты в промежутках
+	var step: float = 68.0
+	var cols: int = int(ceil(sz.x / step)) + 2
+	var rows: int = int(ceil(sz.y / step)) + 2
+	var size_tiers: Array[float] = [9.5, 12.0, 14.5, 17.5, 20.5]
 
 	for row in range(rows):
 		for col in range(cols):
-			var jx: float = rng.randf_range(-24.0, 24.0)
-			var jy: float = rng.randf_range(-24.0, 24.0)
-			var stagger: float = (step * 0.5) if (row % 2 == 1) else 0.0
+			var jx: float = rng.randf_range(-14.0, 14.0)
+			var jy: float = rng.randf_range(-14.0, 14.0)
+			var stagger: float = (step * 0.48) if (row % 2 == 1) else 0.0
 			var pos := Vector2(col * step + stagger + jx, row * step + jy)
-			var r: float = rng.randf_range(13.0, 22.0)
-			var rot: float = rng.randf_range(-0.48, 0.48)
-			var pick: int = rng.randi()
+			var tier_r: float = size_tiers[(row * 3 + col * 2 + rng.randi()) % size_tiers.size()]
+			var r: float = tier_r + rng.randf_range(-1.4, 1.6)
+			var rot: float = rng.randf_range(-0.62, 0.62)
+			var pick: int = (row * 7 + col * 3 + rng.randi())
 
 			if _active_pat == "tg_space":
-				match pick % 4:
-					0: _draw_planet(_overlay, pos, r, rot, _vector_stroke, _vector_fill)
-					1: _draw_star4(_overlay, pos, r * 0.82, rot, _vector_stroke, _vector_fill)
-					2: _draw_crescent(_overlay, pos, r * 0.9, rot, _vector_stroke)
-					_: _draw_rocket(_overlay, pos, r * 0.95, rot, _vector_stroke, _vector_fill)
+				_draw_space_motif(pick, pos, r, rot)
 			elif _active_pat == "tg_nature":
-				match pick % 4:
-					0: _draw_leaf(_overlay, pos, r * 0.95, rot, _vector_stroke, _vector_fill)
-					1: _draw_pine(_overlay, pos, r, rot * 0.35, _vector_stroke, _vector_fill)
-					2: _draw_mountain(_overlay, pos, r * 1.05, rot * 0.2, _vector_stroke, _vector_fill)
-					_: _draw_cloud(_overlay, pos, r, rot * 0.25, _vector_stroke)
+				_draw_nature_motif(pick, pos, r, rot)
 			elif _active_pat == "tg_fantasy":
-				match pick % 4:
-					0: _draw_d20(_overlay, pos, r * 0.95, rot, _vector_stroke, _vector_fill)
-					1: _draw_sword(_overlay, pos, r, rot, _vector_stroke)
-					2: _draw_crown(_overlay, pos, r * 0.95, rot * 0.4, _vector_stroke, _vector_fill)
-					_: _draw_compass(_overlay, pos, r * 0.95, rot, _vector_stroke, _vector_fill)
+				_draw_fantasy_motif(pick, pos, r, rot)
 			else:
-				match pick % 12:
-					0: _draw_planet(_overlay, pos, r, rot, _vector_stroke, _vector_fill)
-					1: _draw_star4(_overlay, pos, r * 0.82, rot, _vector_stroke, _vector_fill)
-					2: _draw_crescent(_overlay, pos, r * 0.9, rot, _vector_stroke)
-					3: _draw_rocket(_overlay, pos, r * 0.95, rot, _vector_stroke, _vector_fill)
-					4: _draw_leaf(_overlay, pos, r * 0.95, rot, _vector_stroke, _vector_fill)
-					5: _draw_pine(_overlay, pos, r, rot * 0.35, _vector_stroke, _vector_fill)
-					6: _draw_mountain(_overlay, pos, r * 1.05, rot * 0.2, _vector_stroke, _vector_fill)
-					7: _draw_cloud(_overlay, pos, r, rot * 0.25, _vector_stroke)
-					8: _draw_d20(_overlay, pos, r * 0.95, rot, _vector_stroke, _vector_fill)
-					9: _draw_sword(_overlay, pos, r, rot, _vector_stroke)
-					10: _draw_crown(_overlay, pos, r * 0.95, rot * 0.4, _vector_stroke, _vector_fill)
-					_: _draw_compass(_overlay, pos, r * 0.95, rot, _vector_stroke, _vector_fill)
+				var bucket: int = pick % 30
+				if bucket < 10:
+					_draw_space_motif(bucket, pos, r, rot)
+				elif bucket < 20:
+					_draw_nature_motif(bucket - 10, pos, r, rot)
+				else:
+					_draw_fantasy_motif(bucket - 20, pos, r, rot)
+
+			# Мелкий декоративный акцент между основными рисунками
+			if (row + col) % 2 == 0 or rng.randf() > 0.35:
+				var fpos := pos + Vector2(step * 0.50 + rng.randf_range(-9.0, 9.0), step * 0.46 + rng.randf_range(-9.0, 9.0))
+				var fr: float = rng.randf_range(3.6, 6.2)
+				_draw_micro(_overlay, fpos, fr, rng.randf_range(-0.8, 0.8), rng.randi(), _vector_stroke, _vector_fill)

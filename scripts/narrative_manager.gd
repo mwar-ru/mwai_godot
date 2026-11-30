@@ -58,6 +58,90 @@ static func clean_text_for_copy(raw: String) -> String:
 	cleaned = _re_bbcode.sub(cleaned, "", true)
 	return cleaned.strip_edges()
 
+static func _apply_compact_action_btn_style(btn: Button, pal: Dictionary, pad_x: int = 8, pad_y: int = 3) -> void:
+	btn.clip_text = false
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.mouse_filter = Control.MOUSE_FILTER_STOP
+
+	var normal_sb: StyleBoxFlat = StyleBoxFlat.new()
+	normal_sb.bg_color = Color(0, 0, 0, 0)
+	normal_sb.border_color = pal["border"]
+	normal_sb.set_border_width_all(1)
+	normal_sb.set_corner_radius_all(6)
+	normal_sb.content_margin_left = pad_x
+	normal_sb.content_margin_right = pad_x
+	normal_sb.content_margin_top = pad_y
+	normal_sb.content_margin_bottom = pad_y
+
+	var hover_sb: StyleBoxFlat = normal_sb.duplicate() as StyleBoxFlat
+	hover_sb.bg_color = pal["bg_subtle"]
+	hover_sb.border_color = pal["accent"]
+
+	var pressed_sb: StyleBoxFlat = hover_sb.duplicate() as StyleBoxFlat
+	pressed_sb.bg_color = pal["bg_hover"]
+
+	var focus_sb: StyleBoxFlat = hover_sb.duplicate() as StyleBoxFlat
+	focus_sb.bg_color = Color(0, 0, 0, 0)
+
+	btn.add_theme_stylebox_override("normal", normal_sb)
+	btn.add_theme_stylebox_override("hover", hover_sb)
+	btn.add_theme_stylebox_override("pressed", pressed_sb)
+	btn.add_theme_stylebox_override("focus", focus_sb)
+	btn.add_theme_color_override("font_color", pal["text_muted"])
+	btn.add_theme_color_override("font_hover_color", pal["text"])
+	btn.add_theme_color_override("font_pressed_color", pal["accent"])
+
+static func build_entry_full_context(e: Dictionary, is_user_msg: bool) -> String:
+	var parts: Array[String] = []
+	if is_user_msg:
+		var uts: String = str(e.get("user_timestamp", e.get("timestamp", ""))).strip_edges()
+		var hdr: String = "=== Пользователь" + ((" · " + uts) if uts != "" else "") + " ==="
+		parts.append(hdr)
+		parts.append(clean_text_for_copy(str(e.get("action", ""))))
+		return "\n".join(parts).strip_edges()
+
+	var ats: String = str(e.get("timestamp", "")).strip_edges()
+	parts.append("=== Ассистент" + ((" · " + ats) if ats != "" else "") + " ===")
+	var saved_model: String = str(e.get("model", "")).strip_edges()
+	var saved_addr: String = str(e.get("address", "")).strip_edges()
+	var stats_var: Variant = e.get("stats", {})
+	if saved_model != "" or (stats_var is Dictionary and (stats_var as Dictionary).size() > 0):
+		var addr_p: String = (" (" + saved_addr + ")") if saved_addr != "" else ""
+		var st: Dictionary = stats_var if stats_var is Dictionary else {}
+		parts.append("Модель: %s%s | %.1fs | %d tok" % [
+			saved_model,
+			addr_p,
+			float(st.get("content_time", 0.0)),
+			int(st.get("content_tokens", 0))
+		])
+
+	var mcp_calls_var: Variant = e.get("mcp_calls", [])
+	if mcp_calls_var is Array and (mcp_calls_var as Array).size() > 0:
+		parts.append("\n--- Вызовы MCP / API ---")
+		for mc_var in (mcp_calls_var as Array):
+			if not (mc_var is Dictionary):
+				continue
+			var mc: Dictionary = mc_var
+			var s_name: String = str(mc.get("server_name", "MCP"))
+			var t_name: String = str(mc.get("tool_name", "tool"))
+			var st_txt: String = "Ошибка" if bool(mc.get("is_error", false)) else "OK"
+			var ms: int = int(mc.get("elapsed_ms", 0))
+			var ms_p: String = (" · %d мс" % ms) if ms > 0 else ""
+			parts.append("\n[%s → %s] · %s%s" % [s_name, t_name, st_txt, ms_p])
+			var args_v: Variant = mc.get("arguments", {})
+			var req_s: String = JSON.stringify(args_v, "  ") if (args_v is Dictionary or args_v is Array) else str(args_v)
+			parts.append("Запрос (JSON):\n" + (req_s if req_s.strip_edges() != "" else "{}"))
+			var out_s: String = str(mc.get("output", "")).strip_edges()
+			parts.append("Ответ:\n" + (out_s if out_s != "" else "(пустой ответ)"))
+
+	var thinking_str: String = str(e.get("thinking", "")).strip_edges()
+	if thinking_str != "":
+		parts.append("\n--- Размышления модели ---\n" + thinking_str)
+
+	var raw_narr: String = str(e.get("narrative", "")).strip_edges()
+	parts.append("\n--- Ответ ---\n" + clean_text_for_copy(raw_narr))
+	return "\n".join(parts).strip_edges()
+
 static func _create_copy_icon_button(text_to_copy: String, on_copy_text: Callable) -> Button:
 	_ensure_assets()
 	var pal: Dictionary = ThemeManager.get_palette()
@@ -67,31 +151,9 @@ static func _create_copy_icon_button(text_to_copy: String, on_copy_text: Callabl
 	btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	btn.custom_minimum_size = Vector2(28, 28)
 	btn.size_flags_horizontal = Control.SIZE_SHRINK_END
-	btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	btn.tooltip_text = "Копировать сообщение"
-	btn.focus_mode = Control.FOCUS_NONE
-	btn.mouse_filter = Control.MOUSE_FILTER_STOP
-
-	var normal_sb: StyleBoxFlat = StyleBoxFlat.new()
-	normal_sb.bg_color = Color(0, 0, 0, 0)
-	normal_sb.border_color = pal["border"]
-	normal_sb.set_border_width_all(1)
-	normal_sb.set_corner_radius_all(6)
-	normal_sb.content_margin_left = 4
-	normal_sb.content_margin_right = 4
-	normal_sb.content_margin_top = 4
-	normal_sb.content_margin_bottom = 4
-
-	var hover_sb: StyleBoxFlat = normal_sb.duplicate() as StyleBoxFlat
-	hover_sb.bg_color = pal["bg_subtle"]
-	hover_sb.border_color = pal["accent"]
-
-	var pressed_sb: StyleBoxFlat = hover_sb.duplicate() as StyleBoxFlat
-	pressed_sb.bg_color = pal["bg_hover"]
-
-	btn.add_theme_stylebox_override("normal", normal_sb)
-	btn.add_theme_stylebox_override("hover", hover_sb)
-	btn.add_theme_stylebox_override("pressed", pressed_sb)
+	btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	btn.tooltip_text = "Копировать текст сообщения"
+	_apply_compact_action_btn_style(btn, pal, 4, 4)
 
 	btn.pressed.connect(func():
 		var plain: String = clean_text_for_copy(text_to_copy)
@@ -104,6 +166,31 @@ static func _create_copy_icon_button(text_to_copy: String, on_copy_text: Callabl
 			await tree.create_timer(1.4).timeout
 			if is_instance_valid(btn):
 				btn.icon = _copy_icon_dark if ThemeManager.is_dark() else _copy_icon_light
+	)
+	return btn
+
+static func _create_copy_context_button(context_text: String, font_size: int, on_copy_text: Callable) -> Button:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var btn: Button = Button.new()
+	btn.text = "📑 Контекст"
+	btn.custom_minimum_size = Vector2(0, 28)
+	btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+	btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	btn.tooltip_text = "Копировать весь контекст сообщения (MCP/API, размышления, ответ и метаданные)"
+	btn.add_theme_font_size_override("font_size", max(11, font_size - 4))
+	_apply_compact_action_btn_style(btn, pal, 8, 3)
+
+	var ctx_capture: String = context_text
+	btn.pressed.connect(func():
+		DisplayServer.clipboard_set(ctx_capture)
+		btn.text = "✓ Скопировано"
+		if on_copy_text.is_valid():
+			on_copy_text.call(ctx_capture)
+		var tree: SceneTree = btn.get_tree()
+		if tree != null:
+			await tree.create_timer(1.4).timeout
+			if is_instance_valid(btn):
+				btn.text = "📑 Контекст"
 	)
 	return btn
 
@@ -175,16 +262,9 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 
 	var copy_btn: Button = Button.new()
 	copy_btn.text = "📋 Копировать"
-	copy_btn.custom_minimum_size = Vector2(108, 26)
+	copy_btn.custom_minimum_size = Vector2(0, 26)
 	copy_btn.add_theme_font_size_override("font_size", max(11, font_size - 4))
-	var btn_sb: StyleBoxFlat = StyleBoxFlat.new()
-	btn_sb.bg_color = Color(0, 0, 0, 0)
-	btn_sb.border_color = pal["border"]
-	btn_sb.set_border_width_all(1)
-	btn_sb.set_corner_radius_all(6)
-	btn_sb.content_margin_left = 8
-	btn_sb.content_margin_right = 8
-	copy_btn.add_theme_stylebox_override("normal", btn_sb)
+	_apply_compact_action_btn_style(copy_btn, pal, 8, 3)
 	var code_capture: String = code_text
 	copy_btn.pressed.connect(func():
 		DisplayServer.clipboard_set(code_capture)
@@ -285,8 +365,9 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 			user_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			user_panel.add_theme_stylebox_override("panel", _make_message_card_style(true))
 
-			var u_row: HBoxContainer = HBoxContainer.new()
-			u_row.add_theme_constant_override("separation", 8)
+			var u_vbox: VBoxContainer = VBoxContainer.new()
+			u_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			u_vbox.add_theme_constant_override("separation", 4)
 			var u_bbcode: String = ""
 			if current_mode == "game":
 				u_bbcode = GameStyle.format_player_action(action_text, current_font_size).strip_edges()
@@ -294,9 +375,27 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 				var u_col: String = "#38bdf8" if ThemeManager.is_dark() else "#1d4ed8"
 				u_bbcode = "[color=%s][b]Вы:[/b][/color] %s" % [u_col, CommonStyle.linkify_user_bbcode(action_text)]
 			var u_rtl: RichTextLabel = _make_rich_label(u_bbcode, current_font_size)
-			u_row.add_child(u_rtl)
-			u_row.add_child(_create_copy_icon_button(action_text, on_copy_text))
-			user_panel.add_child(u_row)
+			u_vbox.add_child(u_rtl)
+
+			var u_actions: HBoxContainer = HBoxContainer.new()
+			u_actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			u_actions.add_theme_constant_override("separation", 6)
+			var u_spacer: Control = Control.new()
+			u_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			u_actions.add_child(u_spacer)
+			var u_ts: String = str(e.get("user_timestamp", e.get("timestamp", ""))).strip_edges()
+			if u_ts != "":
+				var u_ts_lbl: Label = Label.new()
+				u_ts_lbl.text = u_ts
+				u_ts_lbl.add_theme_color_override("font_color", muted_col)
+				u_ts_lbl.add_theme_font_size_override("font_size", max(11, current_font_size - 4))
+				u_ts_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+				u_actions.add_child(u_ts_lbl)
+			u_actions.add_child(_create_copy_context_button(build_entry_full_context(e, true), current_font_size, on_copy_text))
+			u_actions.add_child(_create_copy_icon_button(action_text, on_copy_text))
+			u_vbox.add_child(u_actions)
+
+			user_panel.add_child(u_vbox)
 			var user_wrap: MarginContainer = MarginContainer.new()
 			user_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			user_wrap.add_theme_constant_override("margin_left", 36)
@@ -326,11 +425,13 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 				if mcp_vbox.get_child_count() > 0:
 					a_vbox.add_child(mcp_vbox)
 
+			var full_asst_ctx: String = build_entry_full_context(e, false)
 			if current_mode == "chat":
 				var hdr_row: HBoxContainer = HBoxContainer.new()
-				hdr_row.add_theme_constant_override("separation", 8)
+				hdr_row.add_theme_constant_override("separation", 6)
 				var hdr_rtl: RichTextLabel = _make_rich_label(ChatStyle.format_assistant_header(current_font_size).strip_edges(), current_font_size)
 				hdr_row.add_child(hdr_rtl)
+				hdr_row.add_child(_create_copy_context_button(full_asst_ctx, current_font_size, on_copy_text))
 				hdr_row.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
 				a_vbox.add_child(hdr_row)
 				var segments: Array[Dictionary] = _split_markdown_segments(raw_narrative)
@@ -343,10 +444,11 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 							a_vbox.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(prose_txt, current_font_size), current_font_size))
 			else:
 				var a_row: HBoxContainer = HBoxContainer.new()
-				a_row.add_theme_constant_override("separation", 8)
+				a_row.add_theme_constant_override("separation", 6)
 				var formatted_narrative: String = CommonStyle.format_bbcode(raw_narrative)
 				var a_rtl: RichTextLabel = _make_rich_label(formatted_narrative, current_font_size)
 				a_row.add_child(a_rtl)
+				a_row.add_child(_create_copy_context_button(full_asst_ctx, current_font_size, on_copy_text))
 				a_row.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
 				a_vbox.add_child(a_row)
 
@@ -368,7 +470,8 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 			elif str(e.get("meta", "")) != "":
 				meta_line = str(e.get("meta", ""))
 
-			if meta_line != "" or thinking_str != "":
+			var msg_ts: String = str(e.get("timestamp", "")).strip_edges()
+			if meta_line != "" or thinking_str != "" or msg_ts != "":
 				var footer_row: HBoxContainer = HBoxContainer.new()
 				footer_row.add_theme_constant_override("separation", 8)
 				if meta_line != "":
@@ -379,6 +482,10 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 					meta_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 					meta_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 					footer_row.add_child(meta_lbl)
+				else:
+					var f_spacer: Control = Control.new()
+					f_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					footer_row.add_child(f_spacer)
 
 				if thinking_str != "":
 					var expanded: bool = bool(e.get("thinking_expanded", false))
@@ -387,6 +494,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 					var th_time: float = float((stats_var as Dictionary).get("thinking_time", 0.0)) if stats_var is Dictionary else 0.0
 					th_btn.text = ("▲ Скрыть мысли" if expanded else "▼ Мысли (%.1fs · %d tok)" % [th_time, th_tok])
 					th_btn.flat = true
+					th_btn.focus_mode = Control.FOCUS_NONE
 					th_btn.add_theme_color_override("font_color", accent_col)
 					th_btn.add_theme_color_override("font_hover_color", accent_col)
 					th_btn.add_theme_font_size_override("font_size", max(11, current_font_size - 3))
@@ -396,6 +504,15 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 							on_toggle_think.call(idx_capture)
 					)
 					footer_row.add_child(th_btn)
+
+				if msg_ts != "":
+					var ts_lbl: Label = Label.new()
+					ts_lbl.text = msg_ts
+					ts_lbl.add_theme_color_override("font_color", muted_col)
+					ts_lbl.add_theme_font_size_override("font_size", max(11, current_font_size - 3))
+					ts_lbl.size_flags_horizontal = Control.SIZE_SHRINK_END
+					ts_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+					footer_row.add_child(ts_lbl)
 
 				a_vbox.add_child(footer_row)
 
