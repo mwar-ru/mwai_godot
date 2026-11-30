@@ -7,12 +7,13 @@ const PREFS_PATH := "user://theme_prefs.cfg"
 const UI_SCALE_MIN: float = 0.65
 const UI_SCALE_MAX: float = 1.60
 const UI_SCALE_STEP: float = 0.05
-const BG_PATTERNS: Array[String] = ["topo", "hex", "dots", "waves", "diamonds", "none"]
+const BG_PATTERNS: Array[String] = ["hex", "tg_space", "tg_nature", "tg_fantasy", "tg_random", "topo", "dots", "waves", "diamonds", "none"]
 
 static var current_mode: int = ThemeMode.SYSTEM
 static var ui_scale_landscape: float = 1.0
 static var ui_scale_portrait: float = 1.0
-static var bg_pattern: String = "topo"
+static var bg_pattern: String = "hex"
+static var bg_random_seed: int = 1
 static var _resolved_dark: bool = true
 static var _theme_initialized: bool = false
 
@@ -34,18 +35,18 @@ const _DARK_PALETTE := {
 
 const _LIGHT_PALETTE := {
 	"bg_canvas": Color("#EEF2F6"),
-	"bg_panel": Color(1.0, 1.0, 1.0, 0.95),
+	"bg_panel": Color(1.0, 1.0, 1.0, 0.96),
 	"bg_subtle": Color("#E5EBF3"),
 	"bg_hover": Color("#D9E3F0"),
 	"user_bubble": Color(0.863, 0.922, 1.0, 0.97),
 	"user_border": Color("#B4D2FA"),
-	"border": Color("#D2DCE8"),
+	"border": Color("#CBD6E4"),
 	"accent": Color("#2563EB"),
 	"text": Color("#131924"),
-	"text_muted": Color("#5B6A82"),
+	"text_muted": Color("#4B5B73"),
 	"map_line": Color(0.145, 0.388, 0.922, 0.55),
 	"map_node": Color("#FFFFFF"),
-	"map_label_bg": Color(0.96, 0.97, 0.99, 0.94),
+	"map_label_bg": Color(0.96, 0.97, 0.99, 0.95),
 }
 
 static func load_prefs() -> void:
@@ -56,9 +57,10 @@ static func load_prefs() -> void:
 			current_mode = saved
 		ui_scale_landscape = clampf(float(cfg.get_value("ui", "scale_landscape", 1.0)), UI_SCALE_MIN, UI_SCALE_MAX)
 		ui_scale_portrait = clampf(float(cfg.get_value("ui", "scale_portrait", 1.0)), UI_SCALE_MIN, UI_SCALE_MAX)
-		var saved_pat: String = str(cfg.get_value("ui", "bg_pattern", "topo"))
+		var saved_pat: String = str(cfg.get_value("ui", "bg_pattern_v2", "hex"))
 		if BG_PATTERNS.has(saved_pat):
 			bg_pattern = saved_pat
+		bg_random_seed = maxi(1, int(cfg.get_value("ui", "bg_random_seed", 1)))
 	refresh_system_theme()
 
 static func save_prefs() -> void:
@@ -66,7 +68,8 @@ static func save_prefs() -> void:
 	cfg.set_value("theme", "mode", current_mode)
 	cfg.set_value("ui", "scale_landscape", snappedf(ui_scale_landscape, 0.01))
 	cfg.set_value("ui", "scale_portrait", snappedf(ui_scale_portrait, 0.01))
-	cfg.set_value("ui", "bg_pattern", bg_pattern)
+	cfg.set_value("ui", "bg_pattern_v2", bg_pattern)
+	cfg.set_value("ui", "bg_random_seed", bg_random_seed)
 	cfg.save(PREFS_PATH)
 
 static func set_bg_pattern(pat: String) -> void:
@@ -74,12 +77,24 @@ static func set_bg_pattern(pat: String) -> void:
 		bg_pattern = pat
 		save_prefs()
 
+static func reshuffle_bg_pattern() -> void:
+	bg_random_seed = ((bg_random_seed * 1103515245 + 12345) & 0x7fffffff) % 99991 + 1
+	save_prefs()
+
 static func get_bg_pattern_label(pat: String) -> String:
 	match pat:
-		"topo":
-			return "Топография"
 		"hex":
 			return "Соты"
+		"tg_space":
+			return "🌌 Космос"
+		"tg_nature":
+			return "🌿 Природа"
+		"tg_fantasy":
+			return "🏰 Квесты"
+		"tg_random":
+			return "🎲 Случайный"
+		"topo":
+			return "Топография"
 		"dots":
 			return "Точки"
 		"waves":
@@ -89,7 +104,7 @@ static func get_bg_pattern_label(pat: String) -> String:
 		"none":
 			return "Без узора"
 		_:
-			return "Топография"
+			return "Соты"
 
 static func set_ui_scale_landscape(val: float) -> void:
 	ui_scale_landscape = snappedf(clampf(val, UI_SCALE_MIN, UI_SCALE_MAX), 0.01)
@@ -149,21 +164,29 @@ static func create_theme(font_size: int = 16) -> Theme:
 	var p: Dictionary = get_palette()
 	var th: Theme = Theme.new()
 	th.default_font_size = font_size
+	var accent_col: Color = p["accent"]
+	var sel_col: Color = Color(accent_col.r, accent_col.g, accent_col.b, 0.28)
 
-	for ctrl in ["Button", "Label", "LineEdit", "TextEdit", "CodeEdit", "OptionButton", "PopupMenu", "CheckBox"]:
+	for ctrl in ["Button", "Label", "LineEdit", "TextEdit", "CodeEdit", "OptionButton", "PopupMenu", "CheckBox", "CheckButton", "SpinBox", "TabBar", "MenuButton"]:
 		th.set_font_size("font_size", ctrl, font_size)
 		th.set_color("font_color", ctrl, p["text"])
 		th.set_color("font_hover_color", ctrl, p["text"])
+		th.set_color("font_hover_pressed_color", ctrl, p["text"])
 		th.set_color("font_pressed_color", ctrl, p["text"])
 		th.set_color("font_focus_color", ctrl, p["text"])
 		th.set_color("font_disabled_color", ctrl, p["text_muted"])
 
 	th.set_color("default_color", "RichTextLabel", p["text"])
+	th.set_color("selection_color", "RichTextLabel", sel_col)
+	th.set_color("selection_color", "LineEdit", sel_col)
+	th.set_color("selection_color", "TextEdit", sel_col)
+	th.set_color("selection_color", "CodeEdit", sel_col)
 	th.set_color("font_placeholder_color", "LineEdit", p["text_muted"])
 	th.set_color("font_placeholder_color", "TextEdit", p["text_muted"])
-	th.set_color("caret_color", "LineEdit", p["accent"])
-	th.set_color("caret_color", "TextEdit", p["accent"])
+	th.set_color("caret_color", "LineEdit", accent_col)
+	th.set_color("caret_color", "TextEdit", accent_col)
 	th.set_color("font_readonly_color", "CodeEdit", p["text"])
+	th.set_color("title_color", "Window", p["text"])
 
 	var sb_panel: StyleBoxFlat = StyleBoxFlat.new()
 	sb_panel.bg_color = p["bg_panel"]
@@ -177,11 +200,27 @@ static func create_theme(font_size: int = 16) -> Theme:
 	sb_panel.shadow_color = Color(0, 0, 0, 0.08)
 	sb_panel.shadow_size = 2
 	th.set_stylebox("panel", "PanelContainer", sb_panel)
+	th.set_stylebox("embedded_border", "Window", sb_panel)
 
 	var sb_popup: StyleBoxFlat = sb_panel.duplicate() as StyleBoxFlat
-	sb_popup.border_color = p["accent"]
+	sb_popup.border_color = accent_col
 	sb_popup.shadow_size = 6
 	th.set_stylebox("panel", "PopupMenu", sb_popup)
+
+	var sb_popup_hover: StyleBoxFlat = StyleBoxFlat.new()
+	sb_popup_hover.bg_color = p["bg_hover"]
+	sb_popup_hover.set_corner_radius_all(8)
+	sb_popup_hover.content_margin_left = 8
+	sb_popup_hover.content_margin_right = 8
+	sb_popup_hover.content_margin_top = 4
+	sb_popup_hover.content_margin_bottom = 4
+	th.set_stylebox("hover", "PopupMenu", sb_popup_hover)
+
+	var sb_sep: StyleBoxLine = StyleBoxLine.new()
+	sb_sep.color = p["border"]
+	sb_sep.thickness = 1
+	th.set_stylebox("separator", "PopupMenu", sb_sep)
+	th.set_stylebox("separator", "HSeparator", sb_sep)
 
 	var sb_btn: StyleBoxFlat = StyleBoxFlat.new()
 	sb_btn.bg_color = p["bg_subtle"]
@@ -194,12 +233,14 @@ static func create_theme(font_size: int = 16) -> Theme:
 	sb_btn.content_margin_bottom = 8
 	th.set_stylebox("normal", "Button", sb_btn)
 	th.set_stylebox("normal", "OptionButton", sb_btn)
+	th.set_stylebox("normal", "MenuButton", sb_btn)
 
 	var sb_btn_hover: StyleBoxFlat = sb_btn.duplicate() as StyleBoxFlat
 	sb_btn_hover.bg_color = p["bg_hover"]
-	sb_btn_hover.border_color = p["accent"]
+	sb_btn_hover.border_color = accent_col
 	th.set_stylebox("hover", "Button", sb_btn_hover)
 	th.set_stylebox("hover", "OptionButton", sb_btn_hover)
+	th.set_stylebox("hover", "MenuButton", sb_btn_hover)
 
 	var sb_btn_pressed: StyleBoxFlat = sb_btn_hover.duplicate() as StyleBoxFlat
 	sb_btn_pressed.border_width_left = 2
@@ -207,11 +248,25 @@ static func create_theme(font_size: int = 16) -> Theme:
 	sb_btn_pressed.border_width_top = 2
 	sb_btn_pressed.border_width_bottom = 2
 	th.set_stylebox("pressed", "Button", sb_btn_pressed)
+	th.set_stylebox("pressed", "OptionButton", sb_btn_pressed)
 
 	var subtle_col: Color = p["bg_subtle"]
 	var sb_btn_disabled: StyleBoxFlat = sb_btn.duplicate() as StyleBoxFlat
 	sb_btn_disabled.bg_color = Color(subtle_col, 0.55)
 	th.set_stylebox("disabled", "Button", sb_btn_disabled)
+
+	var sb_check: StyleBoxFlat = StyleBoxFlat.new()
+	sb_check.bg_color = Color(0, 0, 0, 0)
+	sb_check.content_margin_left = 4
+	sb_check.content_margin_right = 4
+	sb_check.content_margin_top = 4
+	sb_check.content_margin_bottom = 4
+	for chk_ctrl in ["CheckBox", "CheckButton"]:
+		th.set_stylebox("normal", chk_ctrl, sb_check)
+		th.set_stylebox("hover", chk_ctrl, sb_check)
+		th.set_stylebox("pressed", chk_ctrl, sb_check)
+		th.set_stylebox("hover_pressed", chk_ctrl, sb_check)
+		th.set_stylebox("focus", chk_ctrl, sb_check)
 
 	var sb_input: StyleBoxFlat = StyleBoxFlat.new()
 	sb_input.bg_color = p["bg_canvas"]
@@ -228,10 +283,28 @@ static func create_theme(font_size: int = 16) -> Theme:
 	th.set_stylebox("read_only", "CodeEdit", sb_input)
 
 	var sb_input_focus: StyleBoxFlat = sb_input.duplicate() as StyleBoxFlat
-	sb_input_focus.border_color = p["accent"]
+	sb_input_focus.border_color = accent_col
 	th.set_stylebox("focus", "LineEdit", sb_input_focus)
 	th.set_stylebox("focus", "TextEdit", sb_input_focus)
 	th.set_stylebox("focus", "CodeEdit", sb_input_focus)
+
+	var sb_scroll_track: StyleBoxFlat = StyleBoxFlat.new()
+	sb_scroll_track.bg_color = Color(0, 0, 0, 0)
+	sb_scroll_track.content_margin_left = 3
+	sb_scroll_track.content_margin_right = 3
+	sb_scroll_track.content_margin_top = 3
+	sb_scroll_track.content_margin_bottom = 3
+	var sb_grabber: StyleBoxFlat = StyleBoxFlat.new()
+	var muted_col: Color = p["text_muted"]
+	sb_grabber.bg_color = Color(muted_col.r, muted_col.g, muted_col.b, 0.35)
+	sb_grabber.set_corner_radius_all(5)
+	var sb_grabber_hl: StyleBoxFlat = sb_grabber.duplicate() as StyleBoxFlat
+	sb_grabber_hl.bg_color = Color(accent_col.r, accent_col.g, accent_col.b, 0.55)
+	for sb_ctrl in ["VScrollBar", "HScrollBar"]:
+		th.set_stylebox("scroll", sb_ctrl, sb_scroll_track)
+		th.set_stylebox("grabber", sb_ctrl, sb_grabber)
+		th.set_stylebox("grabber_highlight", sb_ctrl, sb_grabber_hl)
+		th.set_stylebox("grabber_pressed", sb_ctrl, sb_grabber_hl)
 
 	if DisplayServer.get_name() != "headless":
 		RenderingServer.set_default_clear_color(p["bg_canvas"])

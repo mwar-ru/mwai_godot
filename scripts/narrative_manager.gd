@@ -166,7 +166,7 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 	hdr.add_theme_constant_override("separation", 8)
 	var lang_lbl: Label = Label.new()
 	lang_lbl.text = lang.to_upper() if lang != "" else "CODE"
-	lang_lbl.modulate = pal["text_muted"]
+	lang_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	lang_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lang_lbl.add_theme_font_size_override("font_size", max(11, font_size - 4))
 	hdr.add_child(lang_lbl)
@@ -313,19 +313,14 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 
 			var mcp_calls_var: Variant = e.get("mcp_calls", [])
 			if mcp_calls_var is Array and (mcp_calls_var as Array).size() > 0:
-				var mcp_lines: Array[String] = []
+				var mcp_vbox: VBoxContainer = VBoxContainer.new()
+				mcp_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				mcp_vbox.add_theme_constant_override("separation", 6)
 				for mc_var in (mcp_calls_var as Array):
 					if mc_var is Dictionary:
-						var mc: Dictionary = mc_var
-						var st_icon: String = "⚠️" if bool(mc.get("is_error", false)) else "✓"
-						mcp_lines.append("🧩 %s · %s (%s)" % [str(mc.get("server_name", "MCP")), str(mc.get("tool_name", "")), st_icon])
-				if not mcp_lines.is_empty():
-					var mcp_lbl: Label = Label.new()
-					mcp_lbl.text = " | ".join(mcp_lines)
-					mcp_lbl.modulate = accent_col
-					mcp_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-					mcp_lbl.add_theme_font_size_override("font_size", max(11, current_font_size - 3))
-					a_vbox.add_child(mcp_lbl)
+						mcp_vbox.add_child(_create_mcp_trace_card(mc_var as Dictionary, current_font_size, on_copy_text))
+				if mcp_vbox.get_child_count() > 0:
+					a_vbox.add_child(mcp_vbox)
 
 			if current_mode == "chat":
 				var hdr_row: HBoxContainer = HBoxContainer.new()
@@ -375,7 +370,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 				if meta_line != "":
 					var meta_lbl: Label = Label.new()
 					meta_lbl.text = meta_line
-					meta_lbl.modulate = muted_col
+					meta_lbl.add_theme_color_override("font_color", muted_col)
 					meta_lbl.add_theme_font_size_override("font_size", max(11, current_font_size - 3))
 					meta_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 					meta_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -388,7 +383,8 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 					var th_time: float = float((stats_var as Dictionary).get("thinking_time", 0.0)) if stats_var is Dictionary else 0.0
 					th_btn.text = ("▲ Скрыть мысли" if expanded else "▼ Мысли (%.1fs · %d tok)" % [th_time, th_tok])
 					th_btn.flat = true
-					th_btn.modulate = accent_col
+					th_btn.add_theme_color_override("font_color", accent_col)
+					th_btn.add_theme_color_override("font_hover_color", accent_col)
 					th_btn.add_theme_font_size_override("font_size", max(11, current_font_size - 3))
 					var idx_capture: int = i
 					th_btn.pressed.connect(func():
@@ -403,8 +399,9 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 				var th_panel: PanelContainer = PanelContainer.new()
 				var th_sb: StyleBoxFlat = _make_message_card_style(true)
 				th_panel.add_theme_stylebox_override("panel", th_sb)
+				var th_col_hex: String = "#94a3b8" if ThemeManager.is_dark() else "#475569"
 				var th_rtl: RichTextLabel = _make_rich_label(
-					"[color=#8b96ac]💭 Ход мыслей:\n" + thinking_str + "[/color]",
+					"[color=%s]💭 Ход мыслей:\n%s[/color]" % [th_col_hex, CommonStyle.escape_bbcode(thinking_str)],
 					max(12, current_font_size - 2)
 				)
 				th_panel.add_child(th_rtl)
@@ -424,6 +421,90 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 
 	smart_scroll(ui)
 
+static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text: Callable) -> PanelContainer:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var is_err: bool = bool(mc.get("is_error", false))
+	var srv_name: String = str(mc.get("server_name", "MCP"))
+	var tool_name: String = str(mc.get("tool_name", "tool"))
+	var elapsed_ms: int = int(mc.get("elapsed_ms", 0))
+	var is_open: bool = bool(mc.get("expanded", false))
+
+	var panel: PanelContainer = PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	var err_c: Color = Color("#f87171") if dark else Color("#dc2626")
+	var ok_c: Color = Color("#34d399") if dark else Color("#15803d")
+	var accent_c: Color = err_c if is_err else pal["accent"]
+	sb.bg_color = Color(accent_c.r, accent_c.g, accent_c.b, 0.08 if dark else 0.06)
+	sb.border_color = Color(accent_c.r, accent_c.g, accent_c.b, 0.38)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(8)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	panel.add_theme_stylebox_override("panel", sb)
+
+	var vbox: VBoxContainer = VBoxContainer.new()
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vbox.add_theme_constant_override("separation", 6)
+	panel.add_child(vbox)
+
+	var time_part: String = (" · %d мс" % elapsed_ms) if elapsed_ms > 0 else ""
+	var status_part: String = "⚠️ Ошибка" if is_err else "✓ OK"
+	var hdr_btn: Button = Button.new()
+	hdr_btn.flat = true
+	hdr_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	hdr_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hdr_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr_btn.focus_mode = Control.FOCUS_NONE
+	hdr_btn.add_theme_font_size_override("font_size", max(11, font_size - 3))
+	hdr_btn.add_theme_color_override("font_color", err_c if is_err else ok_c)
+	hdr_btn.add_theme_color_override("font_hover_color", accent_c)
+	hdr_btn.text = "%s 🧩 MCP · %s → %s · %s%s" % ["▼" if is_open else "▶", srv_name, tool_name, status_part, time_part]
+	vbox.add_child(hdr_btn)
+
+	var details: VBoxContainer = VBoxContainer.new()
+	details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	details.add_theme_constant_override("separation", 6)
+	details.visible = is_open
+	vbox.add_child(details)
+
+	var args_var: Variant = mc.get("arguments", {})
+	var req_str: String = JSON.stringify(args_var, "  ") if (args_var is Dictionary or args_var is Array) else str(args_var)
+	if req_str.strip_edges() == "":
+		req_str = "{}"
+	var req_lbl: Label = Label.new()
+	req_lbl.text = "📤 Запрос (arguments):"
+	req_lbl.add_theme_color_override("font_color", pal["text_muted"])
+	req_lbl.add_theme_font_size_override("font_size", max(11, font_size - 4))
+	details.add_child(req_lbl)
+	details.add_child(_create_code_block_panel(req_str, "json", max(12, font_size - 2), on_copy_text))
+
+	var raw_out: String = str(mc.get("output", "")).strip_edges()
+	var out_display: String = raw_out if raw_out != "" else "(пустой ответ)"
+	var out_lang: String = "text"
+	if raw_out.begins_with("{") or raw_out.begins_with("["):
+		var parsed_out: Variant = JSON.parse_string(raw_out)
+		if parsed_out != null:
+			out_display = JSON.stringify(parsed_out, "  ")
+			out_lang = "json"
+	var res_lbl: Label = Label.new()
+	res_lbl.text = "📥 Ответ сервера:" if not is_err else "⚠️ Ответ с ошибкой:"
+	res_lbl.add_theme_color_override("font_color", err_c if is_err else pal["text_muted"])
+	res_lbl.add_theme_font_size_override("font_size", max(11, font_size - 4))
+	details.add_child(res_lbl)
+	details.add_child(_create_code_block_panel(out_display, out_lang, max(12, font_size - 2), on_copy_text))
+
+	hdr_btn.pressed.connect(func():
+		var next_open: bool = not details.visible
+		details.visible = next_open
+		mc["expanded"] = next_open
+		hdr_btn.text = "%s 🧩 MCP · %s → %s · %s%s" % ["▼" if next_open else "▶", srv_name, tool_name, status_part, time_part]
+	)
+	return panel
+
 static func _apply_smart_scroll(sc: ScrollContainer, anchor: Control) -> void:
 	if not is_instance_valid(sc):
 		return
@@ -436,6 +517,29 @@ static func _apply_smart_scroll(sc: ScrollContainer, anchor: Control) -> void:
 	else:
 		sc.scroll_vertical = int(round(max_scroll))
 
+static func _apply_smart_scroll_async(sc: ScrollContainer, anchor: Control) -> void:
+	_apply_smart_scroll(sc, anchor)
+	if not is_instance_valid(sc):
+		return
+	var tree: SceneTree = sc.get_tree()
+	if tree == null:
+		return
+	await tree.process_frame
+	_apply_smart_scroll(sc, anchor)
+	if not is_instance_valid(sc):
+		return
+	await tree.process_frame
+	_apply_smart_scroll(sc, anchor)
+	if not is_instance_valid(sc):
+		return
+	await tree.create_timer(0.06).timeout
+	_apply_smart_scroll(sc, anchor)
+
+static func smart_scroll_container(sc: ScrollContainer, anchor: Control) -> void:
+	if not is_instance_valid(sc):
+		return
+	_apply_smart_scroll_async(sc, anchor)
+
 static func smart_scroll(ui: Dictionary) -> void:
 	if not ui.has("messages_scroll"):
 		return
@@ -444,7 +548,7 @@ static func smart_scroll(ui: Dictionary) -> void:
 		return
 	var anchor_var: Variant = ui.get("last_user_card", null)
 	var anchor: Control = anchor_var as Control if anchor_var is Control else null
-	Callable(NarrativeManager, "_apply_smart_scroll").call_deferred(sc, anchor)
+	smart_scroll_container(sc, anchor)
 
 static func scroll_to_bottom(ui: Dictionary) -> void:
 	smart_scroll(ui)

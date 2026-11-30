@@ -7,7 +7,7 @@ config_version=5
 [application]
 
 config/name="mwar's AI Playground"
-config/version="0.4.5"
+config/version="0.4.6"
 run/main_scene="res://scenes/Main.tscn"
 config/features=PackedStringArray("4.7")
 config/icon="res://icon.png"
@@ -22,12 +22,18 @@ UpdateManager="*res://scripts/update_manager.gd"
 
 window/size/viewport_width=1200
 window/size/viewport_height=800
+window/dpi/allow_hidpi=true
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 
 [gui]
 
 theme/default_font_size=15
+theme/default_font_antialiasing=1
+theme/default_font_hinting=2
+theme/default_font_subpixel_positioning=4
+theme/default_font_generate_mipmaps=false
+theme/default_font_oversampling=0.0
 
 [input_devices]
 

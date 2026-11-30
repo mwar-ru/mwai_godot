@@ -59,7 +59,7 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	r["theme_btn"] = theme_btn
 
 	var sb_bg_status: Label = Label.new()
-	sb_bg_status.modulate = Color("#38bdf8")
+	sb_bg_status.add_theme_color_override("font_color", ThemeManager.get_palette()["accent"])
 	sb_bg_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sb_bg_status.size_flags_stretch_ratio = 1.0
 	sb_bg_status.custom_minimum_size = Vector2(140, 36)

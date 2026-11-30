@@ -4,6 +4,7 @@ extends RefCounted
 const CONFIG_PATH: String = "user://mcp_servers.json"
 const REQUEST_TIMEOUT_SEC: float = 25.0
 const MAX_RESPONSE_BYTES: int = 524288
+const MAX_MD_BYTES: int = 262144
 
 var servers: Array[Dictionary] = []
 var _sessions: Dictionary = {}
@@ -45,12 +46,14 @@ func _normalize_server(d: Dictionary) -> Dictionary:
 		"auth_token": str(d.get("auth_token", "")),
 		"enabled": bool(d.get("enabled", true)),
 		"instructions": str(d.get("instructions", "")),
+		"instructions_source": str(d.get("instructions_source", "")).strip_edges(),
+		"instructions_source_cache": str(d.get("instructions_source_cache", "")),
 		"tools": tools_arr,
 		"server_info": info_dict,
 		"protocol_version": str(d.get("protocol_version", "2025-03-26"))
 	}
 
-func add_server(srv_name: String = "", srv_url: String = "", srv_instructions: String = "") -> Dictionary:
+func add_server(srv_name: String = "", srv_url: String = "", srv_instructions: String = "", srv_md_source: String = "") -> Dictionary:
 	var sid: String = "mcp_%d_%d" % [Time.get_unix_time_from_system(), randi() % 9999]
 	var entry: Dictionary = _normalize_server({
 		"id": sid,
@@ -59,6 +62,8 @@ func add_server(srv_name: String = "", srv_url: String = "", srv_instructions: S
 		"auth_token": "",
 		"enabled": true,
 		"instructions": srv_instructions,
+		"instructions_source": srv_md_source.strip_edges(),
+		"instructions_source_cache": "",
 		"tools": []
 	})
 	servers.append(entry)
@@ -78,6 +83,115 @@ func get_server(server_id: String) -> Dictionary:
 		if str(s.get("id", "")) == server_id:
 			return s
 	return {}
+
+static func is_remote_url(raw: String) -> bool:
+	var low: String = raw.strip_edges().to_lower()
+	return low.begins_with("http://") or low.begins_with("https://")
+
+static func normalize_md_url(raw_url: String) -> String:
+	var u: String = raw_url.strip_edges()
+	var gh_re: RegEx = RegEx.create_from_string("^https?://(?:www\\.)?github\\.com/([^/]+)/([^/]+)/blob/(.+)$")
+	var gh_m: RegExMatch = gh_re.search(u)
+	if gh_m != null:
+		return "https://raw.githubusercontent.com/%s/%s/%s" % [gh_m.get_string(1), gh_m.get_string(2), gh_m.get_string(3)]
+	var gl_re: RegEx = RegEx.create_from_string("^https?://([^/]*gitlab[^/]*)/(.+?)/-/blob/(.+)$")
+	var gl_m: RegExMatch = gl_re.search(u)
+	if gl_m != null:
+		return "https://%s/%s/-/raw/%s" % [gl_m.get_string(1), gl_m.get_string(2), gl_m.get_string(3)]
+	return u
+
+static func resolve_local_md_path(raw_path: String) -> String:
+	var p: String = raw_path.strip_edges()
+	if (p.begins_with("\"") and p.ends_with("\"")) or (p.begins_with("'") and p.ends_with("'")):
+		p = p.substr(1, p.length() - 2).strip_edges()
+	if p == "":
+		return ""
+	if p.begins_with("user://") or p.begins_with("res://") or p.is_absolute_path():
+		return p
+	var exe_dir: String = OS.get_executable_path().get_base_dir()
+	var exe_candidate: String = exe_dir.path_join(p)
+	if FileAccess.file_exists(exe_candidate):
+		return exe_candidate
+	var user_candidate: String = ProjectSettings.globalize_path("user://").path_join(p)
+	if FileAccess.file_exists(user_candidate):
+		return user_candidate
+	return exe_candidate
+
+static func read_local_markdown(raw_path: String) -> Dictionary:
+	var resolved: String = resolve_local_md_path(raw_path)
+	if resolved == "":
+		return {"ok": false, "content": "", "resolved": "", "error": "Путь к файлу не указан"}
+	if not FileAccess.file_exists(resolved):
+		return {"ok": false, "content": "", "resolved": resolved, "error": "Локальный файл не найден: " + resolved}
+	var f: FileAccess = FileAccess.open(resolved, FileAccess.READ)
+	if f == null:
+		return {"ok": false, "content": "", "resolved": resolved, "error": "Не удалось открыть файл: " + resolved}
+	var txt: String = f.get_as_text()
+	f.close()
+	var bom: String = String.chr(0xFEFF)
+	txt = txt.trim_prefix(bom)
+	if txt.length() > MAX_MD_BYTES:
+		txt = txt.substr(0, MAX_MD_BYTES)
+	return {"ok": true, "content": txt, "resolved": resolved, "error": ""}
+
+static func fetch_markdown_source(tree: SceneTree, raw_source: String) -> Dictionary:
+	var src: String = raw_source.strip_edges()
+	if src == "":
+		return {"ok": false, "content": "", "resolved": "", "error": "Укажите локальный путь к .md или прямую ссылку http(s)://"}
+	if not is_remote_url(src):
+		return read_local_markdown(src)
+	if tree == null or tree.root == null:
+		return {"ok": false, "content": "", "resolved": src, "error": "SceneTree недоступен"}
+
+	var target_url: String = normalize_md_url(src)
+	var headers: PackedStringArray = PackedStringArray([
+		"Accept: text/markdown, text/plain, */*",
+		"User-Agent: mwai-playground/0.4.6"
+	])
+	var req: HTTPRequest = HTTPRequest.new()
+	req.accept_gzip = true
+	req.timeout = 15.0
+	req.body_size_limit = MAX_MD_BYTES
+	req.max_redirects = 5
+	tree.root.add_child(req)
+
+	var req_err: int = req.request(target_url, headers, HTTPClient.METHOD_GET)
+	if req_err != OK:
+		req.queue_free()
+		return {"ok": false, "content": "", "resolved": target_url, "error": "Ошибка HTTPRequest (код %d)" % req_err}
+
+	var completed: Array = await req.request_completed
+	req.queue_free()
+
+	var result_code: int = int(completed[0])
+	var status_code: int = int(completed[1])
+	var body_bytes: PackedByteArray = completed[3]
+
+	if result_code != HTTPRequest.RESULT_SUCCESS:
+		var net_err: String = "Таймаут загрузки .md" if result_code == HTTPRequest.RESULT_TIMEOUT else ("Сетевая ошибка загрузки .md (result=%d, HTTP %d)" % [result_code, status_code])
+		return {"ok": false, "content": "", "resolved": target_url, "error": net_err}
+	if status_code < 200 or status_code >= 300:
+		return {"ok": false, "content": "", "resolved": target_url, "error": "Сервер вернул HTTP %d" % status_code}
+
+	if body_bytes.size() >= 2 and body_bytes[0] == 0x1F and body_bytes[1] == 0x8B:
+		var unzipped: PackedByteArray = body_bytes.decompress_dynamic(MAX_MD_BYTES, FileAccess.COMPRESSION_GZIP)
+		if unzipped.size() > 0:
+			body_bytes = unzipped
+
+	var bom: String = String.chr(0xFEFF)
+	var txt: String = body_bytes.get_string_from_utf8().trim_prefix(bom)
+	return {"ok": true, "content": txt, "resolved": target_url, "error": ""}
+
+func load_server_md_instructions(tree: SceneTree, server_id: String) -> Dictionary:
+	var srv: Dictionary = get_server(server_id)
+	if srv.is_empty():
+		return {"ok": false, "content": "", "resolved": "", "error": "MCP-сервер не найден"}
+	var src: String = str(srv.get("instructions_source", "")).strip_edges()
+	var res: Dictionary = await fetch_markdown_source(tree, src)
+	if bool(res.get("ok", false)):
+		srv["instructions_source_cache"] = str(res.get("content", ""))
+		save_servers()
+	return res
 
 func has_active_tools() -> bool:
 	return get_active_count() > 0
@@ -172,6 +286,18 @@ func build_agent_system_prompt() -> String:
 		var instr: String = str(s.get("instructions", "")).strip_edges()
 		if instr != "":
 			lines.append("ОБЯЗАТЕЛЬНЫЕ ИНСТРУКЦИИ ПОЛЬЗОВАТЕЛЯ ДЛЯ ЭТОГО MCP:\n" + instr)
+		var md_src: String = str(s.get("instructions_source", "")).strip_edges()
+		var md_body: String = ""
+		if md_src != "" and not is_remote_url(md_src):
+			var local_res: Dictionary = read_local_markdown(md_src)
+			if bool(local_res.get("ok", false)):
+				md_body = str(local_res.get("content", "")).strip_edges()
+			else:
+				md_body = str(s.get("instructions_source_cache", "")).strip_edges()
+		else:
+			md_body = str(s.get("instructions_source_cache", "")).strip_edges()
+		if md_body != "":
+			lines.append("ИНСТРУКЦИЯ ИЗ MARKDOWN (%s):\n%s" % [md_src if md_src != "" else "загруженный .md", md_body.substr(0, 12000)])
 		lines.append("Доступные инструменты:")
 		var tools_arr: Array = s.get("tools", [])
 		for t_var in tools_arr:
@@ -188,10 +314,11 @@ func build_agent_system_prompt() -> String:
 
 func extract_mcp_calls(text: String) -> Array[Dictionary]:
 	var calls: Array[Dictionary] = []
-	var re: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60mcp_call\\s*([\\s\\S]*?)\\x60\\x60\\x60")
+	var re: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60(mcp_call|api_call)\\s*([\\s\\S]*?)\\x60\\x60\\x60")
 	var matches: Array[RegExMatch] = re.search_all(text)
 	for m in matches:
-		var raw_json: String = m.get_string(1).strip_edges()
+		var kind: String = m.get_string(1).to_lower()
+		var raw_json: String = m.get_string(2).strip_edges()
 		if raw_json == "":
 			continue
 		var parsed: Variant = JSON.parse_string(raw_json)
@@ -204,10 +331,12 @@ func extract_mcp_calls(text: String) -> Array[Dictionary]:
 			if not (item_var is Dictionary):
 				continue
 			var item: Dictionary = item_var
-			var t_name: String = str(item.get("tool", item.get("name", ""))).strip_edges()
+			var t_name: String = str(item.get("tool", item.get("endpoint", item.get("name", "")))).strip_edges()
 			if t_name == "":
 				continue
-			var sid: String = str(item.get("serverId", item.get("server_id", ""))).strip_edges()
+			var sid: String = str(item.get("serverId", item.get("server_id", item.get("apiId", item.get("api_id", ""))))).strip_edges()
+			if kind == "api_call" and sid != "" and not sid.begins_with("api:"):
+				sid = "api:" + sid
 			var args_var: Variant = item.get("arguments", item.get("args", {}))
 			var args: Dictionary = args_var if args_var is Dictionary else {}
 			calls.append({
@@ -218,7 +347,7 @@ func extract_mcp_calls(text: String) -> Array[Dictionary]:
 	return calls
 
 func strip_mcp_call_blocks(text: String) -> String:
-	var re: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60mcp_call\\s*[\\s\\S]*?\\x60\\x60\\x60")
+	var re: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60(?:mcp_call|api_call)\\s*[\\s\\S]*?\\x60\\x60\\x60")
 	return re.sub(text, "", true).strip_edges()
 
 func _parse_rpc_body(raw_text: String, content_type: String, expected_id: int) -> Dictionary:
@@ -275,7 +404,7 @@ func _send_rpc(tree: SceneTree, url_str: String, token: String, session_id: Stri
 	var headers: PackedStringArray = PackedStringArray([
 		"Content-Type: application/json",
 		"Accept: application/json, text/event-stream",
-		"User-Agent: mwai-playground-mcp/0.4.5"
+		"User-Agent: mwai-playground-mcp/0.4.6"
 	])
 	var clean_tok: String = token.strip_edges()
 	if clean_tok != "":
@@ -367,7 +496,7 @@ func _initialize_session(tree: SceneTree, url_str: String, token: String) -> Dic
 			"capabilities": {},
 			"clientInfo": {
 				"name": "mwar's AI Playground",
-				"version": "0.4.5"
+				"version": "0.4.6"
 			}
 		}
 	})
@@ -378,7 +507,6 @@ func _initialize_session(tree: SceneTree, url_str: String, token: String) -> Dic
 	var init_result: Dictionary = rpc_dict.get("result", {}) if rpc_dict.get("result") is Dictionary else {}
 	var proto_ver: String = str(init_result.get("protocolVersion", "2025-03-26"))
 	init_res["protocol_version"] = proto_ver
-	# Best-effort initialized notification (update session_id if server refreshes it)
 	var notif_res: Dictionary = await _send_rpc(tree, url_str, token, sid, {
 		"jsonrpc": "2.0",
 		"method": "notifications/initialized"

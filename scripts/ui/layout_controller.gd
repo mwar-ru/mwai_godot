@@ -23,19 +23,21 @@ func _init(p_host: Control, p_ui: Dictionary) -> void:
 func compute_effective_scale(win_size: Vector2i, mobile_layout: bool) -> float:
 	var is_touch_os: bool = OS.has_feature("android") or OS.has_feature("ios")
 	var base_auto: float = 1.0
-	if not mobile_layout:
-		if is_touch_os:
+	if is_touch_os:
+		if not mobile_layout:
 			# Горизонтальная мобильная вёрстка остаётся крупной и удобной для пальца
 			base_auto = clampf(float(win_size.y) / 680.0, 1.0, 1.75)
 		else:
-			# Мягкое авто-масштабирование на больших десктопных мониторах (1080p ~1.01x, 1440p ~1.06x, 4K ~1.18x)
-			var short_side: float = minf(float(win_size.x), float(win_size.y))
-			base_auto = clampf(0.88 + (short_side / 900.0) * 0.11, 0.90, 1.28)
-	else:
-		if is_touch_os:
 			base_auto = clampf(float(win_size.y) / 860.0, 0.95, 2.15)
+	else:
+		# На ПК используем строго дискретный масштаб (1.0 / 1.25 / 1.5), чтобы шрифты никогда не мылились от дробного скейла
+		var short_side: float = minf(float(win_size.x), float(win_size.y))
+		if short_side <= 1200.0:
+			base_auto = 1.0
+		elif short_side <= 1600.0:
+			base_auto = 1.25
 		else:
-			base_auto = clampf(float(win_size.y) / 960.0, 0.85, 1.22)
+			base_auto = 1.5
 	var user_mult: float = ThemeManager.ui_scale_portrait if mobile_layout else ThemeManager.ui_scale_landscape
 	return clampf(base_auto * user_mult, 0.60, 2.60)
 
@@ -207,10 +209,42 @@ func update_setting_input_height() -> void:
 	if absf(edit.custom_minimum_size.y - target_h) > 1.0:
 		edit.custom_minimum_size.y = target_h
 
+func _style_mode_btn(btn: Button, active: bool) -> void:
+	if btn == null:
+		return
+	btn.modulate = Color.WHITE
+	var pal: Dictionary = ThemeManager.get_palette()
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.set_corner_radius_all(10)
+	sb.content_margin_left = 12
+	sb.content_margin_right = 12
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	if active:
+		var ac: Color = pal["accent"]
+		sb.bg_color = Color(ac.r, ac.g, ac.b, 0.16 if ThemeManager.is_dark() else 0.12)
+		sb.border_color = ac
+		sb.set_border_width_all(2)
+		btn.add_theme_color_override("font_color", ac)
+		btn.add_theme_color_override("font_hover_color", ac)
+		btn.add_theme_color_override("font_pressed_color", ac)
+	else:
+		sb.bg_color = pal["bg_subtle"]
+		sb.border_color = pal["border"]
+		sb.set_border_width_all(1)
+		btn.add_theme_color_override("font_color", pal["text_muted"])
+		btn.add_theme_color_override("font_hover_color", pal["text"])
+		btn.add_theme_color_override("font_pressed_color", pal["text"])
+	btn.add_theme_stylebox_override("normal", sb)
+	var hv: StyleBoxFlat = sb.duplicate() as StyleBoxFlat
+	hv.bg_color = pal["bg_hover"]
+	btn.add_theme_stylebox_override("hover", hv)
+	btn.add_theme_stylebox_override("pressed", hv)
+
 func apply_mode_visibility(mode: String, is_generating: bool, quest_active: bool) -> void:
 	var is_game: bool = (mode == "game")
-	ui["mode_chat_btn"].modulate = Color("#38bdf8") if mode == "chat" else Color(1, 1, 1, 0.6)
-	ui["mode_game_btn"].modulate = Color("#38bdf8") if mode == "game" else Color(1, 1, 1, 0.6)
+	_style_mode_btn(ui["mode_chat_btn"], mode == "chat")
+	_style_mode_btn(ui["mode_game_btn"], mode == "game")
 	var show_welcome: bool = (is_game and not quest_active and not is_generating)
 	if ui.has("welcome_scroll"):
 		ui["welcome_scroll"].visible = show_welcome

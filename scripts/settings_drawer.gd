@@ -251,6 +251,18 @@ func build_ui() -> void:
 		)
 		pat_flow.add_child(p_btn)
 
+	if ThemeManager.bg_pattern == "tg_random":
+		var rnd_btn: Button = Button.new()
+		rnd_btn.text = "🎲 Новый узор"
+		rnd_btn.custom_minimum_size = Vector2(124, 30)
+		rnd_btn.add_theme_font_size_override("font_size", 12)
+		rnd_btn.add_theme_color_override("font_color", pal["accent"])
+		rnd_btn.pressed.connect(func():
+			ThemeManager.reshuffle_bg_pattern()
+			bg_pattern_changed.emit()
+		)
+		pat_flow.add_child(rnd_btn)
+
 	pat_vbox.add_child(pat_flow)
 	pat_panel.add_child(pat_vbox)
 	root_vbox.add_child(pat_panel)
@@ -323,7 +335,7 @@ func build_ui() -> void:
 
 	var clear_btn: Button = Button.new()
 	clear_btn.text = "❌ Сбросить"
-	clear_btn.modulate = Color("#f87171")
+	clear_btn.add_theme_color_override("font_color", Color("#f87171") if ThemeManager.is_dark() else Color("#dc2626"))
 	clear_btn.custom_minimum_size = Vector2(120, 38)
 	clear_btn.pressed.connect(func():
 		close()
@@ -331,7 +343,7 @@ func build_ui() -> void:
 	)
 	drawer_flow.add_child(clear_btn)
 
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.4.5"))
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.4.6"))
 	var check_upd_btn: Button = Button.new()
 	check_upd_btn.text = "⬆️ Обновления (v%s)" % ver_str
 	check_upd_btn.custom_minimum_size = Vector2(178, 38)

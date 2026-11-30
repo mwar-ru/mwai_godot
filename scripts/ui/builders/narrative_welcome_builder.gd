@@ -59,7 +59,8 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 
 	var w_title = Label.new()
 	w_title.text = "🎮 Текстовый квест"
-	w_title.modulate = Color("#4facfe")
+	w_title.add_theme_color_override("font_color", ThemeManager.get_palette()["accent"])
+	r["welcome_title_lbl"] = w_title
 	w_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	w_title.add_theme_font_size_override("font_size", 20)
 	welcome_panel.add_child(w_title)
@@ -96,7 +97,8 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	diff_box.add_theme_constant_override("separation", 6)
 	var diff_lbl = Label.new()
 	diff_lbl.text = "Сложность:"
-	diff_lbl.modulate = Color("#94a3b8")
+	diff_lbl.add_theme_color_override("font_color", ThemeManager.get_palette()["text_muted"])
+	r["welcome_diff_lbl"] = diff_lbl
 	diff_box.add_child(diff_lbl)
 	var diff_opt = OptionButton.new()
 	diff_opt.add_item("Легкая")
@@ -113,7 +115,8 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	acts_box.add_theme_constant_override("separation", 6)
 	var acts_lbl = Label.new()
 	acts_lbl.text = "Акты:"
-	acts_lbl.modulate = Color("#94a3b8")
+	acts_lbl.add_theme_color_override("font_color", ThemeManager.get_palette()["text_muted"])
+	r["welcome_acts_lbl"] = acts_lbl
 	acts_box.add_child(acts_lbl)
 
 	var acts_input = LineEdit.new()
@@ -147,7 +150,8 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	loc_box.add_theme_constant_override("separation", 6)
 	var loc_lbl = Label.new()
 	loc_lbl.text = "Локаций:"
-	loc_lbl.modulate = Color("#94a3b8")
+	loc_lbl.add_theme_color_override("font_color", ThemeManager.get_palette()["text_muted"])
+	r["welcome_loc_lbl"] = loc_lbl
 	loc_box.add_child(loc_lbl)
 
 	var loc_input = LineEdit.new()
@@ -176,7 +180,8 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	permadeath_box.add_theme_constant_override("separation", 8)
 	var permadeath_lbl = Label.new()
 	permadeath_lbl.text = "Пермасмерть:"
-	permadeath_lbl.modulate = Color("#94a3b8")
+	permadeath_lbl.add_theme_color_override("font_color", ThemeManager.get_palette()["text_muted"])
+	r["welcome_permadeath_lbl"] = permadeath_lbl
 	permadeath_box.add_child(permadeath_lbl)
 	var permadeath_check = CheckButton.new()
 	permadeath_check.button_pressed = true

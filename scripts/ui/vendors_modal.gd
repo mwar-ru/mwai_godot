@@ -67,7 +67,7 @@ func _build_shell() -> void:
 
 	var sub_lbl: Label = Label.new()
 	sub_lbl.text = "Выбирайте модели через поиск в списке провайдера и закрепляйте ★ избранные ниже"
-	sub_lbl.modulate = ThemeManager.get_palette()["text_muted"]
+	sub_lbl.add_theme_color_override("font_color", ThemeManager.get_palette()["text_muted"])
 	sub_lbl.add_theme_font_size_override("font_size", 12)
 	sub_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	title_vbox.add_child(sub_lbl)
@@ -156,7 +156,9 @@ func _show_status(msg: String, is_err: bool = false) -> void:
 		return
 	_status_label.text = msg
 	_status_label.visible = msg != ""
-	_status_label.modulate = Color("#f87171") if is_err else Color("#38bdf8")
+	var pal_st: Dictionary = ThemeManager.get_palette()
+	var err_c: Color = Color("#f87171") if ThemeManager.is_dark() else Color("#dc2626")
+	_status_label.add_theme_color_override("font_color", err_c if is_err else pal_st["accent"])
 
 func _on_add_vendor_pressed() -> void:
 	if vendor_manager == null:
@@ -210,11 +212,12 @@ func _populate_vendor_favorites(vid: String, v_url: String, is_active: bool, fav
 		chip.add_theme_constant_override("separation", 2)
 
 		var m_btn: Button = Button.new()
-		m_btn.text = "★ " + m_name
+		m_btn.text = "★ " + ("🆓 " if VendorManager.is_free_model_by_id(vid, v_url, m_name) else "") + m_name
 		m_btn.custom_minimum_size = Vector2(0, 28)
 		m_btn.tooltip_text = "Выбрать модель " + m_name
 		if is_active and m_name == vendor_manager.active_model:
-			m_btn.modulate = pal["accent"]
+			m_btn.add_theme_color_override("font_color", pal["accent"])
+			m_btn.add_theme_color_override("font_hover_color", pal["accent"])
 		m_btn.pressed.connect(func():
 			_activate_vendor(vid, m_name)
 		)
@@ -274,7 +277,7 @@ func _populate_vendor_dropdown(vid: String, v_url: String, is_active: bool, mode
 		row.add_theme_constant_override("separation", 4)
 
 		var pick_btn: Button = Button.new()
-		pick_btn.text = ("✓ " if is_cur else "") + m_name
+		pick_btn.text = ("✓ " if is_cur else "") + ("🆓 " if VendorManager.is_free_model_by_id(vid, v_url, m_name) else "") + m_name
 		pick_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		pick_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		pick_btn.clip_text = true
@@ -282,7 +285,8 @@ func _populate_vendor_dropdown(vid: String, v_url: String, is_active: bool, mode
 		pick_btn.custom_minimum_size = Vector2(0, 30)
 		pick_btn.tooltip_text = m_name
 		if is_cur:
-			pick_btn.modulate = pal["accent"]
+			pick_btn.add_theme_color_override("font_color", pal["accent"])
+			pick_btn.add_theme_color_override("font_hover_color", pal["accent"])
 		pick_btn.pressed.connect(func():
 			_open_dropdown_vid = ""
 			_activate_vendor(vid, m_name)
@@ -294,7 +298,9 @@ func _populate_vendor_dropdown(vid: String, v_url: String, is_active: bool, mode
 		star_btn.custom_minimum_size = Vector2(32, 30)
 		star_btn.tooltip_text = "Убрать из избранного" if is_fav else "Добавить в избранное"
 		if is_fav:
-			star_btn.modulate = Color("#f59e0b")
+			var star_col: Color = Color("#f59e0b") if ThemeManager.is_dark() else Color("#b45309")
+			star_btn.add_theme_color_override("font_color", star_col)
+			star_btn.add_theme_color_override("font_hover_color", star_col)
 		star_btn.pressed.connect(func():
 			vendor_manager.toggle_favorite(vid, m_name)
 			vendors_changed.emit()
@@ -358,7 +364,8 @@ func refresh_list() -> void:
 		use_btn.text = "✓ Активен" if is_active else "Выбрать"
 		use_btn.custom_minimum_size = Vector2(98, 34)
 		if is_active:
-			use_btn.modulate = pal["accent"]
+			use_btn.add_theme_color_override("font_color", pal["accent"])
+			use_btn.add_theme_color_override("font_hover_color", pal["accent"])
 		use_btn.pressed.connect(func():
 			_activate_vendor(vid, "")
 		)

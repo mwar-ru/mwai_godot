@@ -137,13 +137,14 @@ func _make_model_row(v_dict: Dictionary, m_name: String, show_vendor_tag: bool) 
 	m_btn.custom_minimum_size = Vector2(0, 36)
 	m_btn.clip_text = true
 	var short_v: String = v_name.split("(")[0].strip_edges()
-	var label_txt: String = m_name
+	var is_free_m: bool = VendorManager.is_free_model(v_dict, m_name)
+	var label_txt: String = ("🆓 " + m_name) if is_free_m else m_name
 	if show_vendor_tag and short_v != "":
-		label_txt = "%s  ·  %s" % [m_name, short_v]
+		label_txt = "%s  ·  %s" % [label_txt, short_v]
 	if is_act:
 		label_txt = "✓ " + label_txt
 	m_btn.text = label_txt
-	m_btn.tooltip_text = "%s (%s)" % [m_name, v_name]
+	m_btn.tooltip_text = "%s (%s)%s" % [m_name, v_name, " · Free tier" if is_free_m else ""]
 
 	var normal_sb: StyleBoxFlat = StyleBoxFlat.new()
 	if is_act:

@@ -150,6 +150,7 @@ func _build_sandbox_ui() -> void:
 	game_mount.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	game_mount.focus_mode = Control.FOCUS_ALL
 	game_mount.clip_contents = true
+	game_mount.resized.connect(_fit_game_to_mount)
 	game_mount_frame.add_child(game_mount)
 
 	chat_scroll = ScrollContainer.new()
@@ -474,7 +475,7 @@ func _rebuild_chat_cards() -> void:
 func _smart_scroll_chat() -> void:
 	if chat_scroll == null or not is_instance_valid(chat_scroll):
 		return
-	Callable(NarrativeManager, "_apply_smart_scroll").call_deferred(chat_scroll, _last_user_chat_card)
+	NarrativeManager.smart_scroll_container(chat_scroll, _last_user_chat_card)
 
 func _set_code_display(code_str: String) -> void:
 	if code_text_edit != null:
@@ -559,6 +560,78 @@ func _switch_tab(tab: String) -> void:
 	_update_game_frame_style()
 	if tab == "chat":
 		_smart_scroll_chat()
+	elif tab == "game":
+		call_deferred("_fit_game_to_mount")
+
+func _get_playable_size() -> Vector2:
+	if game_mount != null and game_mount.size.x >= 40.0 and game_mount.size.y >= 40.0:
+		return game_mount.size
+	if game_mount_frame != null and game_mount_frame.size.x >= 40.0 and game_mount_frame.size.y >= 40.0:
+		return Vector2(maxf(40.0, game_mount_frame.size.x - 12.0), maxf(40.0, game_mount_frame.size.y - 12.0))
+	if sandbox_panel != null and sandbox_panel.size.x >= 40.0 and sandbox_panel.size.y >= 100.0:
+		return Vector2(maxf(240.0, sandbox_panel.size.x - 24.0), maxf(220.0, sandbox_panel.size.y - 64.0))
+	var vp: Vector2 = parent_control.get_viewport_rect().size if parent_control != null else Vector2(1200.0, 800.0)
+	return Vector2(maxf(280.0, vp.x - 48.0), maxf(240.0, vp.y - 210.0))
+
+func _collect_control_bounds(node: Node, offset: Vector2, bounds: Array) -> void:
+	for ch in node.get_children():
+		if ch is Control:
+			var c: Control = ch as Control
+			if not c.visible:
+				continue
+			var c_min: Vector2 = c.get_combined_minimum_size()
+			var c_sz: Vector2 = Vector2(maxf(c.size.x, c_min.x), maxf(c.size.y, c_min.y))
+			var c_end: Vector2 = offset + c.position + c_sz
+			if c_end.x > float(bounds[0]):
+				bounds[0] = c_end.x
+			if c_end.y > float(bounds[1]):
+				bounds[1] = c_end.y
+			if not (c is ScrollContainer):
+				_collect_control_bounds(c, offset + c.position, bounds)
+
+func _fit_game_to_mount() -> void:
+	if current_game_instance == null or not is_instance_valid(current_game_instance):
+		return
+	if game_mount == null or not is_instance_valid(game_mount) or not game_mount.is_visible_in_tree():
+		return
+	var avail: Vector2 = game_mount.size
+	if avail.x < 40.0 or avail.y < 40.0:
+		return
+	current_game_instance.scale = Vector2.ONE
+	current_game_instance.pivot_offset = Vector2.ZERO
+	current_game_instance.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	current_game_instance.position = Vector2.ZERO
+	current_game_instance.size = avail
+	var min_sz: Vector2 = current_game_instance.get_combined_minimum_size()
+	var bounds: Array = [min_sz.x, min_sz.y]
+	_collect_control_bounds(current_game_instance, Vector2.ZERO, bounds)
+	var need_w: float = float(bounds[0])
+	var need_h: float = float(bounds[1])
+	if need_w > avail.x + 2.0 or need_h > avail.y + 2.0:
+		var target_w: float = maxf(avail.x, need_w)
+		var target_h: float = maxf(avail.y, need_h)
+		var fit_scale: float = clampf(minf(avail.x / maxf(1.0, target_w), avail.y / maxf(1.0, target_h)), 0.30, 1.0)
+		current_game_instance.size = Vector2(target_w, target_h)
+		current_game_instance.scale = Vector2(fit_scale, fit_scale)
+		var scaled_w: float = target_w * fit_scale
+		var scaled_h: float = target_h * fit_scale
+		current_game_instance.position = Vector2(maxf(0.0, (avail.x - scaled_w) * 0.5), maxf(0.0, (avail.y - scaled_h) * 0.5))
+	else:
+		current_game_instance.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		current_game_instance.scale = Vector2.ONE
+		current_game_instance.position = Vector2.ZERO
+		current_game_instance.size = avail
+	current_game_instance.queue_redraw()
+
+func _fit_game_to_mount_async() -> void:
+	_fit_game_to_mount()
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return
+	await tree.process_frame
+	_fit_game_to_mount()
+	await tree.process_frame
+	_fit_game_to_mount()
 
 func copy_current_content() -> void:
 	if code_view_box.visible and current_code != "":
@@ -579,20 +652,22 @@ func _build_platform_context() -> String:
 	var os_name: String = OS.get_name()
 	var is_touch: bool = DisplayServer.is_touchscreen_available() or os_name == "Android" or os_name == "iOS"
 	var vp: Vector2 = parent_control.get_viewport_rect().size if parent_control != null else Vector2(1280.0, 720.0)
-	var orient: String = "портретная" if vp.y > vp.x else "горизонтальная"
+	var play_sz: Vector2 = _get_playable_size()
+	var orient: String = "портретная" if play_sz.y > play_sz.x else "горизонтальная"
 	var dark: bool = ThemeManager.is_dark()
 	var bg_hex: String = "#0D121A" if dark else "#EEF2F6"
 	var panel_hex: String = "#151C27" if dark else "#FFFFFF"
 	var text_hex: String = "#EDF2F8" if dark else "#131924"
 	var accent_hex: String = "#38BDF8" if dark else "#2563EB"
 
-	var ctx: String = "ЦЕЛЕВАЯ ОС, УСТРОЙСТВО И ТЕМА:\n"
-	ctx += "- ОС: %s | Сенсорный экран: %s | Окно: %dx%d (%s)\n" % [os_name, "ДА" if is_touch else "НЕТ", int(vp.x), int(vp.y), orient]
+	var ctx: String = "ЦЕЛЕВАЯ ОС, ИГРОВАЯ ОБЛАСТЬ И ТЕМА:\n"
+	ctx += "- ОС: %s | Сенсорный экран: %s | Окно: %dx%d | ДОСТУПНАЯ ИГРОВАЯ ОБЛАСТЬ (size): %dx%d px (%s)\n" % [os_name, "ДА" if is_touch else "НЕТ", int(vp.x), int(vp.y), int(play_sz.x), int(play_sz.y), orient]
+	ctx += "- КРИТИЧНО ПО РАЗМЕРАМ: ВСЯ игра (поле, HUD, кнопки, сенсорные контролы, отрисовка _draw) ОБЯЗАНА помещаться строго внутри прямоугольника size (%dx%d px) БЕЗ выхода за границы и обрезания! Вычисляй размеры клеток, радиусы, отступы и координаты динамически от size (например, через minf(size.x, size.y)) и обновляй при сигнале resized. Никогда не хардкодь фиксированные 800x600 или гигантские клетки.\n" % [int(play_sz.x), int(play_sz.y)]
 	ctx += "- Активная тема: %s (фон %s, панели %s, текст %s, акцент %s). Обязательно соблюдай контраст под активную тему!\n" % [
 		"Тёмная" if dark else "Светлая", bg_hex, panel_hex, text_hex, accent_hex
 	]
 	if is_touch:
-		ctx += "- ВАЖНО ДЛЯ ЭТОЙ ОС (%s): пользователь играет на сенсорном экране без физической клавиатуры! Самостоятельно спроектируй удобное встроенное сенсорное управление именно под эту игру (экранные кнопки/крестовина/джойстик, тапы по полю, свайпы/InputEventScreenDrag — выбери наиболее естественный способ для жанра игры). Крупные зоны нажатия (>= 52x52 px).\n" % os_name
+		ctx += "- ВАЖНО ДЛЯ ЭТОЙ ОС (%s): пользователь играет на сенсорном экране без физической клавиатуры! Самостоятельно спроектируй удобное встроенное сенсорное управление именно под эту игру (экранные кнопки/крестовина/джойстик, тапы по полю, свайпы/InputEventScreenDrag — выбери наиболее естественный способ для жанра игры). Крупные зоны нажатия (>= 48x48 px), вписанные в %dx%d px.\n" % [os_name, int(play_sz.x), int(play_sz.y)]
 	else:
 		ctx += "- УПРАВЛЕНИЕ ДЛЯ ЭТОЙ ОС (%s): десктоп (клавиатура и/или мышь). Реализуй отзывчивое управление клавиатурой (WASD/стрелки/Пробел через _input или Input.is_key_pressed) и/или мышью в зависимости от жанра игры. Не загромождай экран мобильными кнопками без необходимости.\n" % os_name
 	return ctx
@@ -895,12 +970,15 @@ func _compile_and_run(code: String) -> void:
 		return
 
 	current_game_instance = instance as Control
+	_switch_tab("game")
+	var play_sz: Vector2 = _get_playable_size()
 	current_game_instance.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	current_game_instance.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	current_game_instance.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	current_game_instance.size = play_sz
 
 	game_mount.add_child(current_game_instance)
-	_switch_tab("game")
+	call_deferred("_fit_game_to_mount_async")
 	auto_repair_attempts = 0
 	_append_chat_card("Песочница", "✅ Игра успешно скомпилирована и запущена!", "ok", false)
 

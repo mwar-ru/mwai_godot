@@ -5,6 +5,13 @@ const VENDORS_PATH := "user://vendors.json"
 const DEFAULT_LOCAL_TIMEOUT_SEC: int = 300
 const DEFAULT_CLOUD_TIMEOUT_SEC: int = 120
 const MAX_RECENT_MODELS: int = 6
+const Z_AI_FREE_MODELS: Array[String] = [
+	"glm-4.7-flash",
+	"glm-4.5-flash",
+	"glm-4-flash",
+	"glm-4-flash-250414",
+	"glm-4.6v-flash",
+]
 
 var vendors: Array[Dictionary] = []
 var favorites: Array[Dictionary] = []
@@ -14,6 +21,42 @@ var active_model: String = "gemma4:12b"
 
 func _init() -> void:
 	load_config()
+
+static func is_z_ai_vendor_fields(vid: String, base_url: String) -> bool:
+	var id_low: String = vid.strip_edges().to_lower()
+	var url_low: String = base_url.strip_edges().to_lower()
+	return id_low == "z_ai" or id_low == "zai" or ("api.z.ai" in url_low) or ("bigmodel.cn" in url_low)
+
+static func is_z_ai_vendor(v: Dictionary) -> bool:
+	return is_z_ai_vendor_fields(str(v.get("id", "")), str(v.get("base_url", "")))
+
+static func is_free_model_by_id(vid: String, v_url: String, model_name: String) -> bool:
+	var m: String = model_name.strip_edges().to_lower()
+	if m == "":
+		return false
+	if m.ends_with(":free") or m.ends_with("-free"):
+		return true
+	if is_z_ai_vendor_fields(vid, v_url):
+		if Z_AI_FREE_MODELS.has(m):
+			return true
+		if ("glm-" in m) and ("flash" in m) and not ("flashx" in m):
+			return true
+	return false
+
+static func is_free_model(v: Dictionary, model_name: String) -> bool:
+	return is_free_model_by_id(str(v.get("id", "")), str(v.get("base_url", "")), model_name)
+
+static func merge_known_models(v: Dictionary, raw_models: Array) -> Array[String]:
+	var clean_list: Array[String] = []
+	if is_z_ai_vendor(v):
+		for fm in Z_AI_FREE_MODELS:
+			if not clean_list.has(fm):
+				clean_list.append(fm)
+	for m in raw_models:
+		var s: String = str(m).strip_edges()
+		if s != "" and not clean_list.has(s):
+			clean_list.append(s)
+	return clean_list
 
 static func is_local_url(url: String) -> bool:
 	var s: String = url.strip_edges().to_lower()
@@ -104,7 +147,7 @@ func _default_vendors() -> Array[Dictionary]:
 			"enabled": false,
 			"safe_12b_mode": false,
 			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
-			"models": ["glm-4.5-flash", "glm-4.7-flash", "glm-4-flash", "glm-4.5", "glm-4.6"]
+			"models": ["glm-4.7-flash", "glm-4.5-flash", "glm-4-flash", "glm-4-flash-250414", "glm-4.6v-flash", "glm-4.5", "glm-4.6"]
 		},
 		{
 			"id": "openai",
@@ -181,7 +224,7 @@ func ensure_vendor_from_api(url: String, proto: String, token: String, model: St
 		if not existing.has("timeout_sec") or int(existing.get("timeout_sec", 0)) < 15:
 			existing["timeout_sec"] = timeout_sec if timeout_sec >= 15 else default_timeout_for_url(clean_url)
 		if models_list.size() > 0:
-			existing["models"] = models_list.duplicate()
+			existing["models"] = merge_known_models(existing, models_list)
 		elif model != "" and existing.has("models") and existing["models"] is Array and not (existing["models"] as Array).has(model):
 			(existing["models"] as Array).insert(0, model)
 		active_vendor_id = vid
@@ -233,11 +276,8 @@ func update_vendor(vid: String, fields: Dictionary) -> void:
 	save_config()
 
 func set_vendor_models(vid: String, models_arr: Array) -> void:
-	var clean_list: Array[String] = []
-	for m in models_arr:
-		var s: String = str(m).strip_edges()
-		if s != "" and not clean_list.has(s):
-			clean_list.append(s)
+	var target: Dictionary = get_vendor_by_id(vid)
+	var clean_list: Array[String] = merge_known_models(target, models_arr)
 	update_vendor(vid, {"models": clean_list})
 
 func add_custom_vendor(v_name: String, base_url: String, protocol: String = "openai") -> String:
@@ -402,5 +442,11 @@ func load_config() -> void:
 			if not v.has("timeout_sec") or int(v.get("timeout_sec", 0)) < 15:
 				v["timeout_sec"] = default_timeout_for_url(str(v.get("base_url", "")))
 				changed = true
+			if is_z_ai_vendor(v):
+				var cur_models: Array = v.get("models", []) if v.get("models", []) is Array else []
+				var merged_models: Array[String] = merge_known_models(v, cur_models)
+				if merged_models.size() != cur_models.size():
+					v["models"] = merged_models
+					changed = true
 		if changed:
 			save_config()
