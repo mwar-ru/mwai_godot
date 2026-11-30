@@ -823,7 +823,7 @@ func _sanitize_code(code: String) -> String:
 		clean = clean.replace(ck, low_colors[ck])
 
 	# Godot 3 obj.connect("sig", self, "_fn") -> obj.sig.connect(_fn)
-	var re_conn3: RegEx = RegEx.create_from_string("([\\w\\.]+)\\.connect\\(\\"(\\w+)\\"\\s*,\\s*self\\s*,\\s*\\"(\\w+)\\"\\)")
+	var re_conn3: RegEx = RegEx.create_from_string("([\\w\\.]+)\\.connect\\(\"(\\w+)\"\\s*,\\s*self\\s*,\\s*\"(\\w+)\"\\)")
 	clean = re_conn3.sub(clean, "$1.$2.connect($3)", true)
 
 	var re_onready: RegEx = RegEx.create_from_string("(?m)^([ \\t]*)onready\\s+var\\b")
