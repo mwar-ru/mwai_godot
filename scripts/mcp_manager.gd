@@ -48,6 +48,7 @@ func _normalize_server(d: Dictionary) -> Dictionary:
 		"instructions": str(d.get("instructions", "")),
 		"instructions_source": str(d.get("instructions_source", "")).strip_edges(),
 		"instructions_source_cache": str(d.get("instructions_source_cache", "")),
+		"self_learning": bool(d.get("self_learning", false)),
 		"tools": tools_arr,
 		"server_info": info_dict,
 		"protocol_version": str(d.get("protocol_version", "2025-03-26"))
@@ -64,6 +65,7 @@ func add_server(srv_name: String = "", srv_url: String = "", srv_instructions: S
 		"instructions": srv_instructions,
 		"instructions_source": srv_md_source.strip_edges(),
 		"instructions_source_cache": "",
+		"self_learning": false,
 		"tools": []
 	})
 	servers.append(entry)
@@ -77,6 +79,13 @@ func remove_server(server_id: String) -> void:
 	_sessions.erase(server_id)
 	_proto_versions.erase(server_id)
 	save_servers()
+
+static func is_server_self_learning_active(srv: Dictionary) -> bool:
+	if not bool(srv.get("self_learning", false)):
+		return false
+	var md_src: String = str(srv.get("instructions_source", "")).strip_edges()
+	var md_cache: String = str(srv.get("instructions_source_cache", "")).strip_edges()
+	return md_src == "" and md_cache == ""
 
 func get_server(server_id: String) -> Dictionary:
 	for s in servers:
@@ -146,7 +155,7 @@ static func fetch_markdown_source(tree: SceneTree, raw_source: String) -> Dictio
 	var target_url: String = normalize_md_url(src)
 	var headers: PackedStringArray = PackedStringArray([
 		"Accept: text/markdown, text/plain, */*",
-		"User-Agent: mwai-playground/0.5.2"
+		"User-Agent: mwai-playground/0.5.3"
 	])
 	var req: HTTPRequest = HTTPRequest.new()
 	req.accept_gzip = true
@@ -333,8 +342,21 @@ func build_agent_system_prompt() -> String:
 		"ПОДКЛЮЧЁННЫЕ MCP-СЕРВИСЫ:"
 	]
 
+	var learning_ids: Array[String] = []
+	for s_chk in active:
+		if is_server_self_learning_active(s_chk):
+			learning_ids.append(str(s_chk.get("id", "")))
+	if not learning_ids.is_empty():
+		lines.append("")
+		lines.append("САМООБУЧЕНИЕ MCP (для сервисов: %s):" % ", ".join(learning_ids))
+		lines.append("Если в ходе работы ты выявил устойчивую рабочую практику, правильный формат параметра, неочевидное ограничение или последовательность вызовов, которой ещё нет в заметках — в самом конце ответа добавь скрытый блок:")
+		lines.append(fence + "mcp_learn")
+		lines.append("{\"serverId\": \"<ID сервиса>\", \"note\": \"Краткое проверенное правило (1-2 предложения)\"}")
+		lines.append(fence)
+		lines.append("Добавляй блок ТОЛЬКО при реально полезном и проверенном наблюдении. Не дублируй существующие заметки и не сохраняй разовые данные/секреты.")
 	for s in active:
-		lines.append("\n### Сервис \"%s\" (serverId: \"%s\")" % [str(s.get("name", "MCP")), str(s.get("id", ""))])
+		var learn_tag: String = " [самообучение ВКЛ]" if is_server_self_learning_active(s) else ""
+		lines.append("\n### Сервис \"%s\" (serverId: \"%s\")%s" % [str(s.get("name", "MCP")), str(s.get("id", "")), learn_tag])
 		var instr: String = str(s.get("instructions", "")).strip_edges()
 		if instr != "":
 			lines.append("ОБЯЗАТЕЛЬНЫЕ ИНСТРУКЦИИ ПОЛЬЗОВАТЕЛЯ ДЛЯ ЭТОГО MCP:\n" + instr)
@@ -364,6 +386,24 @@ func build_agent_system_prompt() -> String:
 			lines.append("- %s%s%s%s\n  Параметры: %s" % [bt, t_name, bt, desc_s, _summarize_tool_params(t)])
 	return "\n".join(lines)
 
+static func normalize_json_numbers(val: Variant) -> Variant:
+	if val is float:
+		var fv: float = val
+		if not is_nan(fv) and not is_inf(fv) and absf(fv) <= 9007199254740991.0 and fv == floor(fv):
+			return int(fv)
+		return fv
+	if val is Dictionary:
+		var out_d: Dictionary = {}
+		for k in (val as Dictionary).keys():
+			out_d[k] = normalize_json_numbers((val as Dictionary)[k])
+		return out_d
+	if val is Array:
+		var out_a: Array = []
+		for item in (val as Array):
+			out_a.append(normalize_json_numbers(item))
+		return out_a
+	return val
+
 func _append_parsed_call_json(raw_json: String, kind: String, calls: Array[Dictionary]) -> void:
 	var parsed: Variant = JSON.parse_string(raw_json)
 	var items: Array = []
@@ -382,7 +422,8 @@ func _append_parsed_call_json(raw_json: String, kind: String, calls: Array[Dicti
 		if kind == "api_call" and sid != "" and not sid.begins_with("api:"):
 			sid = "api:" + sid
 		var args_var: Variant = item.get("arguments", item.get("args", item.get("params", {})))
-		var args: Dictionary = args_var if args_var is Dictionary else {}
+		var norm_args: Variant = normalize_json_numbers(args_var) if args_var is Dictionary else {}
+		var args: Dictionary = norm_args if norm_args is Dictionary else {}
 		calls.append({
 			"serverId": sid,
 			"tool": t_name,
@@ -465,6 +506,78 @@ func strip_mcp_call_blocks(text: String) -> String:
 		cleaned = cleaned.substr(0, st) + cleaned.substr(en)
 	return cleaned.strip_edges()
 
+func extract_mcp_learn_notes(text: String) -> Array[Dictionary]:
+	var notes: Array[Dictionary] = []
+	var re: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60mcp_learn\\s*([\\s\\S]*?)\\x60\\x60\\x60")
+	var matches: Array[RegExMatch] = re.search_all(text)
+	for m in matches:
+		var raw_json: String = m.get_string(1).strip_edges()
+		if raw_json == "":
+			continue
+		var parsed: Variant = JSON.parse_string(raw_json)
+		var items: Array = []
+		if parsed is Array:
+			items = parsed
+		elif parsed is Dictionary:
+			items = [parsed]
+		for it in items:
+			if it is Dictionary:
+				var d: Dictionary = it
+				var sid: String = str(d.get("serverId", d.get("server_id", ""))).strip_edges()
+				var note: String = str(d.get("note", d.get("rule", d.get("text", "")))).strip_edges()
+				if note.length() >= 8:
+					notes.append({"serverId": sid, "note": note.substr(0, 420)})
+	return notes
+
+func strip_mcp_learn_blocks(text: String) -> String:
+	var re: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60mcp_learn\\s*[\\s\\S]*?\\x60\\x60\\x60")
+	return re.sub(text, "", true).strip_edges()
+
+func apply_mcp_learn_notes(notes: Array[Dictionary]) -> Array[String]:
+	var applied: Array[String] = []
+	if notes.is_empty():
+		return applied
+	var changed: bool = false
+	var dt: Dictionary = Time.get_datetime_dict_from_system(false)
+	var stamp: String = "%02d.%02d.%04d" % [int(dt.get("day", 1)), int(dt.get("month", 1)), int(dt.get("year", 2026))]
+	for item in notes:
+		var sid: String = str(item.get("serverId", "")).strip_edges()
+		var note: String = str(item.get("note", "")).strip_edges()
+		if note == "":
+			continue
+		var target_idx: int = -1
+		for i in range(servers.size()):
+			var s: Dictionary = servers[i]
+			if not is_server_self_learning_active(s):
+				continue
+			if sid != "" and (str(s.get("id", "")) == sid or str(s.get("name", "")).to_lower() == sid.to_lower()):
+				target_idx = i
+				break
+		if target_idx < 0 and sid == "":
+			var candidates: Array[int] = []
+			for i in range(servers.size()):
+				if bool(servers[i].get("enabled", false)) and is_server_self_learning_active(servers[i]):
+					candidates.append(i)
+			if candidates.size() == 1:
+				target_idx = candidates[0]
+		if target_idx < 0:
+			continue
+		var srv: Dictionary = servers[target_idx]
+		var cur_instr: String = str(srv.get("instructions", "")).strip_edges()
+		var norm_note: String = note.to_lower().replace("  ", " ")
+		if cur_instr.to_lower().find(norm_note) != -1:
+			continue
+		var bullet: String = "- [%s] %s" % [stamp, note]
+		var updated: String = (cur_instr + "\n" + bullet) if cur_instr != "" else bullet
+		if updated.length() > 8000:
+			updated = updated.substr(updated.length() - 8000)
+		srv["instructions"] = updated
+		applied.append("%s: %s" % [str(srv.get("name", "MCP")), note])
+		changed = true
+	if changed:
+		save_servers()
+	return applied
+
 func _parse_rpc_body(raw_text: String, content_type: String, expected_id: int) -> Dictionary:
 	var bom: String = String.chr(0xFEFF)
 	var trimmed: String = raw_text.trim_prefix(bom).strip_edges()
@@ -519,7 +632,7 @@ func _send_rpc(tree: SceneTree, url_str: String, token: String, session_id: Stri
 	var headers: PackedStringArray = PackedStringArray([
 		"Content-Type: application/json",
 		"Accept: application/json, text/event-stream",
-		"User-Agent: mwai-playground-mcp/0.5.2"
+		"User-Agent: mwai-playground-mcp/0.5.3"
 	])
 	var clean_tok: String = token.strip_edges()
 	if clean_tok != "":
@@ -539,7 +652,7 @@ func _send_rpc(tree: SceneTree, url_str: String, token: String, session_id: Stri
 	req.max_redirects = 5
 	tree.root.add_child(req)
 
-	var body_str: String = JSON.stringify(payload)
+	var body_str: String = JSON.stringify(normalize_json_numbers(payload))
 	var req_err: int = req.request(clean_url, headers, HTTPClient.METHOD_POST, body_str)
 	if req_err != OK:
 		req.queue_free()
@@ -611,7 +724,7 @@ func _initialize_session(tree: SceneTree, url_str: String, token: String) -> Dic
 			"capabilities": {},
 			"clientInfo": {
 				"name": "mwar's AI Playground",
-				"version": "0.5.2"
+				"version": "0.5.3"
 			}
 		}
 	})

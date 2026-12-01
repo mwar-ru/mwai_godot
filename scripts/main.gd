@@ -16,11 +16,8 @@ var mcp_modal: McpModal
 var custom_api_manager: CustomApiManager
 var web_search_manager: WebSearchManager
 
-var _mmb_scrolling: bool = false
-var _mmb_origin: Vector2 = Vector2.ZERO
-var _mmb_scroll_accum: float = 0.0
-var _mmb_target: ScrollContainer = null
-var _mmb_indicator: PanelContainer = null
+var scroll_assist: ScrollAssist
+var mcp_agent: McpAgentController
 
 var ui: Dictionary = {}
 var sandbox_manager: SandboxManager
@@ -30,18 +27,9 @@ var active_pending_task: Dictionary = {}
 var _has_virtual_keyboard: bool = false
 var _last_kb_height: int = 0
 var _current_genre: String = "scifi"
-const MAX_MCP_AGENT_STEPS: int = 8
 
 var _pending_update_info: Dictionary = {}
 var _is_update_downloading: bool = false
-var _mcp_agent_active: bool = false
-var _mcp_agent_wrapup: bool = false
-var _mcp_agent_step: int = 0
-var _mcp_agent_messages: Array = []
-var _mcp_agent_traces: Array = []
-var _mcp_agent_user_text: String = ""
-var _mcp_agent_user_timestamp: String = ""
-var _mcp_agent_thinking: String = ""
 var _pending_user_timestamp: String = ""
 
 func _log_step(msg: String) -> void:
@@ -74,6 +62,10 @@ func _stamp_latest_log_entry(user_ts: String = "") -> void:
 func _ready() -> void:
 	_log_step("Main._ready: старт инициализации")
 	_has_virtual_keyboard = DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD)
+	if OS.has_feature("android") or OS.has_feature("ios"):
+		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR)
+	get_window().snap_2d_transforms_to_pixel = true
+	get_window().snap_2d_vertices_to_pixel = true
 	api = ApiClient.new()
 	quest = QuestEngine.new()
 	story = StoryController.new(quest, api)
@@ -95,8 +87,9 @@ func _ready() -> void:
 	add_child(sandbox_manager)
 	sandbox_manager.setup(self, ui, api)
 	sandbox_manager.sandbox_closed.connect(func():
-		layout.apply_mode_visibility(story.current_mode, is_generating, quest.is_game_active)
+		layout.apply_mode_visibility(story.current_mode, is_generating, quest.is_game_active, false)
 	)
+	sandbox_manager.state_changed.connect(_on_sandbox_state_changed)
 
 	choice_manager = ChoiceButtonManager.new(
 		ui["choices_container"], quest, story,
@@ -121,6 +114,8 @@ func _ready() -> void:
 	settings_drawer.bg_pattern_changed.connect(_on_bg_pattern_changed)
 	if settings_drawer.has_signal("install_update_requested"):
 		settings_drawer.install_update_requested.connect(_on_update_now_pressed)
+	if settings_drawer.has_signal("open_last_sandbox_requested"):
+		settings_drawer.open_last_sandbox_requested.connect(_on_open_last_sandbox_requested)
 
 	vendors_modal = VendorsModal.new()
 	add_child(vendors_modal)
@@ -141,7 +136,16 @@ func _ready() -> void:
 	add_child(mcp_modal)
 	mcp_modal.setup(mcp_manager, custom_api_manager)
 	mcp_modal.mcp_changed.connect(func(): update_smartbar_ui())
-	_setup_mmb_indicator()
+	scroll_assist = ScrollAssist.new()
+	add_child(scroll_assist)
+	scroll_assist.setup(self, ui)
+
+	mcp_agent = McpAgentController.new()
+	add_child(mcp_agent)
+	mcp_agent.setup(
+		self, ui, api, story, mcp_manager, custom_api_manager, web_search_manager,
+		rebuild_narrative, show_toast, set_ui_locked, _trigger_auto_save, _format_now_timestamp, _stamp_latest_log_entry
+	)
 
 	model_switcher = ModelSwitcherPopup.new()
 	add_child(model_switcher)
@@ -257,131 +261,12 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
 		_trigger_auto_save()
 	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
-		_stop_mmb_scroll()
+		if scroll_assist != null:
+			scroll_assist.stop_mmb_scroll()
+	elif what == NOTIFICATION_WM_SIZE_CHANGED:
+		call_deferred("_on_viewport_resized")
 
-func _setup_mmb_indicator() -> void:
-	_mmb_indicator = PanelContainer.new()
-	_mmb_indicator.visible = false
-	_mmb_indicator.z_index = 220
-	_mmb_indicator.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_mmb_indicator.custom_minimum_size = Vector2(30, 30)
-	var sb: StyleBoxFlat = StyleBoxFlat.new()
-	sb.bg_color = Color(0.08, 0.12, 0.22, 0.88)
-	sb.border_color = Color(0.31, 0.67, 1.0, 0.9)
-	sb.set_border_width_all(2)
-	sb.set_corner_radius_all(15)
-	_mmb_indicator.add_theme_stylebox_override("panel", sb)
-	var lbl: Label = Label.new()
-	lbl.text = "↕"
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	lbl.add_theme_color_override("font_color", Color("#38bdf8"))
-	lbl.add_theme_font_size_override("font_size", 15)
-	_mmb_indicator.add_child(lbl)
-	add_child(_mmb_indicator)
-
-func _stop_mmb_scroll() -> void:
-	_mmb_scrolling = false
-	_mmb_scroll_accum = 0.0
-	_mmb_target = null
-	if _mmb_indicator != null:
-		_mmb_indicator.visible = false
-
-func _is_scrollable_container(sc: ScrollContainer) -> bool:
-	if sc == null or not is_instance_valid(sc) or not sc.is_visible_in_tree():
-		return false
-	var vb: VScrollBar = sc.get_v_scroll_bar()
-	if vb == null:
-		return false
-	return vb.max_value > vb.page + 1.0
-
-func _get_active_scroll_container() -> ScrollContainer:
-	if sandbox_manager != null and sandbox_manager.is_active and sandbox_manager.chat_scroll != null and sandbox_manager.chat_scroll.is_visible_in_tree():
-		return sandbox_manager.chat_scroll
-	if ui.has("welcome_scroll") and ui["welcome_scroll"] is ScrollContainer and (ui["welcome_scroll"] as ScrollContainer).is_visible_in_tree():
-		return ui["welcome_scroll"] as ScrollContainer
-	if ui.has("messages_scroll") and ui["messages_scroll"] is ScrollContainer and (ui["messages_scroll"] as ScrollContainer).is_visible_in_tree():
-		return ui["messages_scroll"] as ScrollContainer
-	return null
-
-func _find_scroll_under_mouse(node: Node, pos: Vector2) -> ScrollContainer:
-	if node is Control:
-		var ctrl: Control = node as Control
-		if not ctrl.visible:
-			return null
-	var ch_count: int = node.get_child_count()
-	for i in range(ch_count - 1, -1, -1):
-		var found: ScrollContainer = _find_scroll_under_mouse(node.get_child(i), pos)
-		if found != null:
-			return found
-	if node is ScrollContainer:
-		var sc: ScrollContainer = node as ScrollContainer
-		if _is_scrollable_container(sc) and sc.get_global_rect().has_point(pos):
-			return sc
-	return null
-
-func _input(event: InputEvent) -> void:
-	if event is InputEventMouseButton:
-		var mb: InputEventMouseButton = event as InputEventMouseButton
-		if mb.button_index == MOUSE_BUTTON_MIDDLE:
-			if mb.pressed:
-				var sc: ScrollContainer = _find_scroll_under_mouse(self, mb.position)
-				if sc == null:
-					var fallback_sc: ScrollContainer = _get_active_scroll_container()
-					if _is_scrollable_container(fallback_sc):
-						sc = fallback_sc
-				if sc != null:
-					_mmb_scrolling = true
-					_mmb_origin = mb.position
-					_mmb_scroll_accum = 0.0
-					_mmb_target = sc
-					if _mmb_indicator != null:
-						_mmb_indicator.position = mb.position - Vector2(15, 15)
-						_mmb_indicator.visible = true
-					get_viewport().set_input_as_handled()
-			else:
-				if _mmb_scrolling:
-					_stop_mmb_scroll()
-					get_viewport().set_input_as_handled()
-		return
-	if event is InputEventKey:
-		var ke: InputEventKey = event as InputEventKey
-		if not ke.pressed:
-			return
-		if ke.keycode == KEY_ESCAPE and _mmb_scrolling:
-			_stop_mmb_scroll()
-			get_viewport().set_input_as_handled()
-			return
-		if (ke.keycode == KEY_PAGEUP or ke.keycode == KEY_PAGEDOWN) and not ke.ctrl_pressed and not ke.alt_pressed and not ke.meta_pressed:
-			if (mcp_modal != null and mcp_modal.visible) or (vendors_modal != null and vendors_modal.visible) or (settings_drawer != null and settings_drawer.is_open) or (model_switcher != null and model_switcher.is_open):
-				return
-			if sandbox_manager != null and sandbox_manager.is_active and sandbox_manager.is_game_focused:
-				return
-			var focus_owner: Control = get_viewport().gui_get_focus_owner()
-			if focus_owner is TextEdit or focus_owner is CodeEdit:
-				return
-			var sc_key: ScrollContainer = _get_active_scroll_container()
-			if sc_key != null:
-				var step_y: int = maxi(160, int(round(sc_key.size.y * 0.85)))
-				var dir_sign: int = -1 if ke.keycode == KEY_PAGEUP else 1
-				sc_key.scroll_vertical = maxi(0, sc_key.scroll_vertical + dir_sign * step_y)
-				get_viewport().set_input_as_handled()
-
-func _process(delta: float) -> void:
-	if _mmb_scrolling:
-		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE) or not is_instance_valid(_mmb_target) or not _mmb_target.is_visible_in_tree():
-			_stop_mmb_scroll()
-		else:
-			var dy: float = get_viewport().get_mouse_position().y - _mmb_origin.y
-			if absf(dy) > 10.0:
-				var dist: float = absf(dy) - 10.0
-				var speed: float = signf(dy) * minf(2800.0, pow(dist / 14.0, 1.45) * 420.0)
-				_mmb_scroll_accum += speed * delta
-				var step_px: int = int(_mmb_scroll_accum)
-				if step_px != 0:
-					_mmb_scroll_accum -= float(step_px)
-					_mmb_target.scroll_vertical = maxi(0, _mmb_target.scroll_vertical + step_px)
+func _process(_delta: float) -> void:
 	# Вызываем только если платформа реально поддерживает экранную клавиатуру (Android/iOS)
 	if _has_virtual_keyboard:
 		var kb_h = DisplayServer.virtual_keyboard_get_height()
@@ -399,7 +284,8 @@ func _process(delta: float) -> void:
 
 func _trigger_auto_save() -> void:
 	if session_manager:
-		session_manager.auto_save(story.current_mode, story, quest, api, active_pending_task)
+		var sb_state: Dictionary = sandbox_manager.export_state_for_autosave() if sandbox_manager != null else {}
+		session_manager.auto_save(story.current_mode, story, quest, api, active_pending_task, sb_state)
 
 func _restore_session_state(data: Dictionary) -> void:
 	if data.has("chat_story_log") and data["chat_story_log"] is Array and data["chat_story_log"].size() > 0:
@@ -434,6 +320,11 @@ func _restore_session_state(data: Dictionary) -> void:
 		if ui.has("map_view"):
 			ui["map_view"].root_loc = quest.current_location
 			ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
+
+	if data.has("sandbox_last_state") and data["sandbox_last_state"] is Dictionary and sandbox_manager != null:
+		sandbox_manager.load_saved_state_from_autosave(data["sandbox_last_state"])
+		if settings_drawer != null and settings_drawer.has_method("set_sandbox_resume_info"):
+			settings_drawer.set_sandbox_resume_info(sandbox_manager.has_last_state(), sandbox_manager.get_last_state_title())
 
 	update_smartbar_ui()
 	rebuild_narrative()
@@ -519,19 +410,35 @@ func _collect_scenario_params_from_ui() -> void:
 	quest.scenario_params["permadeath"] = ui["param_permadeath_check"].button_pressed
 
 func _on_sandbox_game_loaded(data: Dictionary) -> void:
-	set_mode("game")
-	sandbox_manager.load_game_from_data(data)
-	show_toast("🎮 Мини-игра '%s' загружена!" % data.get("title", "Игра"))
+	story.current_mode = "game"
+	if sandbox_manager.load_game_from_data(data):
+		layout.apply_mode_visibility("game", is_generating, quest.is_game_active, true)
+		_sync_relief_background()
+		update_smartbar_ui()
+		show_toast("🎮 Мини-игра '%s' загружена!" % data.get("title", "Игра"))
+		_trigger_auto_save()
+
+func _on_sandbox_state_changed() -> void:
+	if settings_drawer != null and sandbox_manager != null and settings_drawer.has_method("set_sandbox_resume_info"):
+		settings_drawer.set_sandbox_resume_info(sandbox_manager.has_last_state(), sandbox_manager.get_last_state_title())
 	_trigger_auto_save()
+
+func _on_open_last_sandbox_requested() -> void:
+	if sandbox_manager == null or not sandbox_manager.has_last_state():
+		return
+	story.current_mode = "game"
+	if sandbox_manager.restore_last_state():
+		layout.apply_mode_visibility("game", is_generating, quest.is_game_active, true)
+		_sync_relief_background()
+		update_smartbar_ui()
+		_trigger_auto_save()
+		show_toast("🕹️ Песочница: " + sandbox_manager.get_last_state_title())
 
 func _on_start_demo_prison_pressed() -> void:
 	if is_generating:
 		return
 	if sandbox_manager != null and sandbox_manager.is_active:
-		sandbox_manager.set_game_focus(false)
-		sandbox_manager.is_active = false
-		if sandbox_manager.sandbox_panel != null:
-			sandbox_manager.sandbox_panel.visible = false
+		sandbox_manager.close_sandbox()
 	story.current_mode = "game"
 	story.game_story_log.clear()
 	_current_genre = "scifi"
@@ -546,6 +453,7 @@ func _on_start_demo_prison_pressed() -> void:
 	update_character_ui()
 	ui["map_view"].root_loc = quest.current_location
 	ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
+	if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
 	ui["choices_container"].visible = true
 	rebuild_narrative()
 	_trigger_auto_save()
@@ -567,6 +475,8 @@ func _on_start_generate_campaign_pressed() -> void:
 	story.start_campaign_generation(s, get_tree())
 
 func _on_quest_blueprint_loaded(json: Dictionary) -> void:
+	if sandbox_manager != null and sandbox_manager.is_active:
+		sandbox_manager.close_sandbox()
 	prison_demo.reset()
 	quest.apply_generated_blueprint(json, json.get("title", "Загруженный квест"))
 	if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = false
@@ -578,6 +488,7 @@ func _on_quest_blueprint_loaded(json: Dictionary) -> void:
 	update_character_ui()
 	ui["map_view"].root_loc = quest.current_location
 	ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
+	if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
 	ui["choices_container"].visible = true
 	rebuild_narrative()
 	_trigger_auto_save()
@@ -609,7 +520,8 @@ func _on_session_data_loaded(json: Dictionary) -> void:
 		update_character_ui()
 		ui["map_view"].root_loc = quest.current_location
 		ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
-		ui["choices_container"].visible = true
+		if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
+	ui["choices_container"].visible = true
 
 	settings_drawer.save_settings()
 	settings_drawer.build_ui()
@@ -652,6 +564,7 @@ func _submit_input() -> void:
 			ui["live_status_label"].text = "🚀 Генерация игры по запросу..."
 			_set_live_status_color(true)
 			sandbox_manager.start_new_game(text)
+			layout.apply_mode_visibility("game", true, quest.is_game_active, true)
 		elif sandbox_manager.is_active:
 			# Песочница уже открыта — пользователь вносит правки в код игры!
 			set_ui_locked(true)
@@ -663,6 +576,8 @@ func _submit_input() -> void:
 			handle_choice(text)
 	else:
 		# Чат (с поддержкой MCP-агента при наличии активных инструментов)
+		if mcp_agent != null and mcp_agent.is_paused():
+			mcp_agent.clear_paused_state()
 		ui["narrative_box"].clear()
 		ui["narrative_box"].visible = true
 		ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, CommonStyle.escape_bbcode(text)])
@@ -673,10 +588,11 @@ func _submit_input() -> void:
 		_trigger_auto_save()
 		_pending_user_timestamp = _format_now_timestamp()
 		var has_tools: bool = (mcp_manager != null and mcp_manager.has_active_tools()) or (custom_api_manager != null and custom_api_manager.has_active_apis()) or (web_search_manager != null and web_search_manager.enabled)
-		if has_tools:
-			_start_mcp_agent_chat(text)
+		if has_tools and mcp_agent != null:
+			mcp_agent.start_chat(text, _pending_user_timestamp)
 		else:
-			_mcp_agent_active = false
+			if mcp_agent != null:
+				mcp_agent.clear_paused_state()
 			story.send_chat_message(text, get_tree())
 
 func handle_choice(choice_text: String) -> void:
@@ -701,7 +617,8 @@ func handle_choice(choice_text: String) -> void:
 			update_character_ui()
 			story.dynamic_game_choices = prison_demo.get_location_choices(quest)
 			ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
-			ui["choices_container"].visible = true
+			if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
+	ui["choices_container"].visible = true
 			rebuild_narrative()
 			_trigger_auto_save()
 			return
@@ -715,7 +632,8 @@ func handle_choice(choice_text: String) -> void:
 		update_character_ui()
 		story.dynamic_game_choices = quest.generate_location_choices()
 		ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
-		ui["choices_container"].visible = true
+		if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
+	ui["choices_container"].visible = true
 		rebuild_narrative()
 		story.check_and_trigger_world_expansion(get_tree())
 		_trigger_auto_save()
@@ -738,7 +656,8 @@ func handle_choice(choice_text: String) -> void:
 		update_character_ui()
 		story.dynamic_game_choices = quest.generate_location_choices()
 		ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
-		ui["choices_container"].visible = true
+		if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
+	ui["choices_container"].visible = true
 		rebuild_narrative()
 		story.check_and_trigger_world_expansion(get_tree())
 		_trigger_auto_save()
@@ -765,8 +684,8 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		update_smartbar_ui()
 		return
 
-	if story.current_mode == "chat" and _mcp_agent_active:
-		_handle_mcp_agent_turn(narrative, thinking, stats_data)
+	if story.current_mode == "chat" and mcp_agent != null and mcp_agent.is_active():
+		mcp_agent.handle_turn(narrative, thinking, stats_data)
 		return
 
 	var result = story.handle_stream_completed(narrative, thinking, stats_data, ui["setting_text_edit"].text)
@@ -781,6 +700,7 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = false
 		if ui.has("welcome_panel"): ui["welcome_panel"].visible = false
 		if ui.has("messages_scroll"): ui["messages_scroll"].visible = true
+		if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
 		if ui.has("choices_container"): ui["choices_container"].visible = true
 		set_ui_locked(false)
 		refresh_choices()
@@ -790,7 +710,8 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 	if result.has("turn_applied"):
 		update_character_ui()
 		ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
-		ui["choices_container"].visible = true
+		if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
+	ui["choices_container"].visible = true
 		set_ui_locked(false)
 		refresh_choices()
 		story.check_and_trigger_world_expansion(get_tree())
@@ -807,7 +728,8 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 
 func _on_stream_error(msg: String) -> void:
 	active_pending_task.clear()
-	_mcp_agent_active = false
+	if mcp_agent != null:
+		mcp_agent.on_stream_error()
 
 	if sandbox_manager and sandbox_manager.is_generating_game:
 		sandbox_manager.on_stream_error(msg)
@@ -829,14 +751,14 @@ func _on_models_loaded(count: int, err: String) -> void:
 
 func _on_clear_mode_pressed() -> void:
 	active_pending_task.clear()
+	if story.current_mode == "chat" and mcp_agent != null and (mcp_agent.is_paused() or mcp_agent.is_active()):
+		mcp_agent.clear_paused_state()
 	story.clear_current_log()
 	if story.current_mode == "game":
+		if sandbox_manager != null and sandbox_manager.is_active:
+			sandbox_manager.close_sandbox()
 		prison_demo.reset()
-		if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = true
-		if ui.has("welcome_panel"): ui["welcome_panel"].visible = true
-		if ui.has("messages_scroll"): ui["messages_scroll"].visible = false
-		if ui.has("narrative_box"): ui["narrative_box"].visible = false
-		if ui.has("choices_container"): ui["choices_container"].visible = false
+		layout.apply_mode_visibility("game", false, false, false)
 	_trigger_auto_save()
 
 func _on_save_quest_clicked() -> void:
@@ -983,7 +905,10 @@ func set_mode(mode: String) -> void:
 	if mode != "game" and sandbox_manager != null:
 		sandbox_manager.set_game_focus(false)
 	story.current_mode = mode
-	layout.apply_mode_visibility(mode, is_generating, quest.is_game_active)
+	var sb_on: bool = sandbox_manager != null and sandbox_manager.is_active
+	layout.apply_mode_visibility(mode, is_generating, quest.is_game_active, sb_on)
+	if mcp_agent != null:
+		mcp_agent.set_banner_visible_for_mode(mode)
 	_sync_relief_background()
 	update_smartbar_ui()
 	rebuild_narrative()
@@ -1010,6 +935,8 @@ func _on_toggle_think_index(idx: int) -> void:
 func refresh_choices() -> void:
 	if choice_manager:
 		choice_manager.refresh(is_generating)
+	if layout != null:
+		layout.call_deferred("update_choices_scroll_height")
 
 func _on_meta_clicked(meta: Variant) -> void:
 	var s: String = str(meta).strip_edges()
@@ -1098,194 +1025,6 @@ func _on_open_mcp_pressed() -> void:
 	if mcp_modal != null:
 		mcp_modal.open_modal()
 
-func _start_mcp_agent_chat(user_text: String) -> void:
-	_mcp_agent_active = true
-	_mcp_agent_wrapup = false
-	_mcp_agent_step = 0
-	_mcp_agent_traces.clear()
-	_mcp_agent_user_text = user_text
-	_mcp_agent_user_timestamp = _pending_user_timestamp if _pending_user_timestamp != "" else _format_now_timestamp()
-	_mcp_agent_thinking = ""
-	_mcp_agent_messages.clear()
-	var tool_prompts: Array[String] = []
-	if web_search_manager != null and web_search_manager.enabled:
-		var wp: String = web_search_manager.build_agent_system_prompt()
-		if wp != "":
-			tool_prompts.append(wp)
-	if mcp_manager != null:
-		var mp: String = mcp_manager.build_agent_system_prompt()
-		if mp != "":
-			tool_prompts.append(mp)
-	if custom_api_manager != null:
-		var ap: String = custom_api_manager.build_agent_system_prompt()
-		if ap != "":
-			tool_prompts.append(ap)
-	var sys_prompt: String = "Ты — толковый AI-ассистент. Отвечай на языке пользователя, используй Markdown и блоки кода с указанием языка.\n\n" + "\n\n".join(tool_prompts)
-	_mcp_agent_messages.append({"role": "system", "content": sys_prompt})
-	var hist: Array = story.chat_story_log
-	var start_idx: int = max(0, hist.size() - 6)
-	for i in range(start_idx, hist.size()):
-		var entry_var: Variant = hist[i]
-		if entry_var is Dictionary:
-			var e: Dictionary = entry_var
-			var act: String = str(e.get("action", "")).strip_edges()
-			var nar: String = str(e.get("narrative", "")).strip_edges()
-			if act != "":
-				_mcp_agent_messages.append({"role": "user", "content": act})
-			if nar != "":
-				_mcp_agent_messages.append({"role": "assistant", "content": nar})
-	_mcp_agent_messages.append({"role": "user", "content": user_text})
-	api.send_chat(_mcp_agent_messages, get_tree(), false)
-
-func _handle_mcp_agent_turn(narrative: String, thinking: String, stats_data: Dictionary) -> void:
-	if thinking.strip_edges() != "":
-		_mcp_agent_thinking = (_mcp_agent_thinking + "\n\n" + thinking.strip_edges()).strip_edges()
-	story.chat_tokens += int(stats_data.get("content_tokens", 0))
-	if int(stats_data.get("prompt_tokens", 0)) > 0:
-		story.chat_context_tokens = int(stats_data.get("prompt_tokens", 0))
-	var calls: Array[Dictionary] = mcp_manager.extract_mcp_calls(narrative)
-	if not calls.is_empty() and not _mcp_agent_wrapup and _mcp_agent_step < MAX_MCP_AGENT_STEPS:
-		_mcp_agent_step += 1
-		var res_blocks: Array[String] = []
-		var step_had_error: bool = false
-		for c in calls:
-			var t_name: String = str(c.get("tool", ""))
-			var s_id: String = str(c.get("serverId", ""))
-			var args_var: Variant = c.get("arguments", {})
-			var args_d: Dictionary = args_var if args_var is Dictionary else {}
-			if web_search_manager != null and web_search_manager.enabled and WebSearchManager.is_web_call(s_id, t_name):
-				var clean_wt: String = "web_fetch" if t_name.strip_edges().to_lower() == "web_fetch" else "web_search"
-				if clean_wt == "web_fetch":
-					ui["live_status_label"].text = "🌐 Читаю страницу: %s..." % str(args_d.get("url", "")).substr(0, 48)
-				else:
-					ui["live_status_label"].text = "🌐 Ищу в сети: «%s»..." % str(args_d.get("query", args_d.get("q", ""))).substr(0, 48)
-				_set_live_status_color(true)
-				var t0_web: int = Time.get_ticks_msec()
-				var web_res: Dictionary = await web_search_manager.execute_tool(get_tree(), clean_wt, args_d)
-				var elapsed_web_ms: int = maxi(1, Time.get_ticks_msec() - t0_web)
-				var web_out: String = str(web_res.get("output", ""))
-				var web_err: bool = bool(web_res.get("is_error", false))
-				if web_err:
-					step_had_error = true
-				_mcp_agent_traces.append({
-					"server_name": "🌐 Веб-поиск",
-					"tool_name": clean_wt,
-					"arguments": args_d.duplicate(true),
-					"elapsed_ms": elapsed_web_ms,
-					"is_error": web_err,
-					"output": web_out.substr(0, 6000),
-					"expanded": false
-				})
-				res_blocks.append("Результат [Веб-поиск / %s] (%s):\n%s" % [clean_wt, "ОШИБКА" if web_err else "OK", web_out.substr(0, 6500)])
-				continue
-			var is_api_call: bool = s_id.begins_with("api:")
-			var api_match: Dictionary = {}
-			if custom_api_manager != null and is_api_call:
-				api_match = custom_api_manager.find_api_and_endpoint(s_id, t_name)
-			var srv: Dictionary = {} if is_api_call else mcp_manager.find_server_for_call(s_id, t_name)
-			if srv.is_empty() and api_match.is_empty() and custom_api_manager != null:
-				api_match = custom_api_manager.find_api_and_endpoint(s_id, t_name)
-			if not api_match.is_empty():
-				var api_d: Dictionary = api_match["api"]
-				var ep_d: Dictionary = api_match["endpoint"]
-				var api_name: String = str(api_d.get("name", "Custom API"))
-				var ep_label: String = str(ep_d.get("name", t_name))
-				ui["live_status_label"].text = "🌐 Выполняю API: %s → %s..." % [api_name, ep_label]
-				_set_live_status_color(true)
-				var t0_api: int = Time.get_ticks_msec()
-				var api_res: Dictionary = await custom_api_manager.execute_endpoint(get_tree(), str(api_d.get("id", "")), str(ep_d.get("id", ep_label)), args_d)
-				var elapsed_api_ms: int = maxi(1, Time.get_ticks_msec() - t0_api)
-				var api_out: String = str(api_res.get("output", ""))
-				var api_err: bool = bool(api_res.get("is_error", true))
-				var red_req: Variant = api_res.get("redacted_request", args_d)
-				if api_err:
-					step_had_error = true
-				_mcp_agent_traces.append({
-					"server_name": "API: " + api_name,
-					"tool_name": ep_label,
-					"arguments": red_req if red_req is Dictionary else args_d.duplicate(true),
-					"elapsed_ms": elapsed_api_ms,
-					"is_error": api_err,
-					"output": api_out.substr(0, 6000),
-					"expanded": false
-				})
-				res_blocks.append("Результат Custom API [%s / %s] (%s):\n%s" % [api_name, ep_label, "ОШИБКА" if api_err else "OK", api_out.substr(0, 5000)])
-				continue
-			if srv.is_empty():
-				res_blocks.append("Инструмент %s: активный MCP-сервер или Custom API не найден." % t_name)
-				continue
-			var srv_name: String = str(srv.get("name", "MCP"))
-			ui["live_status_label"].text = "🧩 Выполняю MCP: %s → %s..." % [srv_name, t_name]
-			_set_live_status_color(true)
-			var t0_mcp: int = Time.get_ticks_msec()
-			var call_res: Dictionary = await mcp_manager.call_tool(get_tree(), str(srv.get("id", "")), t_name, args_d)
-			var elapsed_mcp_ms: int = maxi(1, Time.get_ticks_msec() - t0_mcp)
-			var out_txt: String = str(call_res.get("output", ""))
-			var is_err: bool = (not bool(call_res.get("ok", false))) or bool(call_res.get("is_error", false))
-			if is_err:
-				step_had_error = true
-			_mcp_agent_traces.append({
-				"server_name": srv_name,
-				"tool_name": t_name,
-				"arguments": args_d.duplicate(true),
-				"elapsed_ms": elapsed_mcp_ms,
-				"is_error": is_err,
-				"output": out_txt.substr(0, 6000),
-				"expanded": false
-			})
-			res_blocks.append("Результат MCP [%s / %s] (%s):\n%s" % [srv_name, t_name, "ОШИБКА" if is_err else "OK", out_txt.substr(0, 5000)])
-		var err_hint: String = " Часть вызовов завершилась ошибкой — проверь точную схему параметров инструмента (типы, enum, имена полей) перед повторным вызовом." if step_had_error else ""
-		_mcp_agent_messages.append({"role": "assistant", "content": narrative})
-		_mcp_agent_messages.append({"role": "user", "content": "[MCP_TOOL_RESULTS]\n" + "\n\n".join(res_blocks) + "\n\nИспользуй эти реальные данные." + err_hint + " Дай пользователю итоговый ответ в Markdown (или вызови следующий инструмент, если необходимо)."})
-		ui["narrative_box"].clear()
-		ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, CommonStyle.escape_bbcode(_mcp_agent_user_text)])
-		api.send_chat(_mcp_agent_messages, get_tree(), false)
-		return
-
-	# Если лимит шагов исчерпан, но модель снова прислала только mcp_call — делаем 1 финальный шаг подведения итогов
-	var stripped_now: String = mcp_manager.strip_mcp_call_blocks(narrative)
-	if not calls.is_empty() and stripped_now == "" and not _mcp_agent_wrapup:
-		_mcp_agent_wrapup = true
-		ui["live_status_label"].text = "🧩 Формирую итоговый ответ по результатам инструментов..."
-		_set_live_status_color(true)
-		_mcp_agent_messages.append({"role": "assistant", "content": narrative})
-		_mcp_agent_messages.append({"role": "user", "content": "Лимит шагов вызова инструментов исчерпан. Больше НЕ вызывай MCP/API и НЕ пиши блоки mcp_call/api_call — дай пользователю понятный итоговый ответ в Markdown на основе уже полученных результатов (и честно сообщи, если часть вызовов завершилась ошибкой)."})
-		ui["narrative_box"].clear()
-		ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, CommonStyle.escape_bbcode(_mcp_agent_user_text)])
-		api.send_chat(_mcp_agent_messages, get_tree(), false)
-		return
-
-	var final_text: String = stripped_now
-	if final_text == "":
-		if calls.is_empty():
-			final_text = narrative.strip_edges()
-		else:
-			final_text = "Достигнут лимит шагов вызова инструментов. Подробности всех выполненных запросов и ответов раскрываются в карточках MCP выше."
-	var entry: Dictionary = {
-		"action": _mcp_agent_user_text,
-		"user_timestamp": _mcp_agent_user_timestamp,
-		"narrative": final_text,
-		"timestamp": _format_now_timestamp(),
-		"thinking": _mcp_agent_thinking,
-		"thinking_expanded": false,
-		"stats": stats_data,
-		"model": api.model_name,
-		"address": api.base_url,
-		"mcp_calls": _mcp_agent_traces.duplicate(true)
-	}
-	story.chat_story_log.append(entry)
-	_mcp_agent_active = false
-	_mcp_agent_wrapup = false
-	_pending_user_timestamp = ""
-	update_smartbar_ui()
-	rebuild_narrative()
-	set_ui_locked(false)
-	_trigger_auto_save()
-	if story.chat_queue.size() > 0:
-		var next_text: String = story.chat_queue.pop_front()
-		ui["input_text_edit"].text = next_text
-		_submit_input()
-
 func _on_vendor_applied(vendor: Dictionary, model_name: String) -> void:
 	if settings_drawer != null:
 		settings_drawer.apply_vendor_selection(vendor, model_name)
@@ -1331,6 +1070,8 @@ func _apply_theme_to_ui() -> void:
 		ui["sb_bg_status"].add_theme_color_override("font_color", pal["accent"])
 	if ui.has("sb_update_status"):
 		ui["sb_update_status"].add_theme_color_override("font_color", pal["accent"])
+	if mcp_agent != null:
+		mcp_agent.style_banner()
 	if ui.has("welcome_title_lbl"):
 		ui["welcome_title_lbl"].add_theme_color_override("font_color", pal["accent"])
 	for wl_key in ["welcome_diff_lbl", "welcome_acts_lbl", "welcome_loc_lbl", "welcome_permadeath_lbl"]:
@@ -1341,7 +1082,8 @@ func _apply_theme_to_ui() -> void:
 		_update_fast_mode_btn_ui()
 	_update_web_search_btn_ui()
 	if layout != null and story != null and quest != null:
-		layout.apply_mode_visibility(story.current_mode, is_generating, quest.is_game_active)
+		var sb_act: bool = sandbox_manager != null and sandbox_manager.is_active
+		layout.apply_mode_visibility(story.current_mode, is_generating, quest.is_game_active, sb_act)
 	_sync_relief_background()
 	if ui.has("map_view"):
 		ui["map_view"].queue_redraw()

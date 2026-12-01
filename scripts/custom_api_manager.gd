@@ -547,13 +547,13 @@ func execute_endpoint(tree: SceneTree, api_id: String, ep_id_or_name: String, ca
 	if method_str != "GET":
 		if call_args.has("body"):
 			var bv: Variant = call_args["body"]
-			body_str = bv if bv is String else JSON.stringify(bv)
+			body_str = bv if bv is String else JSON.stringify(McpManager.normalize_json_numbers(bv))
 		else:
 			body_str = str(ep.get("body_example", "")).strip_edges()
 	var resolved_body: String = resolve_vars(body_str)
 
 	var has_ct: bool = false
-	var req_headers: PackedStringArray = PackedStringArray(["User-Agent: mwai-playground/0.5.2"])
+	var req_headers: PackedStringArray = PackedStringArray(["User-Agent: mwai-playground/0.5.3"])
 	var redacted_headers: Dictionary = {}
 	for hk_var in header_map.keys():
 		var hk: String = str(hk_var)

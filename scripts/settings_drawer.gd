@@ -11,6 +11,7 @@ signal open_mcp_requested
 signal ui_scale_changed
 signal bg_pattern_changed
 signal install_update_requested
+signal open_last_sandbox_requested
 
 var current_anchor: Control = null
 var toggle_button: Control = null
@@ -23,6 +24,8 @@ var api: ApiClient
 var vendor_manager: VendorManager = VendorManager.new()
 var timeout_spin: SpinBox
 var web_search_enabled: bool = false
+var has_last_sandbox_state: bool = false
+var last_sandbox_title: String = ""
 
 const SETTINGS_FILE = "user://settings.json"
 
@@ -51,6 +54,13 @@ func _is_current_portrait() -> bool:
 		return false
 	var ws: Vector2i = win.size
 	return ws.x < ws.y or ws.x < 750
+
+func set_sandbox_resume_info(available: bool, title: String = "") -> void:
+	var changed: bool = (has_last_sandbox_state != available) or (last_sandbox_title != title)
+	has_last_sandbox_state = available
+	last_sandbox_title = title
+	if changed and is_open:
+		build_ui()
 
 func build_ui() -> void:
 	for child in get_children():
@@ -345,7 +355,39 @@ func build_ui() -> void:
 	)
 	drawer_flow.add_child(clear_btn)
 
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.2"))
+	if has_last_sandbox_state:
+		var sb_btn: Button = Button.new()
+		var sb_title: String = last_sandbox_title.strip_edges()
+		if sb_title.length() > 26:
+			sb_title = sb_title.substr(0, 24) + "…"
+		sb_btn.text = ("🕹️ Песочница: " + sb_title) if sb_title != "" else "🕹️ Вернуться в песочницу"
+		sb_btn.tooltip_text = "Перейти в последнее состояние песочницы" + ((": " + last_sandbox_title) if last_sandbox_title != "" else "")
+		sb_btn.custom_minimum_size = Vector2(0, 38)
+		var sb_ac: Color = ThemeManager.get_palette()["accent"]
+		var sb_st: StyleBoxFlat = StyleBoxFlat.new()
+		sb_st.bg_color = Color(sb_ac.r, sb_ac.g, sb_ac.b, 0.14 if ThemeManager.is_dark() else 0.10)
+		sb_st.border_color = sb_ac
+		sb_st.set_border_width_all(1)
+		sb_st.set_corner_radius_all(8)
+		sb_st.content_margin_left = 12
+		sb_st.content_margin_right = 12
+		sb_st.content_margin_top = 6
+		sb_st.content_margin_bottom = 6
+		var sb_st_h: StyleBoxFlat = sb_st.duplicate() as StyleBoxFlat
+		sb_st_h.bg_color = Color(sb_ac.r, sb_ac.g, sb_ac.b, 0.25 if ThemeManager.is_dark() else 0.18)
+		sb_btn.add_theme_stylebox_override("normal", sb_st)
+		sb_btn.add_theme_stylebox_override("hover", sb_st_h)
+		sb_btn.add_theme_stylebox_override("pressed", sb_st_h)
+		sb_btn.add_theme_color_override("font_color", sb_ac)
+		sb_btn.add_theme_color_override("font_hover_color", sb_ac)
+		sb_btn.add_theme_color_override("font_pressed_color", sb_ac)
+		sb_btn.pressed.connect(func():
+			close()
+			open_last_sandbox_requested.emit()
+		)
+		drawer_flow.add_child(sb_btn)
+
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.3"))
 	var check_upd_btn: Button = Button.new()
 	check_upd_btn.text = "🔄 Проверить обновления (v%s)" % ver_str
 	check_upd_btn.custom_minimum_size = Vector2(0, 38)

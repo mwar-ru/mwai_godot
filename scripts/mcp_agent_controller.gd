@@ -1,0 +1,464 @@
+class_name McpAgentController
+extends Node
+
+const MAX_STEPS: int = 8
+
+var host: Control
+var ui: Dictionary = {}
+var api: ApiClient
+var story: StoryController
+var mcp_manager: McpManager
+var custom_api_manager: CustomApiManager
+var web_search_manager: WebSearchManager
+
+var _on_rebuild: Callable
+var _on_toast: Callable
+var _on_set_locked: Callable
+var _on_autosave: Callable
+var _on_format_now: Callable
+var _on_stamp_latest: Callable
+
+var _active: bool = false
+var _paused: bool = false
+var _step: int = 0
+var _step_budget: int = MAX_STEPS
+var _messages: Array = []
+var _traces: Array = []
+var _pending_narrative: String = ""
+var _pending_calls: Array[Dictionary] = []
+var _user_text: String = ""
+var _user_timestamp: String = ""
+var _thinking: String = ""
+
+var _banner: PanelContainer = null
+var _label: Label = null
+var _continue_btn: Button = null
+var _cancel_btn: Button = null
+
+func setup(
+	p_host: Control,
+	p_ui: Dictionary,
+	p_api: ApiClient,
+	p_story: StoryController,
+	p_mcp: McpManager,
+	p_custom_api: CustomApiManager,
+	p_web_search: WebSearchManager,
+	p_on_rebuild: Callable,
+	p_on_toast: Callable,
+	p_on_set_locked: Callable,
+	p_on_autosave: Callable,
+	p_on_format_now: Callable,
+	p_on_stamp_latest: Callable
+) -> void:
+	host = p_host
+	ui = p_ui
+	api = p_api
+	story = p_story
+	mcp_manager = p_mcp
+	custom_api_manager = p_custom_api
+	web_search_manager = p_web_search
+	_on_rebuild = p_on_rebuild
+	_on_toast = p_on_toast
+	_on_set_locked = p_on_set_locked
+	_on_autosave = p_on_autosave
+	_on_format_now = p_on_format_now
+	_on_stamp_latest = p_on_stamp_latest
+	_setup_banner()
+
+func is_active() -> bool:
+	return _active
+
+func is_paused() -> bool:
+	return _paused
+
+func _setup_banner() -> void:
+	if not ui.has("left_vbox") or _banner != null:
+		return
+	var left_vbox: VBoxContainer = ui["left_vbox"]
+	_banner = PanelContainer.new()
+	_banner.visible = false
+	_banner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+	var row: HFlowContainer = HFlowContainer.new()
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_theme_constant_override("h_separation", 8)
+	row.add_theme_constant_override("v_separation", 6)
+	_banner.add_child(row)
+
+	_label = Label.new()
+	_label.text = "⚠️ Превышено число обращений к инструментам. Продолжить выполнение?"
+	_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_label.custom_minimum_size = Vector2(180, 0)
+	row.add_child(_label)
+
+	var btns: HBoxContainer = HBoxContainer.new()
+	btns.add_theme_constant_override("separation", 6)
+	btns.size_flags_horizontal = Control.SIZE_SHRINK_END
+	row.add_child(btns)
+
+	_continue_btn = Button.new()
+	_continue_btn.text = "▶ Продолжить"
+	_continue_btn.custom_minimum_size = Vector2(0, 32)
+	_continue_btn.pressed.connect(_on_continue_pressed)
+	btns.add_child(_continue_btn)
+
+	_cancel_btn = Button.new()
+	_cancel_btn.text = "✕ Отменить"
+	_cancel_btn.custom_minimum_size = Vector2(0, 32)
+	_cancel_btn.pressed.connect(_on_cancel_pressed)
+	btns.add_child(_cancel_btn)
+
+	var insert_idx: int = left_vbox.get_child_count()
+	if ui.has("input_container") and ui["input_container"].get_parent() == left_vbox:
+		insert_idx = ui["input_container"].get_index()
+	elif ui.has("live_status_label") and ui["live_status_label"].get_parent() == left_vbox:
+		insert_idx = ui["live_status_label"].get_index()
+	left_vbox.add_child(_banner)
+	left_vbox.move_child(_banner, insert_idx)
+	style_banner()
+
+func style_banner() -> void:
+	if _banner == null:
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.bg_color = Color(0.24, 0.17, 0.05, 0.94) if dark else Color(1.0, 0.96, 0.86, 0.98)
+	sb.border_color = Color("#f59e0b") if dark else Color("#d97706")
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(10)
+	sb.content_margin_left = 12
+	sb.content_margin_right = 12
+	sb.content_margin_top = 8
+	sb.content_margin_bottom = 8
+	_banner.add_theme_stylebox_override("panel", sb)
+	if _label != null:
+		_label.add_theme_color_override("font_color", pal["text"])
+	if _continue_btn != null:
+		var ac: Color = pal["accent"]
+		var csb: StyleBoxFlat = StyleBoxFlat.new()
+		csb.bg_color = Color(ac.r, ac.g, ac.b, 0.20 if dark else 0.14)
+		csb.border_color = ac
+		csb.set_border_width_all(1)
+		csb.set_corner_radius_all(8)
+		csb.content_margin_left = 10
+		csb.content_margin_right = 10
+		csb.content_margin_top = 4
+		csb.content_margin_bottom = 4
+		_continue_btn.add_theme_stylebox_override("normal", csb)
+		_continue_btn.add_theme_color_override("font_color", ac)
+		_continue_btn.add_theme_color_override("font_hover_color", ac)
+	if _cancel_btn != null:
+		var rc: Color = Color("#f87171") if dark else Color("#dc2626")
+		var rsb: StyleBoxFlat = StyleBoxFlat.new()
+		rsb.bg_color = Color(rc.r, rc.g, rc.b, 0.14)
+		rsb.border_color = Color(rc.r, rc.g, rc.b, 0.55)
+		rsb.set_border_width_all(1)
+		rsb.set_corner_radius_all(8)
+		rsb.content_margin_left = 10
+		rsb.content_margin_right = 10
+		rsb.content_margin_top = 4
+		rsb.content_margin_bottom = 4
+		_cancel_btn.add_theme_stylebox_override("normal", rsb)
+		_cancel_btn.add_theme_color_override("font_color", rc)
+		_cancel_btn.add_theme_color_override("font_hover_color", rc)
+
+func clear_paused_state() -> void:
+	_paused = false
+	_active = false
+	_step = 0
+	_step_budget = MAX_STEPS
+	_messages.clear()
+	_traces.clear()
+	_pending_narrative = ""
+	_pending_calls.clear()
+	_user_text = ""
+	_user_timestamp = ""
+	_thinking = ""
+	if _banner != null:
+		_banner.visible = false
+
+func on_stream_error() -> void:
+	clear_paused_state()
+
+func _on_continue_pressed() -> void:
+	if not _paused:
+		return
+	var saved_narr: String = _pending_narrative
+	var saved_calls: Array[Dictionary] = _pending_calls.duplicate(true)
+	_paused = false
+	_active = true
+	_step_budget = _step + MAX_STEPS
+	_pending_narrative = ""
+	_pending_calls.clear()
+	if _banner != null:
+		_banner.visible = false
+	_on_set_locked.call(true)
+	_execute_calls(saved_narr, saved_calls)
+
+func _on_cancel_pressed() -> void:
+	if not _paused:
+		return
+	clear_paused_state()
+	_on_set_locked.call(false)
+	_on_rebuild.call()
+	_on_autosave.call()
+	ui["live_status_label"].text = "Запрос к инструментам отменён и удалён из контекста."
+
+func set_banner_visible_for_mode(mode: String) -> void:
+	if _banner != null:
+		_banner.visible = (_paused and mode == "chat")
+
+func start_chat(user_text: String, user_ts: String) -> void:
+	if _paused:
+		clear_paused_state()
+	_active = true
+	_paused = false
+	_step = 0
+	_step_budget = MAX_STEPS
+	_traces.clear()
+	_pending_narrative = ""
+	_pending_calls.clear()
+	_user_text = user_text
+	_user_timestamp = user_ts
+	_thinking = ""
+	_messages.clear()
+	if _banner != null:
+		_banner.visible = false
+
+	var tool_prompts: Array[String] = []
+	if web_search_manager != null and web_search_manager.enabled:
+		var wp: String = web_search_manager.build_agent_system_prompt()
+		if wp != "":
+			tool_prompts.append(wp)
+	if mcp_manager != null:
+		var mp: String = mcp_manager.build_agent_system_prompt()
+		if mp != "":
+			tool_prompts.append(mp)
+	if custom_api_manager != null:
+		var ap: String = custom_api_manager.build_agent_system_prompt()
+		if ap != "":
+			tool_prompts.append(ap)
+
+	var sys_prompt: String = "Ты — толковый AI-ассистент. Отвечай на языке пользователя, используй Markdown и блоки кода с указанием языка.\n\n" + "\n\n".join(tool_prompts)
+	_messages.append({"role": "system", "content": sys_prompt})
+
+	var hist: Array = story.chat_story_log
+	var start_idx: int = maxi(0, hist.size() - 6)
+	for i in range(start_idx, hist.size()):
+		var entry_var: Variant = hist[i]
+		if entry_var is Dictionary:
+			var e: Dictionary = entry_var
+			var act_s: String = str(e.get("action", "")).strip_edges()
+			var nar_s: String = str(e.get("narrative", "")).strip_edges()
+			if act_s != "":
+				_messages.append({"role": "user", "content": act_s})
+			if nar_s != "":
+				_messages.append({"role": "assistant", "content": nar_s})
+	_messages.append({"role": "user", "content": user_text})
+
+	ui["live_status_label"].text = "🤖 Думаю (инструменты активны)..."
+	api.send_chat(_messages, host.get_tree(), false)
+
+func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
+	_step += 1
+	var results_blocks: Array[String] = []
+	var had_errors: bool = false
+	for call_item in calls:
+		var srv_id: String = str(call_item.get("serverId", "")).strip_edges()
+		var tool_name: String = str(call_item.get("tool", "")).strip_edges()
+		var args_var: Variant = call_item.get("arguments", {})
+		var args_dict: Dictionary = args_var if args_var is Dictionary else {}
+
+		if web_search_manager != null and web_search_manager.enabled and WebSearchManager.is_web_call(srv_id, tool_name):
+			var clean_t: String = "web_fetch" if tool_name.to_lower() == "web_fetch" else "web_search"
+			if clean_t == "web_fetch":
+				ui["live_status_label"].text = "🌐 Читаю страницу: %s..." % str(args_dict.get("url", "")).substr(0, 48)
+			else:
+				ui["live_status_label"].text = "🌐 Ищу в сети: «%s»..." % str(args_dict.get("query", args_dict.get("q", ""))).substr(0, 48)
+			var w_t0: int = Time.get_ticks_msec()
+			var w_res: Dictionary = await web_search_manager.execute_tool(host.get_tree(), clean_t, args_dict)
+			var w_dt: int = maxi(1, Time.get_ticks_msec() - w_t0)
+			var w_err: bool = bool(w_res.get("is_error", false))
+			if w_err:
+				had_errors = true
+			var w_out: String = str(w_res.get("output", "")).strip_edges()
+			if w_out == "":
+				w_out = "(пустой ответ)"
+			_traces.append({
+				"server_name": "🌐 Веб-поиск",
+				"tool_name": clean_t,
+				"arguments": args_dict.duplicate(true),
+				"output": w_out.substr(0, 6000),
+				"is_error": w_err,
+				"elapsed_ms": w_dt,
+				"expanded": false
+			})
+			results_blocks.append("Результат [Веб-поиск / %s] (%s):\n%s" % [
+				clean_t, "ОШИБКА" if w_err else "OK", w_out.substr(0, 6500)
+			])
+			continue
+
+		var is_explicit_api: bool = srv_id.begins_with("api:")
+		var api_match: Dictionary = {}
+		if custom_api_manager != null and is_explicit_api:
+			api_match = custom_api_manager.find_api_and_endpoint(srv_id, tool_name)
+		var matched_mcp: Dictionary = {} if is_explicit_api else mcp_manager.find_server_for_call(srv_id, tool_name)
+		if matched_mcp.is_empty() and api_match.is_empty() and custom_api_manager != null:
+			api_match = custom_api_manager.find_api_and_endpoint(srv_id, tool_name)
+
+		if not api_match.is_empty():
+			var api_d: Dictionary = api_match["api"]
+			var ep_d: Dictionary = api_match["endpoint"]
+			var api_id: String = str(api_d.get("id", ""))
+			var api_name: String = str(api_d.get("name", "Custom API"))
+			var ep_label: String = str(ep_d.get("name", tool_name))
+			ui["live_status_label"].text = "🌐 Выполняю API: %s → %s..." % [api_name, ep_label]
+			var t0_api: int = Time.get_ticks_msec()
+			var api_res: Dictionary = await custom_api_manager.execute_endpoint(host.get_tree(), api_id, str(ep_d.get("id", ep_label)), args_dict)
+			var dt_api: int = maxi(1, Time.get_ticks_msec() - t0_api)
+			var is_err_api: bool = bool(api_res.get("is_error", true))
+			if is_err_api:
+				had_errors = true
+			var out_api: String = str(api_res.get("output", "")).strip_edges()
+			if out_api == "":
+				out_api = "(пустой ответ)"
+			var req_redacted: Variant = api_res.get("redacted_request", args_dict)
+			_traces.append({
+				"server_name": "API: " + api_name,
+				"tool_name": ep_label,
+				"arguments": req_redacted if req_redacted is Dictionary else args_dict.duplicate(true),
+				"output": out_api.substr(0, 6000),
+				"is_error": is_err_api,
+				"elapsed_ms": dt_api,
+				"expanded": false
+			})
+			results_blocks.append("Результат Custom API [%s / %s] (%s):\n%s" % [
+				api_name, ep_label, "ОШИБКА" if is_err_api else "OK", out_api.substr(0, 5000)
+			])
+			continue
+
+		if matched_mcp.is_empty():
+			had_errors = true
+			results_blocks.append("Инструмент %s: активный MCP-сервер или Custom API не найден." % tool_name)
+			continue
+
+		var target_id: String = str(matched_mcp.get("id", ""))
+		var target_name: String = str(matched_mcp.get("name", "MCP"))
+		ui["live_status_label"].text = "🧩 Выполняю MCP: %s → %s..." % [target_name, tool_name]
+		var t0: int = Time.get_ticks_msec()
+		var res: Dictionary = await mcp_manager.call_tool(host.get_tree(), target_id, tool_name, args_dict)
+		var dt_ms: int = maxi(1, Time.get_ticks_msec() - t0)
+		var is_err: bool = (not bool(res.get("ok", false))) or bool(res.get("is_error", false))
+		if is_err:
+			had_errors = true
+		var out_text: String = str(res.get("output", res.get("error", ""))).strip_edges()
+		if out_text == "":
+			out_text = "(пустой ответ)"
+
+		_traces.append({
+			"server_name": target_name,
+			"tool_name": tool_name,
+			"arguments": args_dict.duplicate(true),
+			"output": out_text.substr(0, 6000),
+			"is_error": is_err,
+			"elapsed_ms": dt_ms,
+			"expanded": false
+		})
+		results_blocks.append("Результат MCP [%s / %s] (%s):\n%s" % [
+			target_name, tool_name, "ОШИБКА" if is_err else "OK", out_text.substr(0, 5000)
+		])
+
+	_messages.append({"role": "assistant", "content": narrative})
+	var err_hint: String = " Часть вызовов завершилась ошибкой — проверь точную схему параметров инструмента (типы, enum, имена полей) перед повторным вызовом." if had_errors else ""
+	_messages.append({
+		"role": "user",
+		"content": "[MCP_TOOL_RESULTS]\n" + "\n\n".join(results_blocks) + "\n\nИспользуй эти реальные данные." + err_hint + " Дай пользователю итоговый ответ в Markdown (или вызови следующий инструмент, если необходимо)."
+	})
+	ui["narrative_box"].clear()
+	ui["narrative_box"].visible = true
+	var fs: int = host.layout.current_font_size + 1 if host.get("layout") != null else 15
+	ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [fs, CommonStyle.escape_bbcode(_user_text)])
+	ui["live_status_label"].text = "🤖 Формирую ответ по данным инструментов (шаг %d)..." % _step
+	api.send_chat(_messages, host.get_tree(), false)
+
+func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) -> void:
+	if thinking.strip_edges() != "":
+		_thinking = (_thinking + "\n\n" + thinking.strip_edges()).strip_edges()
+	story.chat_tokens += int(stats_data.get("content_tokens", 0))
+	if int(stats_data.get("prompt_tokens", 0)) > 0:
+		story.chat_context_tokens = int(stats_data.get("prompt_tokens", 0))
+
+	var calls: Array[Dictionary] = mcp_manager.extract_mcp_calls(narrative)
+	if not calls.is_empty():
+		if _step < _step_budget:
+			_execute_calls(narrative, calls)
+			return
+		# Лимит шагов: пауза с кнопками «Продолжить» и «Отменить»
+		_active = false
+		_paused = true
+		_pending_narrative = narrative
+		_pending_calls = calls.duplicate(true)
+		_on_set_locked.call(false)
+		ui["live_status_label"].text = "⚠️ Превышено число обращений к инструментам (%d)" % _step
+		if _label != null:
+			_label.text = "⚠️ Превышено число обращений к инструментам (%d). Продолжить выполнение?" % _step
+		if _banner != null:
+			_banner.visible = (story.current_mode == "chat")
+			style_banner()
+		var summary_lines: Array[String] = []
+		for tr in _traces:
+			var tr_d: Dictionary = tr
+			var st_ico: String = "❌" if bool(tr_d.get("is_error", false)) else "✅"
+			summary_lines.append("%s %s → %s (%d мс)" % [st_ico, str(tr_d.get("server_name", "MCP")), str(tr_d.get("tool_name", "")), int(tr_d.get("elapsed_ms", 0))])
+		var trace_preview: String = ("\n[color=#94a3b8]" + "\n".join(summary_lines) + "[/color]") if not summary_lines.is_empty() else ""
+		var fs_p: int = host.layout.current_font_size + 1 if host.get("layout") != null else 15
+		ui["narrative_box"].clear()
+		ui["narrative_box"].visible = true
+		ui["narrative_box"].append_text(
+			"[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]%s\n\n[color=#f59e0b][b]⚠️ Превышено число обращений к инструментам (%d).[/b] Нажмите «Продолжить» или «Отменить» ниже.[/color]" % [
+				fs_p,
+				CommonStyle.escape_bbcode(_user_text),
+				trace_preview,
+				_step
+			]
+		)
+		NarrativeManager.scroll_to_bottom(ui)
+		return
+
+	# Итоговый ответ: обрабатываем mcp_learn (самообучение) и очищаем скрытые блоки
+	var learn_notes: Array[Dictionary] = mcp_manager.extract_mcp_learn_notes(narrative)
+	var clean_answer: String = mcp_manager.strip_mcp_call_blocks(narrative)
+	clean_answer = mcp_manager.strip_mcp_learn_blocks(clean_answer)
+	if clean_answer == "":
+		clean_answer = narrative.strip_edges()
+
+	if learn_notes.size() > 0:
+		var applied: Array[String] = mcp_manager.apply_mcp_learn_notes(learn_notes)
+		if applied.size() > 0 and _on_toast.is_valid():
+			_on_toast.call("🧠 Самообучение MCP: сохранено заметок — %d" % applied.size())
+
+	var entry: Dictionary = {
+		"action": _user_text,
+		"user_timestamp": _user_timestamp,
+		"narrative": clean_answer,
+		"timestamp": _on_format_now.call(),
+		"thinking": _thinking,
+		"thinking_expanded": false,
+		"stats": stats_data,
+		"model": api.model_name,
+		"address": api.base_url,
+		"mcp_calls": _traces.duplicate(true)
+	}
+	story.chat_story_log.append(entry)
+	clear_paused_state()
+	if host.has_method("update_smartbar_ui"):
+		host.call("update_smartbar_ui")
+	_on_rebuild.call()
+	_on_set_locked.call(false)
+	_on_autosave.call()
+	if story.chat_queue.size() > 0 and host.has_method("_submit_input"):
+		var next_text: String = story.chat_queue.pop_front()
+		ui["input_text_edit"].text = next_text
+		host.call("_submit_input")

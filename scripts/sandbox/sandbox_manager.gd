@@ -12,6 +12,8 @@ var current_code: String = ""
 var current_game_title: String = "Мини-игра"
 var current_game_instance: Control = null
 var _active_tab: String = "game"
+var has_ever_launched: bool = false
+var last_saved_state: Dictionary = {}
 
 var conversation_history: Array = []
 var auto_repair_attempts: int = 0
@@ -39,6 +41,7 @@ var btn_restart: Button
 var btn_close: Button
 
 signal sandbox_closed
+signal state_changed
 
 func setup(p_parent: Control, p_ui: Dictionary, p_api: ApiClient) -> void:
 	parent_control = p_parent
@@ -49,52 +52,65 @@ func setup(p_parent: Control, p_ui: Dictionary, p_api: ApiClient) -> void:
 
 func _build_sandbox_ui() -> void:
 	sandbox_panel = PanelContainer.new()
-	sandbox_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	sandbox_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sandbox_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sandbox_panel.custom_minimum_size = Vector2(0, 0)
+	sandbox_panel.clip_contents = true
 	sandbox_panel.visible = false
 
 	var main_vbox: VBoxContainer = VBoxContainer.new()
-	main_vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	main_vbox.add_theme_constant_override("separation", 8)
+	main_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	main_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	main_vbox.custom_minimum_size = Vector2(0, 0)
+	main_vbox.add_theme_constant_override("separation", 6)
 	sandbox_panel.add_child(main_vbox)
 
-	var top_bar: HBoxContainer = HBoxContainer.new()
-	top_bar.add_theme_constant_override("separation", 6)
+	var top_bar: HFlowContainer = HFlowContainer.new()
+	top_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_bar.add_theme_constant_override("h_separation", 6)
+	top_bar.add_theme_constant_override("v_separation", 6)
 
 	title_label = Label.new()
 	title_label.text = "🎮 Песочница"
-	title_label.add_theme_font_size_override("font_size", 16)
+	title_label.add_theme_font_size_override("font_size", 15)
 	title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	title_label.custom_minimum_size = Vector2(110, 0)
+	title_label.clip_text = true
+	title_label.custom_minimum_size = Vector2(120, 32)
+	title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	top_bar.add_child(title_label)
 
 	focus_hint_label = Label.new()
-	focus_hint_label.text = "Клик по игре — захват ввода"
+	focus_hint_label.text = "Клик по игре — захват ввода · клик по полю снизу — правки"
 	focus_hint_label.add_theme_font_size_override("font_size", 12)
 	focus_hint_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	focus_hint_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	focus_hint_label.clip_text = true
+	focus_hint_label.custom_minimum_size = Vector2(140, 32)
+	focus_hint_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	top_bar.add_child(focus_hint_label)
 
 	btn_tab_game = Button.new()
 	btn_tab_game.text = "🎮 Игра"
 	btn_tab_game.focus_mode = Control.FOCUS_NONE
-	btn_tab_game.custom_minimum_size = Vector2(78, 36)
+	btn_tab_game.autowrap_mode = TextServer.AUTOWRAP_OFF
+	btn_tab_game.custom_minimum_size = Vector2(0, 34)
 	btn_tab_game.pressed.connect(func(): _switch_tab("game"))
 	top_bar.add_child(btn_tab_game)
 
 	btn_tab_chat = Button.new()
 	btn_tab_chat.text = "💬 Лог"
 	btn_tab_chat.focus_mode = Control.FOCUS_NONE
-	btn_tab_chat.custom_minimum_size = Vector2(74, 36)
+	btn_tab_chat.autowrap_mode = TextServer.AUTOWRAP_OFF
+	btn_tab_chat.custom_minimum_size = Vector2(0, 34)
 	btn_tab_chat.pressed.connect(func(): _switch_tab("chat"))
 	top_bar.add_child(btn_tab_chat)
 
 	btn_tab_code = Button.new()
 	btn_tab_code.text = "📜 Код"
 	btn_tab_code.focus_mode = Control.FOCUS_NONE
-	btn_tab_code.custom_minimum_size = Vector2(72, 36)
+	btn_tab_code.autowrap_mode = TextServer.AUTOWRAP_OFF
+	btn_tab_code.custom_minimum_size = Vector2(0, 34)
 	btn_tab_code.pressed.connect(func(): _switch_tab("code"))
 	top_bar.add_child(btn_tab_code)
 
@@ -102,7 +118,7 @@ func _build_sandbox_ui() -> void:
 	btn_copy.text = "📋"
 	btn_copy.focus_mode = Control.FOCUS_NONE
 	btn_copy.tooltip_text = "Скопировать текущий код или лог"
-	btn_copy.custom_minimum_size = Vector2(38, 36)
+	btn_copy.custom_minimum_size = Vector2(36, 34)
 	btn_copy.pressed.connect(copy_current_content)
 	top_bar.add_child(btn_copy)
 
@@ -110,7 +126,7 @@ func _build_sandbox_ui() -> void:
 	btn_save.text = "💾"
 	btn_save.focus_mode = Control.FOCUS_NONE
 	btn_save.tooltip_text = "Сохранить мини-игру в файл"
-	btn_save.custom_minimum_size = Vector2(38, 36)
+	btn_save.custom_minimum_size = Vector2(36, 34)
 	btn_save.pressed.connect(func(): export_sandbox_game())
 	top_bar.add_child(btn_save)
 
@@ -118,15 +134,15 @@ func _build_sandbox_ui() -> void:
 	btn_restart.text = "🔄"
 	btn_restart.focus_mode = Control.FOCUS_NONE
 	btn_restart.tooltip_text = "Перезапустить игру"
-	btn_restart.custom_minimum_size = Vector2(38, 36)
+	btn_restart.custom_minimum_size = Vector2(36, 34)
 	btn_restart.pressed.connect(restart_current_game)
 	top_bar.add_child(btn_restart)
 
 	btn_close = Button.new()
 	btn_close.text = "✕"
 	btn_close.focus_mode = Control.FOCUS_NONE
-	btn_close.tooltip_text = "Выйти из песочницы в меню квестов"
-	btn_close.custom_minimum_size = Vector2(38, 36)
+	btn_close.tooltip_text = "Свернуть песочницу (последнее состояние можно вернуть из Настроек)"
+	btn_close.custom_minimum_size = Vector2(36, 34)
 	btn_close.pressed.connect(close_sandbox)
 	top_bar.add_child(btn_close)
 
@@ -135,12 +151,15 @@ func _build_sandbox_ui() -> void:
 	var content_area: Control = Control.new()
 	content_area.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	content_area.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	content_area.custom_minimum_size = Vector2(0, 0)
+	content_area.clip_contents = true
 	main_vbox.add_child(content_area)
 
 	game_mount_frame = PanelContainer.new()
 	game_mount_frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	game_mount_frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	game_mount_frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	game_mount_frame.custom_minimum_size = Vector2(0, 0)
 	game_mount_frame.clip_contents = true
 	content_area.add_child(game_mount_frame)
 
@@ -148,6 +167,7 @@ func _build_sandbox_ui() -> void:
 	game_mount.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	game_mount.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	game_mount.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	game_mount.custom_minimum_size = Vector2(0, 0)
 	game_mount.focus_mode = Control.FOCUS_ALL
 	game_mount.clip_contents = true
 	game_mount.resized.connect(_fit_game_to_mount)
@@ -221,8 +241,16 @@ func _build_sandbox_ui() -> void:
 	code_text_edit.syntax_highlighter = _create_gdscript_highlighter()
 	code_view_box.add_child(code_text_edit)
 
+	ui["sandbox_panel"] = sandbox_panel
 	if ui.has("narrative_container"):
 		ui["narrative_container"].add_child(sandbox_panel)
+	elif ui.has("left_vbox"):
+		var lv: Node = ui["left_vbox"]
+		lv.add_child(sandbox_panel)
+		if ui.has("messages_scroll") and ui["messages_scroll"].get_parent() == lv:
+			lv.move_child(sandbox_panel, ui["messages_scroll"].get_index() + 1)
+		elif ui.has("welcome_scroll") and ui["welcome_scroll"].get_parent() == lv:
+			lv.move_child(sandbox_panel, ui["welcome_scroll"].get_index() + 1)
 	else:
 		parent_control.add_child(sandbox_panel)
 
@@ -400,6 +428,10 @@ func _input(event: InputEvent) -> void:
 				set_game_focus(true)
 			elif is_game_focused:
 				set_game_focus(false)
+				if ui.has("input_text_edit"):
+					var inp_c: Control = ui["input_text_edit"]
+					if is_instance_valid(inp_c) and inp_c.get_global_rect().has_point(mb.global_position):
+						inp_c.call_deferred("grab_focus")
 		return
 
 	if event is InputEventScreenTouch:
@@ -410,6 +442,10 @@ func _input(event: InputEvent) -> void:
 				set_game_focus(true)
 			elif is_game_focused:
 				set_game_focus(false)
+				if ui.has("input_text_edit"):
+					var inp_t: Control = ui["input_text_edit"]
+					if is_instance_valid(inp_t) and inp_t.get_global_rect().has_point(st.position):
+						inp_t.call_deferred("grab_focus")
 		return
 
 	if is_game_focused and event is InputEventKey:
@@ -575,6 +611,8 @@ func _switch_tab(tab: String) -> void:
 		_smart_scroll_chat()
 	elif tab == "game":
 		call_deferred("_fit_game_to_mount")
+	if is_active:
+		capture_state_snapshot()
 
 func _get_playable_size() -> Vector2:
 	if game_mount != null and game_mount.size.x >= 40.0 and game_mount.size.y >= 40.0:
@@ -686,6 +724,7 @@ func _build_platform_context() -> String:
 	return ctx
 
 func start_new_game(user_prompt: String) -> void:
+	has_ever_launched = true
 	is_active = true
 	is_generating_game = true
 	set_game_focus(false)
@@ -697,6 +736,7 @@ func start_new_game(user_prompt: String) -> void:
 	if ui.has("welcome_panel"): ui["welcome_panel"].visible = false
 	if ui.has("messages_scroll"): ui["messages_scroll"].visible = false
 	if ui.has("narrative_box"): ui["narrative_box"].visible = false
+	if ui.has("choices_scroll"): ui["choices_scroll"].visible = false
 	if ui.has("choices_container"): ui["choices_container"].visible = false
 	sandbox_panel.visible = true
 	apply_theme()
@@ -788,6 +828,8 @@ func start_new_game(user_prompt: String) -> void:
 		{"role": "system", "content": system_prompt},
 		{"role": "user", "content": "Создай игру под " + OS.get_name() + ": " + user_prompt}
 	]
+	capture_state_snapshot()
+	state_changed.emit()
 
 	api.send_chat(conversation_history, get_tree(), true, false)
 
@@ -804,6 +846,9 @@ func edit_game(edit_prompt: String) -> void:
 	user_msg += "Выдай ПОЛНЫЙ обновлённый код игры в блоке ```gdscript ... ``` с соблюдением правил Godot 4 (Button для кликабельных клеток, без Array.new, без $Node, без '?' тернарного оператора)."
 
 	conversation_history.append({"role": "user", "content": user_msg})
+	has_ever_launched = true
+	capture_state_snapshot()
+	state_changed.emit()
 	api.send_chat(conversation_history, get_tree(), true, false)
 
 func _trigger_auto_repair(error_reason: String) -> void:
@@ -859,6 +904,8 @@ func on_stream_error(msg: String) -> void:
 	is_generating_game = false
 	_append_chat_card("Ошибка API", "❌ " + msg, "error", false)
 	_switch_tab("chat")
+	capture_state_snapshot()
+	state_changed.emit()
 
 func _extract_gdscript(text: String) -> String:
 	var re: RegEx = RegEx.create_from_string("(?s)```(?:gdscript|godot|gd)?\\s*\\n(extends\\s+Control.*?)\\n```")
@@ -1085,7 +1132,7 @@ func _diagnose_compile_error(sanitized: String, err: int, log_tail: String) -> S
 		return "Код не скомпилировался движком Godot 4 (ошибка reload() = %d)." % err
 	return " | ".join(parts)
 
-func _compile_and_run(code: String) -> void:
+func _compile_and_run(code: String, silent: bool = false) -> void:
 	set_game_focus(false)
 	if is_instance_valid(current_game_instance):
 		current_game_instance.queue_free()
@@ -1101,18 +1148,27 @@ func _compile_and_run(code: String) -> void:
 	if err != OK or not script.can_instantiate():
 		var log_tail: String = _read_godot_log_tail(prev_log_sz)
 		var specific_err: String = _diagnose_compile_error(sanitized, err, log_tail)
-		_trigger_auto_repair(specific_err)
+		if silent:
+			_append_chat_card("Диагностика", "⚠️ Не удалось скомпилировать сохранённый код: " + specific_err, "warn", false)
+			_switch_tab("chat")
+		else:
+			_trigger_auto_repair(specific_err)
 		return
 
 	var instance: Variant = script.new()
 	if not (instance is Control):
-		_trigger_auto_repair("Скрипт обязан расширять Control (extends Control) в первой строке.")
+		if silent:
+			_switch_tab("chat")
+		else:
+			_trigger_auto_repair("Скрипт обязан расширять Control (extends Control) в первой строке.")
 		return
 
+	has_ever_launched = true
 	current_code = sanitized
 	_set_code_display(current_code)
 	current_game_instance = instance as Control
-	_switch_tab("game")
+	if not silent:
+		_switch_tab("game")
 	var play_sz: Vector2 = _get_playable_size()
 	current_game_instance.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	current_game_instance.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1122,13 +1178,114 @@ func _compile_and_run(code: String) -> void:
 	game_mount.add_child(current_game_instance)
 	call_deferred("_fit_game_to_mount_async")
 	auto_repair_attempts = 0
-	_append_chat_card("Песочница", "✅ Игра успешно скомпилирована и запущена!", "ok", false)
+	if not silent:
+		_append_chat_card("Песочница", "✅ Игра успешно скомпилирована и запущена!", "ok", false)
+	capture_state_snapshot()
+	state_changed.emit()
 
 func restart_current_game() -> void:
 	if current_code != "":
 		_compile_and_run(current_code)
 
+func capture_state_snapshot() -> Dictionary:
+	if not has_ever_launched and current_code == "" and _chat_entries.is_empty():
+		return last_saved_state
+	has_ever_launched = true
+	last_saved_state = {
+		"has_launched": true,
+		"title": current_game_title,
+		"sandbox_code": current_code,
+		"conversation_history": conversation_history.duplicate(true),
+		"chat_entries": _chat_entries.duplicate(true),
+		"active_tab": _active_tab
+	}
+	return last_saved_state
+
+func has_last_state() -> bool:
+	return has_ever_launched and not last_saved_state.is_empty()
+
+func get_last_state_title() -> String:
+	var t: String = str(last_saved_state.get("title", current_game_title)).strip_edges()
+	return t if t != "" else "Мини-игра"
+
+func export_state_for_autosave() -> Dictionary:
+	if is_active:
+		capture_state_snapshot()
+	if not has_last_state():
+		return {}
+	return last_saved_state.duplicate(true)
+
+func load_saved_state_from_autosave(state: Dictionary) -> void:
+	if state.is_empty():
+		return
+	var launched: bool = bool(state.get("has_launched", false)) or str(state.get("sandbox_code", "")).strip_edges() != ""
+	if not launched:
+		return
+	has_ever_launched = true
+	last_saved_state = state.duplicate(true)
+
+func restore_last_state() -> bool:
+	if not has_last_state():
+		return false
+	if is_active:
+		sandbox_panel.visible = true
+		if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = false
+		if ui.has("welcome_panel"): ui["welcome_panel"].visible = false
+		if ui.has("messages_scroll"): ui["messages_scroll"].visible = false
+		if ui.has("narrative_box"): ui["narrative_box"].visible = false
+		if ui.has("choices_scroll"): ui["choices_scroll"].visible = false
+		if ui.has("choices_container"): ui["choices_container"].visible = false
+		apply_theme()
+		call_deferred("_fit_game_to_mount")
+		return true
+
+	var st: Dictionary = last_saved_state.duplicate(true)
+	is_active = true
+	is_generating_game = false
+	set_game_focus(false)
+	current_game_title = str(st.get("title", "Мини-игра"))
+	title_label.text = "🎮 " + current_game_title
+	current_code = str(st.get("sandbox_code", ""))
+	_set_code_display(current_code)
+	var ch_var: Variant = st.get("conversation_history", [])
+	conversation_history = (ch_var as Array).duplicate(true) if ch_var is Array else []
+
+	_clear_chat_ui()
+	var ce_var: Variant = st.get("chat_entries", [])
+	if ce_var is Array:
+		for item_var in (ce_var as Array):
+			if item_var is Dictionary:
+				var it: Dictionary = item_var
+				_append_chat_card(
+					str(it.get("role_label", "Песочница")),
+					str(it.get("raw_text", "")),
+					str(it.get("kind", "info")),
+					bool(it.get("is_user", false)),
+					str(it.get("meta_line", ""))
+				)
+
+	if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = false
+	if ui.has("welcome_panel"): ui["welcome_panel"].visible = false
+	if ui.has("messages_scroll"): ui["messages_scroll"].visible = false
+	if ui.has("narrative_box"): ui["narrative_box"].visible = false
+	if ui.has("choices_scroll"): ui["choices_scroll"].visible = false
+	if ui.has("choices_container"): ui["choices_container"].visible = false
+	sandbox_panel.visible = true
+	apply_theme()
+
+	var saved_tab: String = str(st.get("active_tab", "game"))
+	if current_code != "":
+		_compile_and_run(current_code, true)
+		_switch_tab(saved_tab if (saved_tab == "game" or saved_tab == "chat" or saved_tab == "code") else "game")
+	else:
+		_switch_tab("chat")
+	capture_state_snapshot()
+	state_changed.emit()
+	return true
+
 func close_sandbox() -> void:
+	if is_active:
+		capture_state_snapshot()
 	set_game_focus(false)
 	if is_instance_valid(current_game_instance):
 		current_game_instance.queue_free()
@@ -1136,12 +1293,11 @@ func close_sandbox() -> void:
 
 	is_active = false
 	is_generating_game = false
-	current_code = ""
-	conversation_history.clear()
 	sandbox_panel.visible = false
 
 	if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = true
 	if ui.has("welcome_panel"): ui["welcome_panel"].visible = true
+	state_changed.emit()
 	sandbox_closed.emit()
 
 func export_sandbox_game() -> String:
@@ -1184,6 +1340,7 @@ func load_game_from_data(data: Dictionary) -> bool:
 	if code == "":
 		return false
 
+	has_ever_launched = true
 	is_active = true
 	is_generating_game = false
 	set_game_focus(false)
@@ -1198,6 +1355,7 @@ func load_game_from_data(data: Dictionary) -> bool:
 	if ui.has("welcome_panel"): ui["welcome_panel"].visible = false
 	if ui.has("messages_scroll"): ui["messages_scroll"].visible = false
 	if ui.has("narrative_box"): ui["narrative_box"].visible = false
+	if ui.has("choices_scroll"): ui["choices_scroll"].visible = false
 	if ui.has("choices_container"): ui["choices_container"].visible = false
 	sandbox_panel.visible = true
 	apply_theme()

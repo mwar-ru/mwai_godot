@@ -292,7 +292,7 @@ static func _make_rich_label(bbcode_text: String, font_size: int) -> RichTextLab
 	rtl.meta_underlined = true
 	rtl.fit_content = true
 	rtl.scroll_active = false
-	rtl.selection_enabled = true
+	rtl.selection_enabled = not (OS.has_feature("android") or OS.has_feature("ios"))
 	rtl.context_menu_enabled = true
 	rtl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	rtl.custom_minimum_size = Vector2(0, 0)
@@ -395,7 +395,6 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 				u_ts_lbl.add_theme_font_size_override("font_size", max(11, current_font_size - 4))
 				u_ts_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 				u_actions.add_child(u_ts_lbl)
-			u_actions.add_child(_create_copy_context_button(build_entry_full_context(e, true), current_font_size, on_copy_text))
 			u_actions.add_child(_create_copy_icon_button(action_text, on_copy_text))
 			u_vbox.add_child(u_actions)
 

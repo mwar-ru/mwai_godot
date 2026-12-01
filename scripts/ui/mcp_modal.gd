@@ -553,6 +553,37 @@ func _build_config_tab(parent: VBoxContainer, srv: Dictionary, pal: Dictionary, 
 	)
 	parent.add_child(instr_edit)
 
+	var has_ext_md: bool = (str(srv.get("instructions_source", "")).strip_edges() != "" or md_cache != "")
+	var learn_cb: CheckBox = CheckBox.new()
+	learn_cb.text = "🧠 Самообучение (ИИ пополняет заметки успешными практиками)"
+	learn_cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	learn_cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	learn_cb.button_pressed = bool(srv.get("self_learning", false)) and not has_ext_md
+	learn_cb.disabled = has_ext_md
+	learn_cb.toggled.connect(func(on: bool):
+		srv["self_learning"] = on
+		mcp_manager.save_servers()
+	)
+	parent.add_child(learn_cb)
+
+	var learn_hint: Label = Label.new()
+	learn_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	learn_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	learn_hint.text = "Отключено, пока указан внешний .md файл/ссылка. Очистите поле .md выше, чтобы включить самообучение." if has_ext_md else "ИИ сможет автоматически дописывать в поле заметок проверенные правила работы с этим MCP."
+	_style_label(learn_hint, pal["text_muted"], 11)
+	parent.add_child(learn_hint)
+	md_edit.text_changed.connect(func(v: String):
+		if v.strip_edges() == "":
+			srv["instructions_source_cache"] = ""
+		var ext_now: bool = (v.strip_edges() != "" or str(srv.get("instructions_source_cache", "")).strip_edges() != "")
+		learn_cb.disabled = ext_now
+		if ext_now:
+			learn_cb.button_pressed = false
+			srv["self_learning"] = false
+		learn_hint.text = "Отключено, пока указан внешний .md файл/ссылка. Очистите поле .md выше, чтобы включить самообучение." if ext_now else "ИИ сможет автоматически дописывать в поле заметок проверенные правила работы с этим MCP."
+		mcp_manager.save_servers()
+	)
+
 	var check_btn: Button = Button.new()
 	check_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	check_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -709,7 +740,8 @@ func _build_inspector_tab(parent: VBoxContainer, srv: Dictionary, pal: Dictionar
 				out_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				out_box.fit_content = true
 				out_box.scroll_active = false
-				out_box.selection_enabled = true
+				out_box.selection_enabled = not (OS.has_feature("android") or OS.has_feature("ios"))
+				out_box.mouse_filter = Control.MOUSE_FILTER_PASS
 				out_box.bbcode_enabled = true
 				out_box.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 				if bool(res_d.get("is_error", false)):
@@ -1163,7 +1195,8 @@ func _build_custom_api_section(pal: Dictionary, is_narrow: bool, _ok_col: Color,
 			tbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			tbox.fit_content = true
 			tbox.scroll_active = false
-			tbox.selection_enabled = true
+			tbox.selection_enabled = not (OS.has_feature("android") or OS.has_feature("ios"))
+			tbox.mouse_filter = Control.MOUSE_FILTER_PASS
 			tbox.bbcode_enabled = true
 			tbox.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			if bool(tres.get("is_error", false)):

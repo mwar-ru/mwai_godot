@@ -48,6 +48,28 @@ static func build(target: Control) -> Dictionary:
 	InputStatusBuilder.build(left_vbox, r)
 	RightPanelBuilder.build(desktop_split, r)
 
+	# Оборачиваем choices_container в ScrollContainer с ограничением высоты <= 40% окна
+	if r.has("choices_container") and r["choices_container"] is Control:
+		var cc: Control = r["choices_container"]
+		var cc_parent: Node = cc.get_parent()
+		if cc_parent != null:
+			var cc_idx: int = cc.get_index()
+			var choices_scroll: ScrollContainer = ScrollContainer.new()
+			choices_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			choices_scroll.size_flags_vertical = Control.SIZE_SHRINK_END
+			choices_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+			choices_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+			choices_scroll.clip_contents = true
+			choices_scroll.scroll_deadzone = 12
+			choices_scroll.visible = cc.visible
+			cc_parent.remove_child(cc)
+			choices_scroll.add_child(cc)
+			cc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			cc_parent.add_child(choices_scroll)
+			cc_parent.move_child(choices_scroll, cc_idx)
+			r["choices_scroll"] = choices_scroll
+			CommonStyle.enable_touch_scroll(choices_scroll)
+
 	if r.has("messages_scroll"):
 		CommonStyle.enable_touch_scroll(r["messages_scroll"])
 	else:

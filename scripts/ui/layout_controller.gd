@@ -14,6 +14,7 @@ const MIN_TOP_BLOCK_HEIGHT: float = 210.0
 # Кэш состояний для оптимизации ресайза
 var _last_is_mobile_view: Variant = null
 var _last_font_size: int = -1
+var ui_pixel_mult: float = 1.0
 var _last_btn_h: float = -1.0
 var _last_scale_factor: float = -1.0
 
@@ -56,26 +57,48 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		return
 	var win: Window = host.get_window()
 	var win_size: Vector2i = win.size
+	var is_touch_os: bool = OS.has_feature("android") or OS.has_feature("ios")
+	var is_macos: bool = OS.has_feature("macos")
 
-	# Определяем портретный/узкий режим с учётом реального масштаба экрана
+	# Включаем попиксельную привязку 2D-рендера для идеально чётких шрифтов и рамок
+	win.snap_2d_transforms_to_pixel = true
+	win.snap_2d_vertices_to_pixel = true
+
+	# Определяем портретный/узкий режим: на мобильных поворот в альбомный (width > height) сразу даёт широкий макет
 	var scr_i: int = win.current_screen if win != null else DisplayServer.SCREEN_PRIMARY
-	var est_density: float = maxf(1.0, DisplayServer.screen_get_scale(scr_i))
-	if not (OS.has_feature("android") or OS.has_feature("ios")):
+	var os_scale: float = maxf(1.0, DisplayServer.screen_get_scale(scr_i))
+	var est_density: float = os_scale
+	if not is_touch_os:
 		var dpi_i: int = DisplayServer.screen_get_dpi(scr_i)
 		if dpi_i > 60:
 			est_density = maxf(est_density, float(dpi_i) / 96.0)
 	var est_logical_w: float = float(win_size.x) / maxf(est_density, 1.0)
-	is_mobile_view = (win_size.x < win_size.y or est_logical_w < 740.0)
+	if is_touch_os:
+		is_mobile_view = (win_size.x < win_size.y)
+	else:
+		is_mobile_view = (win_size.x < win_size.y or est_logical_w < 740.0)
 
-	# 1. НАТИВНЫЙ HiDPI-РЕНДЕР (CONTENT_SCALE_MODE_DISABLED + content_scale_factor = кристально чёткие шрифты)
-	var target_scale: float = compute_effective_scale(win, win_size, is_mobile_view)
+	# 1. КРИСТАЛЬНО ЧЁТКОЕ МАСШТАБИРОВАНИЕ ШРИФТОВ БЕЗ МЫЛА:
+	# На Windows/Linux держим content_scale_factor = 1.0 (родная сетка 1:1 физических пикселей)
+	# и масштабируем целые размеры шрифтов и элементов напрямую через effective_ui_scale.
+	# На macOS Retina используем целый content_scale_factor (1.0 или 2.0), на мобильных — DPI scale.
+	var effective_scale: float = compute_effective_scale(win, win_size, is_mobile_view)
+	var target_win_scale: float = 1.0
+	if is_touch_os:
+		target_win_scale = effective_scale
+	elif is_macos:
+		target_win_scale = maxf(1.0, roundf(os_scale))
+	else:
+		target_win_scale = 1.0
+
+	ui_pixel_mult = clampf(effective_scale / maxf(target_win_scale, 0.5), 0.70, 3.0)
 	win.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
 	win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_IGNORE
 	win.content_scale_size = Vector2i(0, 0)
-	if absf(target_scale - _last_scale_factor) > 0.005:
-		_last_scale_factor = target_scale
-		current_scale_factor = target_scale
-		win.content_scale_factor = target_scale
+	if absf(target_win_scale - _last_scale_factor) > 0.005:
+		_last_scale_factor = target_win_scale
+		current_scale_factor = target_win_scale
+		win.content_scale_factor = target_win_scale
 
 	if is_mobile_view != _last_is_mobile_view:
 		_last_is_mobile_view = is_mobile_view
@@ -95,13 +118,15 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		maxf(320.0, float(win_size.x) / maxf(current_scale_factor, 0.5)),
 		maxf(320.0, float(win_size.y) / maxf(current_scale_factor, 0.5))
 	)
+	var logical_vp_x: float = vp.x / maxf(ui_pixel_mult, 0.5)
 
-	is_compact_bar = is_mobile_view or (vp.x < 920.0)
+	is_compact_bar = is_mobile_view or (logical_vp_x < 920.0)
 	if ui.has("left_vbox"):
 		ui["left_vbox"].custom_minimum_size = Vector2(0, 0)
 
-	# 2. ПРОПОРЦИОНАЛЬНЫЙ БАЗОВЫЙ РАЗМЕР ШРИФТА: 14px ПК / 15px мобильный-портрет (при едином DPI-скейле)
-	current_font_size = 15 if is_mobile_view else 14
+	# 2. ЦЕЛЫЙ НАТИВНЫЙ РАЗМЕР ШРИФТА (чёткая FreeType-растеризация на любом % масштаба Windows)
+	var base_pt: float = 15.0 if is_mobile_view else 14.0
+	current_font_size = clampi(int(roundf(base_pt * ui_pixel_mult)), 11, 40)
 	var font_changed: bool = (current_font_size != _last_font_size)
 	if font_changed:
 		_last_font_size = current_font_size
@@ -119,12 +144,13 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["narrative_box"].add_theme_font_size_override("mono_font_size", current_font_size)
 		on_rebuild_narrative.call()
 
-	# 3. ПРОПОРЦИОНАЛЬНАЯ ВЫСОТА ЭЛЕМЕНТОВ
-	var is_touch_device: bool = OS.has_feature("android") or OS.has_feature("ios")
-	var base_btn_h: float = (42.0 if is_touch_device else 36.0) if is_mobile_view else 34.0
+	# 3. ПРОПОРЦИОНАЛЬНАЯ ВЫСОТА ЭЛЕМЕНТОВ С УЧЁТОМ ui_pixel_mult
+	var raw_btn_h: float = (42.0 if is_touch_os else 36.0) if is_mobile_view else 34.0
+	var base_btn_h: float = roundf(raw_btn_h * ui_pixel_mult)
 	if absf(base_btn_h - _last_btn_h) > 0.5:
 		_last_btn_h = base_btn_h
-		ui["smart_bar_button"].custom_minimum_size.y = base_btn_h + 2.0
+		var pad_h: float = roundf(6.0 * ui_pixel_mult)
+		ui["smart_bar_button"].custom_minimum_size.y = base_btn_h + roundf(2.0 * ui_pixel_mult)
 		ui["mode_chat_btn"].custom_minimum_size.y = base_btn_h
 		ui["mode_game_btn"].custom_minimum_size.y = base_btn_h
 		if ui.has("fast_mode_btn"):
@@ -137,31 +163,32 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 			ui["settings_btn"].custom_minimum_size.y = base_btn_h
 		if ui.has("theme_btn"):
 			ui["theme_btn"].custom_minimum_size.y = base_btn_h
-		ui["input_text_edit"].custom_minimum_size.y = base_btn_h + 6.0
-		ui["send_button"].custom_minimum_size.y = base_btn_h + 6.0
-		ui["send_button"].custom_minimum_size.x = base_btn_h + 6.0
+		ui["input_text_edit"].custom_minimum_size.y = base_btn_h + pad_h
+		ui["send_button"].custom_minimum_size.y = base_btn_h + pad_h
+		ui["send_button"].custom_minimum_size.x = base_btn_h + pad_h
 
 	# Адаптация ширин кнопок без жёстких переполнений при сужении окна
+	var icon_w: float = roundf(36.0 * ui_pixel_mult)
 	ui["mode_chat_btn"].custom_minimum_size.x = 0.0
 	ui["mode_game_btn"].custom_minimum_size.x = 0.0
-	ui["smart_bar_button"].custom_minimum_size.x = 110.0 if is_compact_bar else 150.0
+	ui["smart_bar_button"].custom_minimum_size.x = roundf((110.0 if is_compact_bar else 150.0) * ui_pixel_mult)
 	if ui.has("fast_mode_btn"):
 		ui["fast_mode_btn"].custom_minimum_size.x = 0.0
 	if ui.has("web_search_btn"):
 		ui["web_search_btn"].custom_minimum_size = Vector2(0.0, base_btn_h)
 	if is_compact_bar:
-		ui["mode_chat_btn"].text = "💬" if vp.x < 520.0 else "💬 Чат"
-		ui["mode_game_btn"].text = "🎮" if vp.x < 520.0 else "🎮 Игра"
+		ui["mode_chat_btn"].text = "💬" if logical_vp_x < 520.0 else "💬 Чат"
+		ui["mode_game_btn"].text = "🎮" if logical_vp_x < 520.0 else "🎮 Игра"
 		if ui.has("vendors_btn"):
-			ui["vendors_btn"].custom_minimum_size.x = 36.0
+			ui["vendors_btn"].custom_minimum_size.x = icon_w
 			ui["vendors_btn"].text = "🔌"
 		if ui.has("mcp_btn"):
-			ui["mcp_btn"].custom_minimum_size.x = 36.0
+			ui["mcp_btn"].custom_minimum_size.x = icon_w
 			ui["mcp_btn"].text = "🧩"
 		if ui.has("settings_btn"):
-			ui["settings_btn"].custom_minimum_size.x = 36.0
+			ui["settings_btn"].custom_minimum_size.x = icon_w
 		if ui.has("theme_btn"):
-			ui["theme_btn"].custom_minimum_size.x = 36.0
+			ui["theme_btn"].custom_minimum_size.x = icon_w
 			ui["theme_btn"].text = ThemeManager.get_mode_label().substr(0, 2).strip_edges()
 	else:
 		ui["mode_chat_btn"].text = "💬 Чат"
@@ -173,7 +200,7 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 			ui["mcp_btn"].custom_minimum_size.x = 0.0
 			ui["mcp_btn"].text = "🧩 MCP"
 		if ui.has("settings_btn"):
-			ui["settings_btn"].custom_minimum_size.x = 36.0
+			ui["settings_btn"].custom_minimum_size.x = icon_w
 		if ui.has("theme_btn"):
 			ui["theme_btn"].custom_minimum_size.x = 0.0
 			ui["theme_btn"].text = ThemeManager.get_mode_label()
@@ -182,14 +209,15 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		settings_drawer.build_ui()
 
 	# 4. ПОЗИЦИОНИРОВАНИЕ
-	var is_game: bool = (current_mode == "game")
+	var is_sandbox_on: bool = ui.has("sandbox_panel") and ui["sandbox_panel"].visible
+	var is_game: bool = (current_mode == "game") and not is_sandbox_on
 	if is_mobile_view:
 		ui["desktop_right_vbox"].visible = false
 		ui["mobile_top_row"].visible = is_game
-		var margin_w: float = 16.0
-		var sep_w: float = 8.0
-		var half_w: int = int(maxf(80.0, (vp.x - margin_w - sep_w) * 0.5))
-		var top_h: float = maxf(MIN_TOP_BLOCK_HEIGHT, float(half_w))
+		var margin_w: float = roundf(16.0 * ui_pixel_mult)
+		var sep_w: float = roundf(8.0 * ui_pixel_mult)
+		var half_w: int = int(maxf(80.0 * ui_pixel_mult, (vp.x - margin_w - sep_w) * 0.5))
+		var top_h: float = maxf(MIN_TOP_BLOCK_HEIGHT * ui_pixel_mult, float(half_w))
 		ui["mobile_top_row"].custom_minimum_size = Vector2(0, top_h)
 		ui["map_panel"].custom_minimum_size = Vector2(half_w, top_h)
 		ui["map_panel"].size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -198,18 +226,34 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["char_panel"].size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		ui["char_panel"].size_flags_vertical = Control.SIZE_EXPAND_FILL
 	else:
-		var right_w: int = int(clampf(vp.x * 0.27, 220.0, 380.0))
-		var map_h: int = int(clampf(vp.y * 0.34, 200.0, 300.0))
+		var right_w: int = int(clampf(vp.x * 0.27, 220.0 * ui_pixel_mult, 380.0 * ui_pixel_mult))
+		var map_h: int = int(clampf(vp.y * 0.34, 180.0 * ui_pixel_mult, 320.0 * ui_pixel_mult))
 		ui["mobile_top_row"].visible = false
 		ui["desktop_right_vbox"].visible = is_game
 		ui["desktop_right_vbox"].custom_minimum_size = Vector2(right_w, 0)
 		ui["map_panel"].custom_minimum_size = Vector2(right_w, map_h)
 		ui["char_panel"].custom_minimum_size = Vector2(0, 0)
 		ui["char_panel"].size_flags_vertical = Control.SIZE_EXPAND_FILL
-		ui["desktop_split"].split_offset = int(vp.x - right_w - 36.0)
+		ui["desktop_split"].split_offset = int(vp.x - right_w - roundf(36.0 * ui_pixel_mult))
 
+	update_choices_scroll_height()
 	update_setting_input_height()
 	ui["map_view"].queue_redraw()
+
+func update_choices_scroll_height() -> void:
+	if not ui.has("choices_scroll") or not ui.has("choices_container"):
+		return
+	var sc: ScrollContainer = ui["choices_scroll"]
+	var cc: Control = ui["choices_container"]
+	var vp_h: float = host.get_viewport_rect().size.y
+	if vp_h < 120.0:
+		return
+	var max_h: float = maxf(96.0, floorf(vp_h * 0.40))
+	var content_h: float = cc.get_combined_minimum_size().y
+	if content_h <= 1.0:
+		sc.custom_minimum_size.y = 0.0
+	else:
+		sc.custom_minimum_size.y = minf(content_h + 4.0, max_h)
 
 func update_setting_input_height() -> void:
 	if not ui.has("welcome_scroll") or not ui.has("setting_text_edit") or not ui.has("welcome_panel"):
@@ -268,25 +312,37 @@ func _style_mode_btn(btn: Button, active: bool) -> void:
 	btn.add_theme_stylebox_override("hover", hv)
 	btn.add_theme_stylebox_override("pressed", hv)
 
-func apply_mode_visibility(mode: String, is_generating: bool, quest_active: bool) -> void:
+func apply_mode_visibility(mode: String, is_generating: bool, quest_active: bool, sandbox_active: bool = false) -> void:
 	var is_game: bool = (mode == "game")
+	var show_sandbox: bool = (is_game and sandbox_active)
+	var show_rpg_panels: bool = (is_game and not show_sandbox)
 	_style_mode_btn(ui["mode_chat_btn"], mode == "chat")
 	_style_mode_btn(ui["mode_game_btn"], mode == "game")
-	var show_welcome: bool = (is_game and not quest_active and not is_generating)
+	var show_welcome: bool = (is_game and not quest_active and not is_generating and not show_sandbox)
+	if ui.has("sandbox_panel"):
+		ui["sandbox_panel"].visible = show_sandbox
 	if ui.has("welcome_scroll"):
 		ui["welcome_scroll"].visible = show_welcome
 	if ui.has("welcome_panel"):
 		ui["welcome_panel"].visible = show_welcome
 	if ui.has("messages_scroll"):
-		ui["messages_scroll"].visible = not show_welcome
+		ui["messages_scroll"].visible = (not show_welcome and not show_sandbox)
+	var show_choices: bool = (is_game and quest_active and not is_generating and not show_sandbox)
+	if ui.has("choices_scroll"):
+		ui["choices_scroll"].visible = show_choices
 	if ui.has("choices_container"):
-		ui["choices_container"].visible = (is_game and quest_active and not is_generating)
+		ui["choices_container"].visible = show_choices
 	if is_mobile_view:
-		ui["mobile_top_row"].visible = is_game
+		ui["mobile_top_row"].visible = show_rpg_panels
 		ui["desktop_right_vbox"].visible = false
 	else:
 		ui["mobile_top_row"].visible = false
-		ui["desktop_right_vbox"].visible = is_game
-	ui["input_text_edit"].placeholder_text = "Ваше действие в квесте... (Enter — отправить)" if is_game else "Введите сообщение ассистенту... (Enter — отправить)"
+		ui["desktop_right_vbox"].visible = show_rpg_panels
+	if show_sandbox:
+		ui["input_text_edit"].placeholder_text = "Внести правку в игру песочницы... (Enter — отправить)"
+	elif is_game:
+		ui["input_text_edit"].placeholder_text = "Ваше действие в квесте... (Enter — отправить)"
+	else:
+		ui["input_text_edit"].placeholder_text = "Введите сообщение ассистенту... (Enter — отправить)"
 	if show_welcome:
 		update_setting_input_height()
