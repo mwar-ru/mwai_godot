@@ -38,6 +38,9 @@ var _pending_resize_force: bool = false
 var _is_applying_resize: bool = false
 var _narrative_rebuild_pending: bool = false
 var _cutout_clock_accum: float = 0.0
+var no_context_mode: bool = false
+var _pending_plain_chat: Dictionary = {}
+var _is_compressing_context: bool = false
 
 func _log_step(msg: String) -> void:
 	var logger: Node = get_node_or_null("/root/AppLogger")
@@ -139,6 +142,8 @@ func _ready() -> void:
 		settings_drawer.install_update_requested.connect(_on_update_now_pressed)
 	if settings_drawer.has_signal("open_last_sandbox_requested"):
 		settings_drawer.open_last_sandbox_requested.connect(_on_open_last_sandbox_requested)
+	if settings_drawer.has_signal("compress_context_requested"):
+		settings_drawer.compress_context_requested.connect(_on_compress_context_requested)
 
 	vendors_modal = VendorsModal.new()
 	add_child(vendors_modal)
@@ -190,7 +195,11 @@ func _ready() -> void:
 	_bind_events()
 	_bind_updater()
 	if ui.has("fast_mode_btn"):
-		ui["fast_mode_btn"].visible = false
+		ui["fast_mode_btn"].visible = true
+	if ui.has("web_search_btn"):
+		ui["web_search_btn"].visible = true
+	if ui.has("no_context_btn"):
+		ui["no_context_btn"].visible = true
 	if ui.has("live_status_label"):
 		ui["live_status_label"].autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		ui["live_status_label"].clip_text = false
@@ -259,10 +268,18 @@ func _bind_events() -> void:
 		ui["demo_prison_btn"].pressed.connect(_on_start_demo_prison_pressed)
 	ui["copy_all_button"].pressed.connect(_on_copy_all_pressed)
 	ui["fast_mode_btn"].pressed.connect(_on_fast_mode_toggled)
+	if ui.has("web_search_btn"):
+		ui["web_search_btn"].pressed.connect(_on_web_search_toggled)
+	if ui.has("no_context_btn"):
+		ui["no_context_btn"].pressed.connect(_on_no_context_toggled)
 	ui["send_button"].pressed.connect(_submit_input)
 
 	ui["input_text_edit"].gui_input.connect(_on_input_gui_input)
 	ui["input_text_edit"].text_changed.connect(_on_input_text_changed)
+	ui["input_text_edit"].resized.connect(_on_input_text_changed)
+	for sp_key in ["smart_bar_panel", "bottom_dock_panel", "choices_scroll", "top_safe_spacer"]:
+		if ui.has(sp_key) and ui[sp_key] is Control:
+			(ui[sp_key] as Control).resized.connect(_sync_feed_spacers)
 	ui["narrative_box"].meta_clicked.connect(_on_meta_clicked)
 	ui["live_thinking_toggle_btn"].pressed.connect(func(): CommonStyle.animate_collapsible(ui["live_thinking_box"], not ui["live_thinking_box"].visible))
 
@@ -468,14 +485,8 @@ func _resume_pending_generation(task: Dictionary) -> void:
 			handle_choice(content)
 		"chat_message":
 			set_mode("chat")
-			ui["narrative_box"].clear()
-			ui["narrative_box"].visible = true
-			ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, content])
-			NarrativeManager.scroll_to_bottom(ui)
-			set_ui_locked(true); ui["live_thinking_box"].clear()
-			active_pending_task = {"type": "chat_message", "content": content}
-			_trigger_auto_save()
-			story.send_chat_message(content, get_tree())
+			ui["input_text_edit"].text = content
+			_submit_input()
 
 func _apply_preset_to_ui(preset_data: Dictionary) -> void:
 	var pname: String = str(preset_data.get("name", "")).to_lower()
@@ -653,11 +664,26 @@ func _on_session_data_loaded(json: Dictionary) -> void:
 	show_toast("Сессия успешно загружена!")
 
 func _on_input_text_changed() -> void:
-	var lines = ui["input_text_edit"].get_line_count()
-	var font = ui["input_text_edit"].get_theme_font("font")
-	var font_sz = ui["input_text_edit"].get_theme_font_size("font_size")
-	var line_h = font.get_height(font_sz) if font else 24.0
-	ui["input_text_edit"].custom_minimum_size.y = clamp(clamp(lines, 1, 6) * line_h + 24.0, 56.0, 160.0)
+	if not ui.has("input_text_edit"):
+		return
+	var te: TextEdit = ui["input_text_edit"]
+	var vis_lines: int = 0
+	var lc: int = te.get_line_count()
+	for li in range(lc):
+		vis_lines += maxi(1, 1 + te.get_line_wrap_count(li))
+	var target_lines: int = clampi(vis_lines, 3, 10)
+	var lh: float = float(te.get_line_height())
+	if lh <= 4.0:
+		var font: Font = te.get_theme_font("font")
+		var font_sz: int = te.get_theme_font_size("font_size")
+		lh = font.get_height(font_sz) if font != null else 22.0
+	var stack_h: float = layout.get_input_stack_height() if layout != null else 92.0
+	var min_h: float = maxf(stack_h, 3.0 * lh + 18.0)
+	var max_h: float = maxf(min_h, 10.0 * lh + 18.0)
+	var new_h: float = roundf(clampf(float(target_lines) * lh + 18.0, min_h, max_h))
+	if absf(te.custom_minimum_size.y - new_h) > 0.5:
+		te.custom_minimum_size.y = new_h
+		call_deferred("_sync_feed_spacers")
 
 func _on_input_gui_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -693,12 +719,12 @@ func _submit_input() -> void:
 			set_ui_locked(true)
 			ui["live_status_label"].text = "⚙️ Применение правок к игре..."
 			_set_live_status_color(true)
-			sandbox_manager.edit_game(text)
+			sandbox_manager.edit_game(text, no_context_mode)
 		else:
 			# Идет обычный текстовый квест
 			handle_choice(text)
 	else:
-		# Чат (с поддержкой MCP-агента при наличии активных инструментов)
+		# Чат (с поддержкой «Без контекста», избирательного контекста и MCP-агента)
 		if mcp_agent != null and mcp_agent.is_paused():
 			mcp_agent.clear_paused_state()
 		ui["narrative_box"].clear()
@@ -712,11 +738,20 @@ func _submit_input() -> void:
 		_pending_user_timestamp = _format_now_timestamp()
 		var has_tools: bool = (mcp_manager != null and mcp_manager.has_active_tools()) or (custom_api_manager != null and custom_api_manager.has_active_apis()) or (web_search_manager != null and web_search_manager.enabled)
 		if has_tools and mcp_agent != null:
-			mcp_agent.start_chat(text, _pending_user_timestamp)
+			_pending_plain_chat.clear()
+			mcp_agent.start_chat(text, _pending_user_timestamp, no_context_mode)
 		else:
 			if mcp_agent != null:
 				mcp_agent.clear_paused_state()
-			story.send_chat_message(text, get_tree())
+			var built: Dictionary = _build_chat_messages_for_llm(text, no_context_mode)
+			_pending_plain_chat = {
+				"user_text": text,
+				"user_ts": _pending_user_timestamp,
+				"no_context": no_context_mode,
+				"est_prev_ctx": int(built["est_prev_ctx"]),
+				"est_msg": int(built["est_msg"])
+			}
+			api.send_chat(built["messages"], get_tree(), false)
 
 func handle_choice(choice_text: String) -> void:
 	if is_generating or quest.is_game_over: return
@@ -811,6 +846,52 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		mcp_agent.handle_turn(narrative, thinking, stats_data)
 		return
 
+	if story.current_mode == "chat" and not _pending_plain_chat.is_empty():
+		var pc: Dictionary = _pending_plain_chat.duplicate(true)
+		_pending_plain_chat.clear()
+		var pc_no_ctx: bool = bool(pc.get("no_context", false))
+		var est_prev: int = int(pc.get("est_prev_ctx", 0))
+		var est_msg: int = int(pc.get("est_msg", 0))
+		var api_prompt_tok: int = int(stats_data.get("prompt_tokens", 0))
+		var total_in: int = api_prompt_tok if api_prompt_tok > 0 else (est_prev + est_msg)
+		var msg_in: int = mini(total_in, est_msg)
+		var prev_in: int = maxi(0, total_in - msg_in)
+		var c_tok: int = int(stats_data.get("content_tokens", 0))
+		var th_tok: int = int(stats_data.get("thinking_tokens", 0))
+		var tot_out: int = int(stats_data.get("total_tokens", c_tok + th_tok))
+		story.chat_tokens += tot_out
+		var entry: Dictionary = {
+			"action": str(pc.get("user_text", "")),
+			"user_timestamp": str(pc.get("user_ts", "")),
+			"user_stats": {
+				"prompt_tokens": total_in,
+				"prev_context_tokens": prev_in,
+				"message_tokens": msg_in
+			},
+			"narrative": narrative,
+			"timestamp": _format_now_timestamp(),
+			"thinking": thinking,
+			"thinking_expanded": false,
+			"stats": stats_data,
+			"model": api.model_name,
+			"address": api.base_url,
+			"user_in_context": not pc_no_ctx,
+			"assistant_in_context": not pc_no_ctx
+		}
+		story.chat_story_log.append(entry)
+		_pending_user_timestamp = ""
+		if not pc_no_ctx:
+			_recalculate_chat_context_tokens()
+		update_smartbar_ui()
+		rebuild_narrative()
+		set_ui_locked(false)
+		_trigger_auto_save()
+		if story.chat_queue.size() > 0:
+			var next_text_q: String = story.chat_queue.pop_front()
+			ui["input_text_edit"].text = next_text_q
+			_submit_input()
+		return
+
 	var result = story.handle_stream_completed(narrative, thinking, stats_data, ui["setting_text_edit"].text)
 	_stamp_latest_log_entry(_pending_user_timestamp)
 	_pending_user_timestamp = ""
@@ -851,6 +932,10 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 
 func _on_stream_error(msg: String) -> void:
 	active_pending_task.clear()
+	var err_action_fallback: String = str(_pending_plain_chat.get("user_text", ""))
+	_pending_plain_chat.clear()
+	if story.pending_user_action == "" and err_action_fallback != "":
+		story.pending_user_action = err_action_fallback
 	if mcp_agent != null:
 		mcp_agent.on_stream_error()
 
@@ -888,6 +973,203 @@ func _on_save_quest_clicked() -> void:
 	var p = quest.export_quest_file()
 	if p != "": story.add_story_entry("", "[color=#2ecc71]💾 Сценарий сохранён в файл:\n%s[/color]" % p)
 
+func _get_device_battery_info() -> Dictionary:
+	# Android (Godot 4.4+ / 4.7.2): AndroidRuntime -> BatteryManager (без устаревших методов Godot 3 OS.get_power_*)
+	if Engine.has_singleton("AndroidRuntime"):
+		var ar: Variant = Engine.get_singleton("AndroidRuntime")
+		if ar != null:
+			var ctx: Variant = ar.call("getApplicationContext")
+			if ctx != null:
+				var bm: Variant = ctx.call("getSystemService", "batterymanager")
+				if bm != null:
+					var pct_val: int = int(bm.call("getIntProperty", 4))
+					if pct_val >= 0 and pct_val <= 100:
+						var st_val: int = int(bm.call("getIntProperty", 6))
+						var is_chg: bool = (st_val == 2 or st_val == 5)
+						return {"pct": pct_val, "charging": is_chg}
+	# Linux ноутбуки/устройства: /sys/class/power_supply/BAT*
+	if OS.get_name() == "Linux":
+		for bat_dir in ["/sys/class/power_supply/BAT0", "/sys/class/power_supply/BAT1"]:
+			var cap_p: String = bat_dir + "/capacity"
+			if FileAccess.file_exists(cap_p):
+				var f: FileAccess = FileAccess.open(cap_p, FileAccess.READ)
+				if f != null:
+					var pct_s: String = f.get_as_text().strip_edges()
+					f.close()
+					if pct_s.is_valid_int():
+						var is_chg_l: bool = false
+						var st_p: String = bat_dir + "/status"
+						if FileAccess.file_exists(st_p):
+							var fs: FileAccess = FileAccess.open(st_p, FileAccess.READ)
+							if fs != null:
+								var st_s: String = fs.get_as_text().strip_edges().to_lower()
+								fs.close()
+								is_chg_l = (st_s == "charging" or st_s == "full")
+						return {"pct": clampi(int(pct_s), 0, 100), "charging": is_chg_l}
+	return {"pct": -1, "charging": false}
+
+func _build_chat_messages_for_llm(user_text: String, bypass_context: bool) -> Dictionary:
+	var msgs: Array = [
+		{"role": "system", "content": "Ты — толковый AI-ассистент. Отвечай на языке пользователя, используй Markdown и блоки кода с указанием языка."}
+	]
+	if not bypass_context:
+		for entry_var in story.chat_story_log:
+			if entry_var is Dictionary:
+				var e: Dictionary = entry_var
+				var act_s: String = str(e.get("action", "")).strip_edges()
+				var nar_s: String = str(e.get("narrative", "")).strip_edges()
+				var u_in: bool = bool(e.get("user_in_context", true))
+				var a_in: bool = bool(e.get("assistant_in_context", true))
+				if u_in and act_s != "":
+					msgs.append({"role": "user", "content": act_s})
+				if a_in and nar_s != "":
+					if bool(e.get("is_summary", false)):
+						msgs.append({"role": "system", "content": "Краткое резюме предыдущего диалога:\n" + nar_s})
+					else:
+						msgs.append({"role": "assistant", "content": nar_s})
+	var est_prev_ctx: int = 0 if bypass_context else ApiClient.estimate_messages_tokens(msgs)
+	var est_msg: int = ApiClient.estimate_tokens(user_text)
+	msgs.append({"role": "user", "content": user_text})
+	return {"messages": msgs, "est_prev_ctx": est_prev_ctx, "est_msg": est_msg}
+
+func _recalculate_chat_context_tokens() -> void:
+	var included_msgs: Array = []
+	for entry_var in story.chat_story_log:
+		if entry_var is Dictionary:
+			var e: Dictionary = entry_var
+			var act_s: String = str(e.get("action", "")).strip_edges()
+			var nar_s: String = str(e.get("narrative", "")).strip_edges()
+			if bool(e.get("user_in_context", true)) and act_s != "":
+				included_msgs.append({"role": "user", "content": act_s})
+			if bool(e.get("assistant_in_context", true)) and nar_s != "":
+				included_msgs.append({"role": "assistant", "content": nar_s})
+	story.chat_context_tokens = ApiClient.estimate_messages_tokens(included_msgs)
+
+func _sync_compress_button_state() -> void:
+	if settings_drawer == null or not settings_drawer.has_method("set_compress_context_state"):
+		return
+	var is_sb: bool = (story.current_mode == "game") and sandbox_manager != null and sandbox_manager.is_active
+	var can_compress: bool = ((story.current_mode == "chat") or is_sb) and (not is_generating) and (not _is_compressing_context)
+	var tip: String = "Сжать историю диалога в компактное резюме, сохранив ключевые факты"
+	if story.current_mode == "game" and not is_sb:
+		tip = "Сжатие контекста доступно только в режиме Чата и в Игровой песочнице (недоступно в текстовом квесте)"
+	elif is_generating or _is_compressing_context:
+		tip = "Дождитесь завершения текущей генерации"
+	settings_drawer.set_compress_context_state(can_compress, tip)
+
+func _on_compress_context_requested() -> void:
+	if is_generating or _is_compressing_context:
+		show_toast("Дождитесь завершения текущего запроса")
+		return
+	var is_sb: bool = (story.current_mode == "game") and sandbox_manager != null and sandbox_manager.is_active
+	if story.current_mode == "game" and not is_sb:
+		show_toast("Сжатие контекста недоступно в текстовом квесте")
+		return
+	if is_sb:
+		_is_compressing_context = true
+		set_ui_locked(true)
+		_sync_compress_button_state()
+		ui["live_status_label"].text = "🗜️ Сжимаю контекст песочницы..."
+		_set_live_status_color(true)
+		var sb_res: Dictionary = await sandbox_manager.compress_context()
+		_is_compressing_context = false
+		set_ui_locked(false)
+		_sync_compress_button_state()
+		if bool(sb_res.get("ok", false)):
+			story.game_context_tokens = int(sb_res.get("after", 0))
+			update_smartbar_ui()
+			_trigger_auto_save()
+			show_toast("🗜️ Контекст песочницы сжат: %d → %d tok" % [int(sb_res.get("before", 0)), int(sb_res.get("after", 0))])
+		else:
+			show_toast(str(sb_res.get("reason", "Контекст песочницы уже компактный")))
+		return
+
+	# Сжатие контекста Чата: собираем все включённые в контекст сообщения
+	var ctx_lines: Array[String] = []
+	var included_count: int = 0
+	for entry_var in story.chat_story_log:
+		if entry_var is Dictionary:
+			var e: Dictionary = entry_var
+			var act_s: String = str(e.get("action", "")).strip_edges()
+			var nar_s: String = str(e.get("narrative", "")).strip_edges()
+			if bool(e.get("user_in_context", true)) and act_s != "":
+				ctx_lines.append("Пользователь: " + act_s)
+				included_count += 1
+			if bool(e.get("assistant_in_context", true)) and nar_s != "":
+				ctx_lines.append("Ассистент: " + nar_s)
+				included_count += 1
+	if included_count < 2:
+		show_toast("Контекст чата уже компактный — сжимать нечего")
+		return
+
+	var before_tok: int = maxi(story.chat_context_tokens, ApiClient.estimate_tokens("\n".join(ctx_lines)))
+	_is_compressing_context = true
+	set_ui_locked(true)
+	_sync_compress_button_state()
+	ui["live_status_label"].text = "🗜️ Сжимаю контекст чата..."
+	_set_live_status_color(true)
+
+	var compress_msgs: Array = [
+		{"role": "system", "content": "Ты сжимаешь историю диалога для сохранения рабочей памяти (контекста). Составь плотное, точное и структурированное резюме на языке диалога: 1) цель и тема обсуждения; 2) все важные факты, числа, ID, имена, код/решения; 3) текущее состояние и открытые вопросы. Без воды."},
+		{"role": "user", "content": "Сожми следующий контекст диалога:\n\n" + "\n\n".join(ctx_lines)}
+	]
+	var t0_c: int = Time.get_ticks_msec()
+	var res: Dictionary = await api.send_chat_background_stream(
+		compress_msgs,
+		get_tree(),
+		func(el: float, tok: int):
+			if ui.has("live_status_label"):
+				ui["live_status_label"].text = "🗜️ Сжимаю контекст... (⏱️ %.1fs | 🔢 %d tok)" % [el, tok],
+		false
+	)
+	var dt_c: float = (Time.get_ticks_msec() - t0_c) / 1000.0
+	_is_compressing_context = false
+
+	if res.has("error") or str(res.get("content", "")).strip_edges() == "":
+		set_ui_locked(false)
+		_sync_compress_button_state()
+		show_toast("❌ Не удалось сжать контекст: " + str(res.get("error", "пустой ответ")))
+		return
+
+	var summary_txt: String = str(res.get("content", "")).strip_edges()
+	var sum_tok: int = int(res.get("tokens", ApiClient.estimate_tokens(summary_txt)))
+	# Исключаем старые сообщения из контекста (не удаляя их из ленты!), а сжатое резюме включаем в контекст
+	for entry_var in story.chat_story_log:
+		if entry_var is Dictionary:
+			(entry_var as Dictionary)["user_in_context"] = false
+			(entry_var as Dictionary)["assistant_in_context"] = false
+
+	var sum_entry: Dictionary = {
+		"action": "",
+		"narrative": summary_txt,
+		"timestamp": _format_now_timestamp(),
+		"thinking": "",
+		"thinking_expanded": false,
+		"stats": {
+			"content_tokens": sum_tok,
+			"content_time": dt_c,
+			"thinking_tokens": 0,
+			"thinking_time": 0.0,
+			"total_tokens": sum_tok,
+			"total_time": dt_c,
+			"prompt_tokens": before_tok
+		},
+		"model": api.model_name,
+		"address": api.base_url,
+		"is_summary": true,
+		"user_in_context": false,
+		"assistant_in_context": true
+	}
+	story.chat_story_log.append(sum_entry)
+	story.chat_tokens += sum_tok
+	_recalculate_chat_context_tokens()
+	set_ui_locked(false)
+	_sync_compress_button_state()
+	update_smartbar_ui()
+	rebuild_narrative()
+	_trigger_auto_save()
+	show_toast("🗜️ Контекст сжат: %d → %d tok" % [before_tok, story.chat_context_tokens])
+
 func _format_compact_num(n: int) -> String:
 	if n >= 1000000:
 		return "%.1fM" % (float(n) / 1000000.0)
@@ -916,11 +1198,11 @@ func _update_cutout_status_bar() -> void:
 	var mode_tok: int = story.game_tokens if story.current_mode == "game" else story.chat_tokens
 	var ctx_tok: int = story.game_context_tokens if story.current_mode == "game" else story.chat_context_tokens
 	var tok_str: String = _format_tokens_summary(mode_tok, ctx_tok)
-	var bat_pct: int = OS.get_power_percent_left()
+	var bat_info: Dictionary = _get_device_battery_info()
+	var bat_pct: int = int(bat_info.get("pct", -1))
 	var right_str: String = tok_str
 	if bat_pct >= 0:
-		var pstate: int = OS.get_power_state()
-		var bat_icon: String = "⚡" if (pstate == OS.POWERSTATE_CHARGING or pstate == OS.POWERSTATE_CHARGED) else "🔋"
+		var bat_icon: String = "⚡" if bool(bat_info.get("charging", false)) else "🔋"
 		right_str = "%s %d%% · %s" % [bat_icon, bat_pct, tok_str]
 	if ui.has("cutout_right_lbl"):
 		ui["cutout_right_lbl"].text = right_str
@@ -948,6 +1230,8 @@ func update_smartbar_ui() -> void:
 	_update_mcp_status_dot()
 	_update_fast_mode_btn_ui()
 	_update_web_search_btn_ui()
+	_update_no_context_btn_ui()
+	_sync_compress_button_state()
 	if settings_drawer != null and settings_drawer.is_open:
 		settings_drawer.refresh_dynamic_labels()
 	if not _is_update_downloading and not _pending_update_info.is_empty():
@@ -987,10 +1271,17 @@ func _update_root_margins() -> void:
 		var kb_h: int = DisplayServer.virtual_keyboard_get_height()
 		if kb_h > 0:
 			bot_m = int(ceilf(float(kb_h) / scale_f)) + 4
+	# Для сквозной прокрутки ленты под верхним/нижним баром убираем верхний/нижний margin у root_margin (кроме клавиатуры)
+	# и переносим top_m на top_safe_spacer внутри left_vbox.
+	var has_top_sp: bool = ui.has("top_safe_spacer") and ui["top_safe_spacer"] is Control
+	var mobile_bar_vis: bool = ui.has("mobile_top_row") and ui["mobile_top_row"] is Control and (ui["mobile_top_row"] as Control).visible
+	var use_stage_top: bool = has_top_sp and not mobile_bar_vis
 	ui["root_margin"].add_theme_constant_override("margin_left", 8)
 	ui["root_margin"].add_theme_constant_override("margin_right", 8)
-	ui["root_margin"].add_theme_constant_override("margin_top", top_m)
-	ui["root_margin"].add_theme_constant_override("margin_bottom", bot_m)
+	ui["root_margin"].add_theme_constant_override("margin_top", 0 if use_stage_top else top_m)
+	ui["root_margin"].add_theme_constant_override("margin_bottom", (bot_m if bot_m > 6 else 0) if has_top_sp else bot_m)
+	if has_top_sp:
+		(ui["top_safe_spacer"] as Control).custom_minimum_size.y = float(top_m) if use_stage_top else 0.0
 	if ui.has("cutout_status_bar"):
 		var bar: Control = ui["cutout_status_bar"]
 		bar.visible = want_top_inset
@@ -999,6 +1290,23 @@ func _update_root_margins() -> void:
 			_update_cutout_status_bar()
 	if ui.has("sb_tokens_label"):
 		ui["sb_tokens_label"].visible = not want_top_inset
+	call_deferred("_sync_feed_spacers")
+
+func _sync_feed_spacers() -> void:
+	if ui.has("feed_top_spacer") and ui["feed_top_spacer"] is Control:
+		var top_h: float = 0.0
+		if ui.has("top_safe_spacer") and ui["top_safe_spacer"] is Control:
+			top_h += maxf((ui["top_safe_spacer"] as Control).size.y, (ui["top_safe_spacer"] as Control).custom_minimum_size.y)
+		if ui.has("smart_bar_panel") and ui["smart_bar_panel"] is Control and (ui["smart_bar_panel"] as Control).visible:
+			top_h += maxf((ui["smart_bar_panel"] as Control).size.y, (ui["smart_bar_panel"] as Control).get_combined_minimum_size().y)
+		(ui["feed_top_spacer"] as Control).custom_minimum_size.y = roundf(top_h + 12.0)
+	if ui.has("feed_bottom_spacer") and ui["feed_bottom_spacer"] is Control:
+		var bot_h: float = 12.0
+		if ui.has("bottom_dock_panel") and ui["bottom_dock_panel"] is Control and (ui["bottom_dock_panel"] as Control).visible:
+			bot_h += maxf((ui["bottom_dock_panel"] as Control).size.y, (ui["bottom_dock_panel"] as Control).get_combined_minimum_size().y)
+		if ui.has("choices_scroll") and ui["choices_scroll"] is Control and (ui["choices_scroll"] as Control).visible:
+			bot_h += maxf((ui["choices_scroll"] as Control).size.y, (ui["choices_scroll"] as Control).custom_minimum_size.y) + 6.0
+		(ui["feed_bottom_spacer"] as Control).custom_minimum_size.y = roundf(bot_h + 10.0)
 
 func _schedule_viewport_resize(force: bool = false) -> void:
 	if force:
@@ -1053,6 +1361,7 @@ func _apply_viewport_resize_now(force: bool = false) -> void:
 	_is_applying_resize = true
 	_last_win_size = cur_sz
 	layout.update_layout(story.current_mode, quest.is_game_active, is_generating, quest, settings_drawer, _request_rebuild_narrative)
+	_on_input_text_changed()
 	_update_root_margins()
 	update_smartbar_ui()
 	_reposition_open_overlays()
@@ -1086,69 +1395,75 @@ func _update_fast_mode_btn_ui() -> void:
 	if not ui.has("fast_mode_btn"):
 		return
 	var btn: Button = ui["fast_mode_btn"]
-	btn.visible = false
-	return
+	btn.visible = true
 	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
 	btn.autowrap_mode = TextServer.AUTOWRAP_OFF
-	btn.custom_minimum_size.x = 0.0
+	btn.custom_minimum_size.x = 40.0 if is_compact else 112.0
 	if is_compact:
 		btn.text = "⚡" if api.fast_mode else "🧠"
 	else:
-		btn.text = "⚡ Быстро" if api.fast_mode else "🧠 С мыслями"
-	btn.tooltip_text = "Быстрый режим (без размышлений)" if api.fast_mode else "Режим с размышлениями"
-	btn.modulate = Color.WHITE
-	if api.fast_mode:
-		var fast_col: Color = Color("#fbbf24") if ThemeManager.is_dark() else Color("#b45309")
-		btn.add_theme_color_override("font_color", fast_col)
-		btn.add_theme_color_override("font_hover_color", fast_col)
-	else:
-		btn.remove_theme_color_override("font_color")
-		btn.remove_theme_color_override("font_hover_color")
+		btn.text = "⚡ Быстро" if api.fast_mode else "🧠 Мысли"
+	btn.tooltip_text = "Режим: Быстро (без размышлений) — нажмите для включения размышлений" if api.fast_mode else "Режим: С размышлениями — нажмите для быстрого режима"
+	CommonStyle.apply_accent_button_style(btn, not api.fast_mode, 7, 6, 2)
 
 func _on_fast_mode_toggled() -> void:
 	api.fast_mode = !api.fast_mode
 	_update_fast_mode_btn_ui()
 	settings_drawer.save_settings()
-
-func _inject_web_search_btn() -> void:
-	if ui.has("web_search_btn") or not ui.has("fast_mode_btn"):
-		return
-	var fast_btn: Button = ui["fast_mode_btn"]
-	var parent_ctrl: Node = fast_btn.get_parent()
-	if parent_ctrl == null:
-		return
-	var ws_btn: Button = Button.new()
-	ws_btn.text = "🌐 Поиск"
-	ws_btn.custom_minimum_size = Vector2(0, 36)
-	ws_btn.tooltip_text = "Включить встроенный поиск в сети (DuckDuckGo / Wikipedia + чтение страниц, без API-ключей)"
-	ws_btn.pressed.connect(_on_web_search_toggled)
-	parent_ctrl.add_child(ws_btn)
-	parent_ctrl.move_child(ws_btn, fast_btn.get_index())
-	ui["web_search_btn"] = ws_btn
+	show_toast("⚡ Быстрый режим" if api.fast_mode else "🧠 Режим с размышлениями")
 
 func _update_web_search_btn_ui() -> void:
 	if not ui.has("web_search_btn") or web_search_manager == null:
 		return
 	var btn: Button = ui["web_search_btn"]
-	btn.visible = false
-	return
+	btn.visible = true
 	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
 	btn.autowrap_mode = TextServer.AUTOWRAP_OFF
-	btn.custom_minimum_size.x = 0.0
-	if web_search_manager.enabled:
-		btn.text = "🌐" if is_compact else "🌐 Поиск: Вкл"
+	btn.custom_minimum_size.x = 40.0 if is_compact else 112.0
+	if is_compact:
+		btn.text = "🌐"
 	else:
-		btn.text = "🌐" if is_compact else "🌐 Поиск"
-	btn.modulate = Color.WHITE
-	if web_search_manager.enabled:
-		var ac: Color = ThemeManager.get_palette()["accent"]
-		btn.add_theme_color_override("font_color", ac)
-		btn.add_theme_color_override("font_hover_color", ac)
-		btn.add_theme_color_override("font_pressed_color", ac)
+		btn.text = "🌐 Сеть: Вкл" if web_search_manager.enabled else "🌐 Сеть"
+	btn.tooltip_text = "Поиск в сети: ВКЛ (DuckDuckGo / Wikipedia)" if web_search_manager.enabled else "Поиск в сети: ВЫКЛ — нажмите, чтобы включить"
+	CommonStyle.apply_accent_button_style(btn, web_search_manager.enabled, 7, 6, 2)
+
+func _update_no_context_btn_ui() -> void:
+	if not ui.has("no_context_btn"):
+		return
+	var btn: Button = ui["no_context_btn"]
+	btn.visible = true
+	var is_quest_only: bool = (story.current_mode == "game") and (sandbox_manager == null or not sandbox_manager.is_active)
+	btn.disabled = is_generating or is_quest_only
+	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
+	btn.autowrap_mode = TextServer.AUTOWRAP_OFF
+	btn.custom_minimum_size.x = 40.0 if is_compact else 112.0
+	if is_compact:
+		btn.text = "Б/К"
 	else:
-		btn.remove_theme_color_override("font_color")
-		btn.remove_theme_color_override("font_hover_color")
-		btn.remove_theme_color_override("font_pressed_color")
+		btn.text = "⊘ Без конт." if no_context_mode else "Контекст"
+	if is_quest_only:
+		btn.tooltip_text = "В текстовом квесте контекст управляется движком квеста"
+	elif no_context_mode:
+		btn.tooltip_text = "Без контекста: ВКЛ — следующее сообщение и ответ не используют и не пополняют общий контекст"
+	else:
+		btn.tooltip_text = "Без контекста: ВЫКЛ — нажмите, чтобы отправить сообщение без истории диалога"
+	var dark: bool = ThemeManager.is_dark()
+	if no_context_mode and not is_quest_only:
+		var warn_c: Color = Color("#f59e0b") if dark else Color("#b45309")
+		var sb_on: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(warn_c.r, warn_c.g, warn_c.b, 0.22 if dark else 0.14), warn_c, 1, 7, 6, 2, 6, 2)
+		btn.add_theme_stylebox_override("normal", sb_on)
+		btn.add_theme_stylebox_override("hover", sb_on)
+		btn.add_theme_stylebox_override("pressed", sb_on)
+		btn.add_theme_color_override("font_color", warn_c)
+		btn.add_theme_color_override("font_hover_color", warn_c)
+		btn.add_theme_color_override("font_pressed_color", warn_c)
+	else:
+		CommonStyle.apply_accent_button_style(btn, false, 7, 6, 2)
+
+func _on_no_context_toggled() -> void:
+	no_context_mode = not no_context_mode
+	_update_no_context_btn_ui()
+	show_toast("⊘ Режим «Без контекста» включён" if no_context_mode else "✓ Обычный режим с контекстом")
 
 func _on_web_search_toggled() -> void:
 	if web_search_manager == null:
@@ -1169,9 +1484,36 @@ func set_mode(mode: String) -> void:
 	if mcp_agent != null:
 		mcp_agent.set_banner_visible_for_mode(mode)
 	_sync_relief_background()
+	_update_root_margins()
+	_update_no_context_btn_ui()
+	_sync_compress_button_state()
 	update_smartbar_ui()
 	rebuild_narrative()
 	_trigger_auto_save()
+
+func _rebuild_narrative_preserve_scroll() -> void:
+	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+	var prev_scroll: int = sc.scroll_vertical if sc != null else 0
+	NarrativeManager.render_messages(
+		ui,
+		story.get_active_log(),
+		story.current_mode,
+		layout.current_font_size,
+		_on_toggle_think_index,
+		func(_txt: String): show_toast("📋 Сообщение скопировано"),
+		_on_toggle_context_index
+	)
+	refresh_choices()
+	if sc != null:
+		call_deferred("_restore_messages_scroll", prev_scroll)
+
+func _restore_messages_scroll(target_y: int) -> void:
+	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+	if sc == null or not is_instance_valid(sc):
+		return
+	await get_tree().process_frame
+	if is_instance_valid(sc):
+		sc.scroll_vertical = maxi(0, target_y)
 
 func rebuild_narrative() -> void:
 	NarrativeManager.render_messages(
@@ -1180,16 +1522,34 @@ func rebuild_narrative() -> void:
 		story.current_mode,
 		layout.current_font_size,
 		_on_toggle_think_index,
-		func(_txt: String): show_toast("📋 Сообщение скопировано")
+		func(_txt: String): show_toast("📋 Сообщение скопировано"),
+		_on_toggle_context_index
 	)
 	refresh_choices()
+	call_deferred("_sync_feed_spacers")
 
 func _on_toggle_think_index(idx: int) -> void:
 	var log_arr: Array = story.get_active_log()
 	if idx >= 0 and idx < log_arr.size():
 		log_arr[idx]["thinking_expanded"] = not bool(log_arr[idx].get("thinking_expanded", false))
-		rebuild_narrative()
+		_rebuild_narrative_preserve_scroll()
 		_trigger_auto_save()
+
+func _on_toggle_context_index(idx: int, is_user_msg: bool) -> void:
+	if story.current_mode != "chat":
+		return
+	var log_arr: Array = story.chat_story_log
+	if idx < 0 or idx >= log_arr.size() or not (log_arr[idx] is Dictionary):
+		return
+	var e: Dictionary = log_arr[idx]
+	var key: String = "user_in_context" if is_user_msg else "assistant_in_context"
+	var next_val: bool = not bool(e.get(key, true))
+	e[key] = next_val
+	_recalculate_chat_context_tokens()
+	update_smartbar_ui()
+	_rebuild_narrative_preserve_scroll()
+	_trigger_auto_save()
+	show_toast("✓ Сообщение включено в контекст" if next_val else "⊘ Сообщение исключено из контекста")
 
 func refresh_choices() -> void:
 	if choice_manager:
@@ -1250,6 +1610,10 @@ func set_ui_locked(locked: bool) -> void:
 	ui["input_text_edit"].editable = (not locked) and (not game_focus_locked)
 	ui["send_button"].disabled = locked
 	ui["fast_mode_btn"].disabled = locked
+	if ui.has("web_search_btn"):
+		ui["web_search_btn"].disabled = locked
+	_update_no_context_btn_ui()
+	_sync_compress_button_state()
 
 	if not locked and not is_bg_expanding:
 		ui["live_status_label"].text = "🟢 Модель ожидает ваше действие"
@@ -1344,6 +1708,9 @@ func _apply_theme_to_ui() -> void:
 	if ui.has("fast_mode_btn"):
 		_update_fast_mode_btn_ui()
 	_update_web_search_btn_ui()
+	_update_no_context_btn_ui()
+	if layout != null:
+		layout.apply_floating_bar_styles()
 	if layout != null and story != null and quest != null:
 		var sb_act: bool = sandbox_manager != null and sandbox_manager.is_active
 		layout.apply_mode_visibility(story.current_mode, is_generating, quest.is_game_active, sb_act)

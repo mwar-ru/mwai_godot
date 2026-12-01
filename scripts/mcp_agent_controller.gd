@@ -29,6 +29,17 @@ var _pending_calls: Array[Dictionary] = []
 var _user_text: String = ""
 var _user_timestamp: String = ""
 var _thinking: String = ""
+var _no_context: bool = false
+var _est_prev_ctx_tokens: int = 0
+var _est_user_msg_tokens: int = 0
+var _first_prompt_tokens: int = 0
+var _acc_content_tokens: int = 0
+var _acc_thinking_tokens: int = 0
+var _acc_total_tokens: int = 0
+var _acc_content_time: float = 0.0
+var _acc_thinking_time: float = 0.0
+var _acc_total_time: float = 0.0
+var _acc_steps: int = 0
 
 var _banner: PanelContainer = null
 var _label: Label = null
@@ -111,7 +122,9 @@ func _setup_banner() -> void:
 	btns.add_child(_cancel_btn)
 
 	var insert_idx: int = left_vbox.get_child_count()
-	if ui.has("input_container") and ui["input_container"].get_parent() == left_vbox:
+	if ui.has("bottom_dock_panel") and ui["bottom_dock_panel"].get_parent() == left_vbox:
+		insert_idx = ui["bottom_dock_panel"].get_index()
+	elif ui.has("input_container") and ui["input_container"].get_parent() == left_vbox:
 		insert_idx = ui["input_container"].get_index()
 	elif ui.has("live_status_label") and ui["live_status_label"].get_parent() == left_vbox:
 		insert_idx = ui["live_status_label"].get_index()
@@ -177,6 +190,17 @@ func clear_paused_state() -> void:
 	_user_text = ""
 	_user_timestamp = ""
 	_thinking = ""
+	_no_context = false
+	_est_prev_ctx_tokens = 0
+	_est_user_msg_tokens = 0
+	_first_prompt_tokens = 0
+	_acc_content_tokens = 0
+	_acc_thinking_tokens = 0
+	_acc_total_tokens = 0
+	_acc_content_time = 0.0
+	_acc_thinking_time = 0.0
+	_acc_total_time = 0.0
+	_acc_steps = 0
 	if _banner != null:
 		_banner.visible = false
 
@@ -215,7 +239,7 @@ func clear_result_buffer() -> void:
 	if result_processor != null:
 		result_processor.clear()
 
-func start_chat(user_text: String, user_ts: String) -> void:
+func start_chat(user_text: String, user_ts: String, no_context: bool = false) -> void:
 	if _paused:
 		clear_paused_state()
 	if story != null and story.chat_story_log.is_empty():
@@ -230,6 +254,15 @@ func start_chat(user_text: String, user_ts: String) -> void:
 	_user_text = user_text
 	_user_timestamp = user_ts
 	_thinking = ""
+	_no_context = no_context
+	_first_prompt_tokens = 0
+	_acc_content_tokens = 0
+	_acc_thinking_tokens = 0
+	_acc_total_tokens = 0
+	_acc_content_time = 0.0
+	_acc_thinking_time = 0.0
+	_acc_total_time = 0.0
+	_acc_steps = 0
 	_messages.clear()
 	if _banner != null:
 		_banner.visible = false
@@ -253,18 +286,26 @@ func start_chat(user_text: String, user_ts: String) -> void:
 	var sys_prompt: String = "Ты — толковый AI-ассистент. Отвечай на языке пользователя, используй Markdown и блоки кода с указанием языка.\n\n" + "\n\n".join(tool_prompts)
 	_messages.append({"role": "system", "content": sys_prompt})
 
-	var hist: Array = story.chat_story_log
-	var start_idx: int = maxi(0, hist.size() - 6)
-	for i in range(start_idx, hist.size()):
-		var entry_var: Variant = hist[i]
-		if entry_var is Dictionary:
-			var e: Dictionary = entry_var
-			var act_s: String = str(e.get("action", "")).strip_edges()
-			var nar_s: String = str(e.get("narrative", "")).strip_edges()
-			if act_s != "":
-				_messages.append({"role": "user", "content": act_s})
-			if nar_s != "":
-				_messages.append({"role": "assistant", "content": nar_s})
+	if not no_context:
+		var hist: Array = story.chat_story_log
+		for i in range(hist.size()):
+			var entry_var: Variant = hist[i]
+			if entry_var is Dictionary:
+				var e: Dictionary = entry_var
+				var act_s: String = str(e.get("action", "")).strip_edges()
+				var nar_s: String = str(e.get("narrative", "")).strip_edges()
+				var u_in: bool = bool(e.get("user_in_context", true))
+				var a_in: bool = bool(e.get("assistant_in_context", true))
+				if u_in and act_s != "":
+					_messages.append({"role": "user", "content": act_s})
+				if a_in and nar_s != "":
+					if bool(e.get("is_summary", false)):
+						_messages.append({"role": "system", "content": "Краткое резюме предыдущего диалога:\n" + nar_s})
+					else:
+						_messages.append({"role": "assistant", "content": nar_s})
+
+	_est_prev_ctx_tokens = ApiClient.estimate_messages_tokens(_messages)
+	_est_user_msg_tokens = ApiClient.estimate_tokens(user_text)
 	_messages.append({"role": "user", "content": user_text})
 
 	ui["live_status_label"].text = "🤖 Думаю (инструменты активны)..."
@@ -427,9 +468,22 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) -> void:
 	if thinking.strip_edges() != "":
 		_thinking = (_thinking + "\n\n" + thinking.strip_edges()).strip_edges()
-	story.chat_tokens += int(stats_data.get("content_tokens", 0))
-	if int(stats_data.get("prompt_tokens", 0)) > 0:
-		story.chat_context_tokens = int(stats_data.get("prompt_tokens", 0))
+	var step_cont: int = int(stats_data.get("content_tokens", 0))
+	var step_th: int = int(stats_data.get("thinking_tokens", 0))
+	var step_tot: int = int(stats_data.get("total_tokens", step_cont + step_th))
+	var step_p: int = int(stats_data.get("prompt_tokens", 0))
+	_acc_steps += 1
+	_acc_content_tokens += step_cont
+	_acc_thinking_tokens += step_th
+	_acc_total_tokens += step_tot
+	_acc_content_time += float(stats_data.get("content_time", 0.0))
+	_acc_thinking_time += float(stats_data.get("thinking_time", 0.0))
+	_acc_total_time += float(stats_data.get("total_time", stats_data.get("content_time", 0.0)))
+	if _first_prompt_tokens == 0 and step_p > 0:
+		_first_prompt_tokens = step_p
+	story.chat_tokens += step_tot
+	if not _no_context and step_p > 0:
+		story.chat_context_tokens = step_p
 
 	var calls: Array[Dictionary] = mcp_manager.extract_mcp_calls(narrative)
 	if not calls.is_empty():
@@ -480,19 +534,41 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		if applied.size() > 0 and _on_toast.is_valid():
 			_on_toast.call("🧠 Самообучение MCP: сохранено заметок — %d" % applied.size())
 
+	var total_in: int = _first_prompt_tokens if _first_prompt_tokens > 0 else (_est_prev_ctx_tokens + _est_user_msg_tokens)
+	var msg_in: int = mini(total_in, _est_user_msg_tokens)
+	var prev_in: int = maxi(0, total_in - msg_in)
+	var agg_stats: Dictionary = {
+		"content_tokens": _acc_content_tokens,
+		"content_time": _acc_content_time,
+		"thinking_tokens": _acc_thinking_tokens,
+		"thinking_time": _acc_thinking_time,
+		"total_tokens": _acc_total_tokens,
+		"total_time": _acc_total_time,
+		"prompt_tokens": total_in,
+		"agent_steps": _acc_steps
+	}
 	var entry: Dictionary = {
 		"action": _user_text,
 		"user_timestamp": _user_timestamp,
+		"user_stats": {
+			"prompt_tokens": total_in,
+			"prev_context_tokens": prev_in,
+			"message_tokens": msg_in
+		},
 		"narrative": clean_answer,
 		"timestamp": _on_format_now.call(),
 		"thinking": _thinking,
 		"thinking_expanded": false,
-		"stats": stats_data,
+		"stats": agg_stats,
 		"model": api.model_name,
 		"address": api.base_url,
-		"mcp_calls": _traces.duplicate(true)
+		"mcp_calls": _traces.duplicate(true),
+		"user_in_context": not _no_context,
+		"assistant_in_context": not _no_context
 	}
 	story.chat_story_log.append(entry)
+	if not _no_context and host.has_method("_recalculate_chat_context_tokens"):
+		host.call("_recalculate_chat_context_tokens")
 	clear_paused_state()
 	if host.has_method("update_smartbar_ui"):
 		host.call("update_smartbar_ui")

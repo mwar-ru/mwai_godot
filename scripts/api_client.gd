@@ -21,6 +21,26 @@ signal stream_status_changed(status_text: String, elapsed_sec: float, token_coun
 signal stream_finished(narrative: String, thinking: String, stats: Dictionary)
 signal stream_error(error_message: String)
 
+static func estimate_tokens(text: String) -> int:
+	var s: String = text.strip_edges()
+	if s.is_empty():
+		return 0
+	var non_ascii: int = 0
+	var total_len: int = s.length()
+	for i in range(total_len):
+		if s.unicode_at(i) > 127:
+			non_ascii += 1
+	var ascii_len: int = total_len - non_ascii
+	var est: float = (float(non_ascii) / 2.6) + (float(ascii_len) / 3.9)
+	return maxi(1, int(ceilf(est)))
+
+static func estimate_messages_tokens(messages: Array) -> int:
+	var total: int = 0
+	for m in messages:
+		if m is Dictionary:
+			total += estimate_tokens(str((m as Dictionary).get("content", ""))) + 4
+	return total
+
 static func is_local_host(host: String) -> bool:
 	var h: String = host.strip_edges().to_lower()
 	if h.begins_with("[") and h.ends_with("]"):
@@ -326,18 +346,62 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 
 	var usage: Variant = json.get("usage", {})
 	if usage is Dictionary:
-		if usage.has("prompt_tokens"):
-			state["prompt_tokens"] = int(usage["prompt_tokens"])
+		var u_d: Dictionary = usage
+		if u_d.has("prompt_tokens") and int(u_d["prompt_tokens"]) > 0:
+			state["prompt_tokens"] = int(u_d["prompt_tokens"])
+			state["usage_exact"] = true
+		if u_d.has("input_tokens") and int(u_d["input_tokens"]) > 0:
+			state["prompt_tokens"] = int(u_d["input_tokens"])
+			state["usage_exact"] = true
+		if u_d.has("completion_tokens") and int(u_d["completion_tokens"]) > 0:
+			state["api_output_tokens"] = int(u_d["completion_tokens"])
+			state["usage_exact"] = true
+		if u_d.has("output_tokens") and int(u_d["output_tokens"]) > 0:
+			state["api_output_tokens"] = int(u_d["output_tokens"])
+			state["usage_exact"] = true
+		var c_det: Variant = u_d.get("completion_tokens_details", {})
+		if c_det is Dictionary and (c_det as Dictionary).has("reasoning_tokens"):
+			state["api_thinking_tokens"] = int((c_det as Dictionary)["reasoning_tokens"])
+		elif u_d.has("reasoning_tokens"):
+			state["api_thinking_tokens"] = int(u_d["reasoning_tokens"])
+	var msg_obj: Variant = json.get("message", {})
+	if msg_obj is Dictionary:
+		var m_usage: Variant = (msg_obj as Dictionary).get("usage", {})
+		if m_usage is Dictionary:
+			var mu_d: Dictionary = m_usage
+			if mu_d.has("input_tokens") and int(mu_d["input_tokens"]) > 0:
+				var in_t: int = int(mu_d["input_tokens"]) + int(mu_d.get("cache_read_input_tokens", 0)) + int(mu_d.get("cache_creation_input_tokens", 0))
+				state["prompt_tokens"] = in_t
+				state["usage_exact"] = true
+			if mu_d.has("output_tokens") and int(mu_d["output_tokens"]) > 0:
+				state["api_output_tokens"] = int(mu_d["output_tokens"])
+				state["usage_exact"] = true
 	var usage_meta: Variant = json.get("usageMetadata", {})
 	if usage_meta is Dictionary:
-		if usage_meta.has("promptTokenCount"):
-			state["prompt_tokens"] = int(usage_meta["promptTokenCount"])
-		if usage_meta.has("candidatesTokenCount"):
-			state["content_tokens"] = int(usage_meta["candidatesTokenCount"])
-	if json.has("prompt_eval_count"):
+		var um_d: Dictionary = usage_meta
+		if um_d.has("promptTokenCount") and int(um_d["promptTokenCount"]) > 0:
+			state["prompt_tokens"] = int(um_d["promptTokenCount"])
+			state["usage_exact"] = true
+		var cand_t: int = int(um_d.get("candidatesTokenCount", 0))
+		var th_t: int = int(um_d.get("thoughtsTokenCount", 0))
+		var tot_um: int = int(um_d.get("totalTokenCount", 0))
+		var p_um: int = int(um_d.get("promptTokenCount", state["prompt_tokens"]))
+		if th_t == 0 and tot_um > 0 and p_um > 0 and cand_t > 0 and tot_um > p_um + cand_t:
+			th_t = tot_um - p_um - cand_t
+		if cand_t > 0:
+			state["api_content_tokens"] = cand_t
+			state["usage_exact"] = true
+		if th_t > 0:
+			state["api_thinking_tokens"] = th_t
+			state["usage_exact"] = true
+		if cand_t + th_t > 0:
+			state["api_output_tokens"] = cand_t + th_t
+	if json.has("prompt_eval_count") and int(json["prompt_eval_count"]) > 0:
 		state["prompt_tokens"] = int(json["prompt_eval_count"])
-	if json.has("eval_count"):
-		state["content_tokens"] = int(json["eval_count"])
+		state["usage_exact"] = true
+	if json.has("eval_count") and int(json["eval_count"]) > 0:
+		state["api_output_tokens"] = int(json["eval_count"])
+		state["usage_exact"] = true
 
 func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_json: bool = true) -> void:
 	var req_fast_mode: bool = fast_mode
@@ -473,6 +537,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 
 	var state: Dictionary = {
 		"thinking_tokens": 0, "content_tokens": 0, "prompt_tokens": 0,
+		"api_output_tokens": 0, "api_content_tokens": 0, "api_thinking_tokens": 0, "usage_exact": false,
 		"thinking_end_time": 0, "content_start_time": 0,
 		"stream_parsed_any": false, "is_in_think_tag": false, "is_in_reasoning_field": false,
 		"narrative_text": "", "thinking_text": ""
@@ -563,8 +628,17 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 				if not is_game:
 					token_received.emit(extracted)
 			var usage_fb: Variant = json_fb.get("usage", {})
-			if usage_fb is Dictionary and usage_fb.has("prompt_tokens"):
-				state["prompt_tokens"] = int(usage_fb["prompt_tokens"])
+			if usage_fb is Dictionary:
+				var ufb: Dictionary = usage_fb
+				if ufb.has("prompt_tokens"):
+					state["prompt_tokens"] = int(ufb["prompt_tokens"])
+					state["usage_exact"] = true
+				if ufb.has("completion_tokens"):
+					state["api_output_tokens"] = int(ufb["completion_tokens"])
+					state["usage_exact"] = true
+				var cd_fb: Variant = ufb.get("completion_tokens_details", {})
+				if cd_fb is Dictionary and (cd_fb as Dictionary).has("reasoning_tokens"):
+					state["api_thinking_tokens"] = int((cd_fb as Dictionary)["reasoning_tokens"])
 		elif parsed_fb is Array:
 			for item in parsed_fb:
 				if item is Dictionary:
@@ -581,39 +655,64 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			thinking_str = extracted_think
 		narrative_str = LLMJsonParser.strip_think_tag(narrative_str)
 
+	var est_think_tok: int = int(state["thinking_tokens"])
+	var est_cont_tok: int = int(state["content_tokens"])
+	if est_cont_tok == 0 and narrative_str.strip_edges() != "":
+		est_cont_tok = estimate_tokens(narrative_str)
+	if est_think_tok == 0 and thinking_str.strip_edges() != "":
+		est_think_tok = estimate_tokens(thinking_str)
+
+	var api_out_tok: int = int(state["api_output_tokens"])
+	var api_cont_tok: int = int(state["api_content_tokens"])
+	var api_th_tok: int = int(state["api_thinking_tokens"])
+
+	var final_think_tok: int = est_think_tok
+	var final_cont_tok: int = est_cont_tok
+	var final_total_tok: int = est_think_tok + est_cont_tok
+
+	if api_out_tok > 0:
+		final_total_tok = api_out_tok
+		if api_th_tok > 0:
+			final_think_tok = api_th_tok
+			final_cont_tok = api_cont_tok if api_cont_tok > 0 else maxi(0, api_out_tok - api_th_tok)
+		elif est_think_tok > 0 and est_think_tok < api_out_tok:
+			final_think_tok = est_think_tok
+			final_cont_tok = api_out_tok - est_think_tok
+		else:
+			final_think_tok = 0
+			final_cont_tok = api_out_tok
+	else:
+		final_total_tok = final_think_tok + final_cont_tok
+
 	if req_fast_mode:
 		thinking_str = ""
-		state["thinking_tokens"] = 0
+		# Если API реально потратил скрытые токены размышлений — сохраняем их в total_tokens, чтобы счётчик был 100% честным
+		if api_out_tok <= 0:
+			final_think_tok = 0
+			final_total_tok = final_cont_tok
 
 	if int(state["prompt_tokens"]) == 0:
-		var est_prompt: int = 0
-		for m in effective_msgs:
-			if m is Dictionary:
-				est_prompt += int(ceil(str(m.get("content", "")).length() / 3.0))
-		state["prompt_tokens"] = est_prompt
+		state["prompt_tokens"] = estimate_messages_tokens(effective_msgs)
 
 	var thinking_sec: float = 0.0
 	var content_sec: float = total_sec
-	if int(state["thinking_tokens"]) > 0:
+	if final_think_tok > 0:
 		var th_end: int = int(state["thinking_end_time"])
 		if th_end == 0:
 			th_end = int(state["content_start_time"]) if int(state["content_start_time"]) > 0 else end_time
 		thinking_sec = (th_end - start_time) / 1000.0
 		content_sec = max(0.0, total_sec - thinking_sec)
 
-	var total_tokens: int = int(state["thinking_tokens"]) + int(state["content_tokens"])
-	if total_tokens == 0 and narrative_str.strip_edges() != "":
-		state["content_tokens"] = int(ceil(narrative_str.length() / 3.0))
-		total_tokens = int(state["content_tokens"])
-
 	var stats_dict: Dictionary = {
-		"content_tokens": int(state["content_tokens"]), "content_time": content_sec,
-		"thinking_tokens": int(state["thinking_tokens"]), "thinking_time": thinking_sec,
-		"total_tokens": total_tokens, "total_time": total_sec, "prompt_tokens": int(state["prompt_tokens"])
+		"content_tokens": final_cont_tok, "content_time": content_sec,
+		"thinking_tokens": final_think_tok, "thinking_time": thinking_sec,
+		"total_tokens": final_total_tok, "total_time": total_sec,
+		"prompt_tokens": int(state["prompt_tokens"]),
+		"usage_exact": bool(state["usage_exact"])
 	}
 	stream_finished.emit(narrative_str.strip_edges(), thinking_str, stats_dict)
 
-func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: Callable) -> Dictionary:
+func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: Callable, expect_json: bool = true) -> Dictionary:
 	var req_fast_mode: bool = fast_mode
 	var active_prov: String = detect_provider()
 	var u: Dictionary = _parse_url(base_url)
@@ -662,26 +761,27 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 			endpoint = path_prefix.trim_suffix("/v1beta").trim_suffix("/v1") + "/v1beta/models/" + clean_model + ":streamGenerateContent?alt=sse"
 			if auth_token.strip_edges() != "":
 				endpoint += "&key=" + auth_token.strip_edges().uri_encode()
-			payload = _build_gemini_request(effective_msgs, true)
+			payload = _build_gemini_request(effective_msgs, expect_json)
 		"anthropic":
 			endpoint = path_prefix.trim_suffix("/v1") + "/v1/messages"
-			payload = _build_anthropic_request(effective_msgs, true)
+			payload = _build_anthropic_request(effective_msgs, expect_json)
 		"ollama":
-			_ensure_has_user_message(effective_msgs, true)
+			_ensure_has_user_message(effective_msgs, expect_json)
 			var ollama_path: String = path_prefix.trim_suffix("/v1")
 			endpoint = ollama_path + "/api/chat"
 			payload = {
 				"model": model_name,
 				"messages": effective_msgs,
 				"stream": true,
-				"format": "json",
 				"options": {"temperature": 0.4, "num_ctx": 16384}
 			}
+			if expect_json:
+				payload["format"] = "json"
 			if req_fast_mode:
 				payload["think"] = false
 				payload["options"]["think"] = false
 		"f5ai":
-			_ensure_has_user_message(effective_msgs, true)
+			_ensure_has_user_message(effective_msgs, expect_json)
 			endpoint = path_prefix + "/chat/completions"
 			payload = {
 				"model": model_name,
@@ -689,7 +789,7 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 				"temperature": 0.5
 			}
 		_:
-			_ensure_has_user_message(effective_msgs, true)
+			_ensure_has_user_message(effective_msgs, expect_json)
 			endpoint = path_prefix + "/chat/completions"
 			if not endpoint.begins_with("/"):
 				endpoint = "/" + endpoint

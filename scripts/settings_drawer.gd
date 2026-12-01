@@ -12,6 +12,7 @@ signal ui_scale_changed
 signal bg_pattern_changed
 signal install_update_requested
 signal open_last_sandbox_requested
+signal compress_context_requested
 signal theme_mode_changed(mode: int)
 signal fast_mode_toggled
 signal web_search_toggled
@@ -39,6 +40,9 @@ var _land_val_lbl: Label = null
 var _port_val_lbl: Label = null
 var _inset_p_btn: Button = null
 var _inset_l_btn: Button = null
+var _compress_btn: Button = null
+var compress_context_available: bool = true
+var compress_context_tooltip: String = "Сжать историю диалога в компактное резюме, сохранив ключевые факты"
 var _rebuild_scheduled: bool = false
 
 const SETTINGS_FILE = "user://settings.json"
@@ -74,6 +78,14 @@ func _is_current_portrait() -> bool:
 		return false
 	var ws: Vector2i = win.size
 	return ws.x < ws.y or ws.x < 750
+
+func set_compress_context_state(available: bool, tip: String = "") -> void:
+	compress_context_available = available
+	if tip != "":
+		compress_context_tooltip = tip
+	if _compress_btn != null and is_instance_valid(_compress_btn):
+		_compress_btn.disabled = not compress_context_available
+		_compress_btn.tooltip_text = compress_context_tooltip
 
 func set_sandbox_resume_info(available: bool, title: String = "") -> void:
 	var changed: bool = (has_last_sandbox_state != available) or (last_sandbox_title != title)
@@ -184,27 +196,18 @@ func build_ui() -> void:
 	)
 	ai_flow.add_child(mcp_open_btn)
 
-	var fast_btn: Button = Button.new()
-	fast_btn.text = "⚡ Быстро" if api.fast_mode else "🧠 С мыслями"
-	fast_btn.custom_minimum_size = Vector2(0, 32)
-	fast_btn.tooltip_text = "Переключить режим генерации: Быстро (без размышлений) / С мыслями"
-	CommonStyle.apply_accent_button_style(fast_btn, api.fast_mode, 8, 10, 4)
-	fast_btn.pressed.connect(func():
-		fast_mode_toggled.emit()
-		build_ui()
+	var compress_btn: Button = Button.new()
+	compress_btn.text = "🗜️ Сжать контекст"
+	compress_btn.custom_minimum_size = Vector2(0, 32)
+	compress_btn.disabled = not compress_context_available
+	compress_btn.tooltip_text = compress_context_tooltip
+	CommonStyle.apply_accent_button_style(compress_btn, compress_context_available, 8, 10, 4)
+	compress_btn.pressed.connect(func():
+		close()
+		compress_context_requested.emit()
 	)
-	ai_flow.add_child(fast_btn)
-
-	var ws_btn: Button = Button.new()
-	ws_btn.text = "🌐 Поиск: Вкл" if web_search_enabled else "🌐 Поиск: Выкл"
-	ws_btn.custom_minimum_size = Vector2(0, 32)
-	ws_btn.tooltip_text = "Встроенный веб-поиск (DuckDuckGo / Wikipedia + чтение страниц)"
-	CommonStyle.apply_accent_button_style(ws_btn, web_search_enabled, 8, 10, 4)
-	ws_btn.pressed.connect(func():
-		web_search_toggled.emit()
-		build_ui()
-	)
-	ai_flow.add_child(ws_btn)
+	_compress_btn = compress_btn
+	ai_flow.add_child(compress_btn)
 
 	var timeout_wrap: HBoxContainer = HBoxContainer.new()
 	timeout_wrap.add_theme_constant_override("separation", 5)

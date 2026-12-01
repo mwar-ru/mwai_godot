@@ -108,12 +108,12 @@ static func build_entry_full_context(e: Dictionary, is_user_msg: bool) -> String
 	if saved_model != "" or (stats_var is Dictionary and (stats_var as Dictionary).size() > 0):
 		var addr_p: String = (" (" + saved_addr + ")") if saved_addr != "" else ""
 		var st: Dictionary = stats_var if stats_var is Dictionary else {}
-		parts.append("Модель: %s%s | %.1fs | %d tok" % [
-			saved_model,
-			addr_p,
-			float(st.get("content_time", 0.0)),
-			int(st.get("content_tokens", 0))
-		])
+		var st_cont: int = int(st.get("content_tokens", 0))
+		var st_th: int = int(st.get("thinking_tokens", 0))
+		var st_tot: int = int(st.get("total_tokens", st_cont + st_th))
+		var st_tm: float = float(st.get("total_time", st.get("content_time", 0.0)))
+		var tok_s: String = "%d tok (ответ %d + мысли %d)" % [st_tot, st_cont, st_th] if st_th > 0 else "%d tok" % st_tot
+		parts.append("Модель: %s%s | %.1fs | %s" % [saved_model, addr_p, st_tm, tok_s])
 
 	var mcp_calls_var: Variant = e.get("mcp_calls", [])
 	if mcp_calls_var is Array and (mcp_calls_var as Array).size() > 0:
@@ -166,6 +166,32 @@ static func _create_copy_icon_button(text_to_copy: String, on_copy_text: Callabl
 			await tree.create_timer(1.4).timeout
 			if is_instance_valid(btn):
 				btn.icon = _copy_icon_dark if ThemeManager.is_dark() else _copy_icon_light
+	)
+	return btn
+
+static func _create_context_status_button(in_ctx: bool, font_size: int, entry_idx: int, is_user_msg: bool, on_toggle_context: Callable) -> Button:
+	var dark: bool = ThemeManager.is_dark()
+	var btn: Button = Button.new()
+	btn.text = "✓ Контекст" if in_ctx else "⊘ Вне конт."
+	btn.custom_minimum_size = Vector2(0, 28)
+	btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+	btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.tooltip_text = "Включено в контекст ИИ — нажмите, чтобы исключить из контекста" if in_ctx else "Исключено из контекста ИИ — нажмите, чтобы включить в контекст"
+	btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.82))))
+	var fg: Color = (Color("#34d399") if dark else Color("#15803d")) if in_ctx else (Color("#f59e0b") if dark else Color("#b45309"))
+	var bg_a: float = (0.14 if dark else 0.10) if in_ctx else (0.12 if dark else 0.09)
+	var norm_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, bg_a), Color(fg.r, fg.g, fg.b, 0.45), 1, 7, 8, 3, 8, 3)
+	var hov_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, bg_a + 0.10), fg, 1, 7, 8, 3, 8, 3)
+	btn.add_theme_stylebox_override("normal", norm_sb)
+	btn.add_theme_stylebox_override("hover", hov_sb)
+	btn.add_theme_stylebox_override("pressed", hov_sb)
+	btn.add_theme_color_override("font_color", fg)
+	btn.add_theme_color_override("font_hover_color", fg)
+	btn.add_theme_color_override("font_pressed_color", fg)
+	btn.pressed.connect(func():
+		if on_toggle_context.is_valid():
+			on_toggle_context.call(entry_idx, is_user_msg)
 	)
 	return btn
 
@@ -335,7 +361,7 @@ static func _make_message_card_style(is_user: bool) -> StyleBoxFlat:
 	sb.content_margin_bottom = 10
 	return sb
 
-static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String, current_font_size: int, on_toggle_think: Callable, on_copy_text: Callable) -> void:
+static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String, current_font_size: int, on_toggle_think: Callable, on_copy_text: Callable, on_toggle_context: Callable = Callable()) -> void:
 	if not ui.has("messages_list"):
 		if ui.has("narrative_box"):
 			render_log(ui["narrative_box"], log_arr, current_mode, current_font_size)
@@ -343,9 +369,11 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 
 	var list: VBoxContainer = ui["messages_list"]
 	var stream_box: RichTextLabel = ui.get("narrative_box", null)
+	var top_sp: Control = ui.get("feed_top_spacer", null) as Control
+	var bot_sp: Control = ui.get("feed_bottom_spacer", null) as Control
 
 	for child in list.get_children():
-		if child != stream_box:
+		if child != stream_box and child != top_sp and child != bot_sp:
 			child.queue_free()
 
 	if stream_box != null:
@@ -365,9 +393,13 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 
 		var action_text: String = str(e.get("action", "")).strip_edges()
 		if action_text != "":
+			var u_in_ctx: bool = bool(e.get("user_in_context", true))
 			var user_panel: PanelContainer = PanelContainer.new()
 			user_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			user_panel.add_theme_stylebox_override("panel", _make_message_card_style(true))
+			var u_sb: StyleBoxFlat = _make_message_card_style(true)
+			if current_mode == "chat" and not u_in_ctx:
+				u_sb.border_color = Color(muted_col.r, muted_col.g, muted_col.b, 0.35)
+			user_panel.add_theme_stylebox_override("panel", u_sb)
 
 			var u_vbox: VBoxContainer = VBoxContainer.new()
 			u_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -381,12 +413,28 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 			var u_rtl: RichTextLabel = _make_rich_label(u_bbcode, current_font_size)
 			u_vbox.add_child(u_rtl)
 
-			var u_actions: HBoxContainer = HBoxContainer.new()
+			var u_actions: HFlowContainer = HFlowContainer.new()
 			u_actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			u_actions.add_theme_constant_override("separation", 6)
-			var u_spacer: Control = Control.new()
-			u_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			u_actions.add_child(u_spacer)
+			u_actions.add_theme_constant_override("h_separation", 6)
+			u_actions.add_theme_constant_override("v_separation", 4)
+			var u_stats_v: Variant = e.get("user_stats", {})
+			if u_stats_v is Dictionary and int((u_stats_v as Dictionary).get("prompt_tokens", 0)) > 0:
+				var us_d: Dictionary = u_stats_v as Dictionary
+				var p_tot: int = int(us_d.get("prompt_tokens", 0))
+				var p_prev: int = int(us_d.get("prev_context_tokens", 0))
+				var p_msg: int = int(us_d.get("message_tokens", 0))
+				var u_tok_lbl: Label = Label.new()
+				u_tok_lbl.text = "📥 %d tok (%d + %d)" % [p_tot, p_prev, p_msg]
+				u_tok_lbl.tooltip_text = "Ушло в ИИ: %d tok = %d (старый контекст) + %d (это сообщение)" % [p_tot, p_prev, p_msg]
+				u_tok_lbl.add_theme_color_override("font_color", muted_col)
+				u_tok_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.82))))
+				u_tok_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				u_tok_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+				u_actions.add_child(u_tok_lbl)
+			else:
+				var u_spacer: Control = Control.new()
+				u_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				u_actions.add_child(u_spacer)
 			var u_ts: String = str(e.get("user_timestamp", e.get("timestamp", ""))).strip_edges()
 			if u_ts != "":
 				var u_ts_lbl: Label = Label.new()
@@ -395,6 +443,8 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 				u_ts_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.84))))
 				u_ts_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 				u_actions.add_child(u_ts_lbl)
+			if current_mode == "chat":
+				u_actions.add_child(_create_context_status_button(u_in_ctx, current_font_size, i, true, on_toggle_context))
 			u_actions.add_child(_create_copy_icon_button(action_text, on_copy_text))
 			u_vbox.add_child(u_actions)
 
@@ -409,9 +459,16 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 
 		var raw_narrative: String = str(e.get("narrative", "")).strip_edges()
 		if raw_narrative != "":
+			var a_in_ctx: bool = bool(e.get("assistant_in_context", true))
+			var is_summary_card: bool = bool(e.get("is_summary", false))
 			var asst_panel: PanelContainer = PanelContainer.new()
 			asst_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			asst_panel.add_theme_stylebox_override("panel", _make_message_card_style(false))
+			var a_sb: StyleBoxFlat = _make_message_card_style(false)
+			if is_summary_card:
+				a_sb.border_color = Color(accent_col.r, accent_col.g, accent_col.b, 0.55)
+			elif current_mode == "chat" and not a_in_ctx:
+				a_sb.border_color = Color(muted_col.r, muted_col.g, muted_col.b, 0.30)
+			asst_panel.add_theme_stylebox_override("panel", a_sb)
 
 			var a_vbox: VBoxContainer = VBoxContainer.new()
 			a_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -430,10 +487,15 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 
 			var full_asst_ctx: String = build_entry_full_context(e, false)
 			if current_mode == "chat":
-				var hdr_row: HBoxContainer = HBoxContainer.new()
-				hdr_row.add_theme_constant_override("separation", 6)
-				var hdr_rtl: RichTextLabel = _make_rich_label(ChatStyle.format_assistant_header(current_font_size).strip_edges(), current_font_size)
+				var hdr_row: HFlowContainer = HFlowContainer.new()
+				hdr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				hdr_row.add_theme_constant_override("h_separation", 6)
+				hdr_row.add_theme_constant_override("v_separation", 4)
+				var hdr_bb: String = "[color=#%s][b]🗜️ Сжатый контекст[/b][/color]" % accent_col.to_html(false) if is_summary_card else ChatStyle.format_assistant_header(current_font_size).strip_edges()
+				var hdr_rtl: RichTextLabel = _make_rich_label(hdr_bb, current_font_size)
+				hdr_rtl.autowrap_mode = TextServer.AUTOWRAP_OFF
 				hdr_row.add_child(hdr_rtl)
+				hdr_row.add_child(_create_context_status_button(a_in_ctx, current_font_size, i, false, on_toggle_context))
 				hdr_row.add_child(_create_copy_context_button(full_asst_ctx, current_font_size, on_copy_text))
 				hdr_row.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
 				a_vbox.add_child(hdr_row)
@@ -469,11 +531,19 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 
 			if stats_var is Dictionary and (stats_var as Dictionary).size() > 0:
 				var st: Dictionary = stats_var
-				meta_line = "🤖 %s%s | ⏱️ %.1fs | 🔢 %d tok" % [
+				var st_cont: int = int(st.get("content_tokens", 0))
+				var st_th: int = int(st.get("thinking_tokens", 0))
+				var st_tot: int = int(st.get("total_tokens", st_cont + st_th))
+				var st_time: float = float(st.get("total_time", st.get("content_time", 0.0)))
+				var st_steps: int = int(st.get("agent_steps", 1))
+				var tok_part: String = "%d tok (ответ %d + мысли %d)" % [st_tot, st_cont, st_th] if st_th > 0 else "%d tok" % st_tot
+				var step_part: String = (" · %d ш." % st_steps) if st_steps > 1 else ""
+				meta_line = "🤖 %s%s | ⏱️ %.1fs | 🔢 %s%s" % [
 					saved_model,
 					addr_badge,
-					float(st.get("content_time", 0.0)),
-					int(st.get("content_tokens", 0))
+					st_time,
+					tok_part,
+					step_part
 				]
 			elif str(e.get("meta", "")) != "":
 				meta_line = str(e.get("meta", ""))
@@ -546,8 +616,12 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 			list.add_child(asst_wrap)
 
 	ui["last_user_card"] = last_user_card
+	if top_sp != null and top_sp.get_parent() == list:
+		list.move_child(top_sp, 0)
 	if stream_box != null and stream_box.get_parent() == list:
 		list.move_child(stream_box, list.get_child_count() - 1)
+	if bot_sp != null and bot_sp.get_parent() == list:
+		list.move_child(bot_sp, list.get_child_count() - 1)
 
 	smart_scroll(ui)
 
@@ -715,8 +789,14 @@ static func _apply_smart_scroll(sc: ScrollContainer, anchor: Control) -> void:
 	var vbar: VScrollBar = sc.get_v_scroll_bar()
 	var max_scroll: float = maxf(0.0, vbar.max_value - vbar.page) if vbar != null else 0.0
 	if anchor != null and is_instance_valid(anchor) and anchor.is_visible_in_tree():
+		var top_pad: float = 8.0
+		var m_list: Node = anchor.get_parent()
+		if m_list != null and m_list.get_child_count() > 0 and m_list.get_child(0) is Control:
+			var first_ch: Control = m_list.get_child(0) as Control
+			if first_ch != anchor and first_ch.mouse_filter == Control.MOUSE_FILTER_IGNORE:
+				top_pad = first_ch.custom_minimum_size.y + 6.0
 		var anchor_top: float = anchor.global_position.y - sc.global_position.y + float(sc.scroll_vertical)
-		var cap_top: float = maxf(0.0, anchor_top - 8.0)
+		var cap_top: float = maxf(0.0, anchor_top - top_pad)
 		sc.scroll_vertical = int(round(minf(max_scroll, cap_top)))
 	else:
 		sc.scroll_vertical = int(round(max_scroll))

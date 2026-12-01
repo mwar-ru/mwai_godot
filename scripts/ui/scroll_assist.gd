@@ -557,8 +557,15 @@ func _sync_thumb_position() -> void:
 	var ratio: float = clampf(float(_thumb_target.scroll_vertical) / max_v, 0.0, 1.0)
 	var rect: Rect2 = _thumb_target.get_global_rect()
 	var vp: Vector2 = host.get_viewport_rect().size
-	var track_top: float = rect.position.y + 6.0
-	var track_bottom: float = maxf(track_top + 1.0, rect.position.y + rect.size.y - THUMB_HEIGHT - 6.0)
+	var top_inset_pad: float = 6.0
+	var bot_inset_pad: float = 6.0
+	if _thumb_target == ui.get("messages_scroll", null):
+		if ui.has("feed_top_spacer") and ui["feed_top_spacer"] is Control:
+			top_inset_pad = maxf(6.0, (ui["feed_top_spacer"] as Control).custom_minimum_size.y + 4.0)
+		if ui.has("feed_bottom_spacer") and ui["feed_bottom_spacer"] is Control:
+			bot_inset_pad = maxf(6.0, (ui["feed_bottom_spacer"] as Control).custom_minimum_size.y + 4.0)
+	var track_top: float = rect.position.y + top_inset_pad
+	var track_bottom: float = maxf(track_top + 1.0, rect.position.y + rect.size.y - THUMB_HEIGHT - bot_inset_pad)
 	var ty: float = lerpf(track_top, track_bottom, ratio)
 	var tx: float = clampf(rect.position.x + rect.size.x - THUMB_WIDTH - 4.0, 4.0, maxf(4.0, vp.x - THUMB_WIDTH - 4.0))
 	_thumb_handle.position = Vector2(tx, clampf(ty, 4.0, maxf(4.0, vp.y - THUMB_HEIGHT - 4.0)))
@@ -571,8 +578,15 @@ func _scrub_thumb_to_global_y(global_y: float) -> void:
 	if sb == null:
 		return
 	var rect: Rect2 = _thumb_target.get_global_rect()
-	var track_top: float = rect.position.y + 6.0
-	var track_bottom: float = maxf(track_top + 1.0, rect.position.y + rect.size.y - THUMB_HEIGHT - 6.0)
+	var top_inset_pad: float = 6.0
+	var bot_inset_pad: float = 6.0
+	if _thumb_target == ui.get("messages_scroll", null):
+		if ui.has("feed_top_spacer") and ui["feed_top_spacer"] is Control:
+			top_inset_pad = maxf(6.0, (ui["feed_top_spacer"] as Control).custom_minimum_size.y + 4.0)
+		if ui.has("feed_bottom_spacer") and ui["feed_bottom_spacer"] is Control:
+			bot_inset_pad = maxf(6.0, (ui["feed_bottom_spacer"] as Control).custom_minimum_size.y + 4.0)
+	var track_top: float = rect.position.y + top_inset_pad
+	var track_bottom: float = maxf(track_top + 1.0, rect.position.y + rect.size.y - THUMB_HEIGHT - bot_inset_pad)
 	var desired_top: float = clampf(global_y - _thumb_drag_offset_y, track_top, track_bottom)
 	var ratio: float = clampf((desired_top - track_top) / maxf(1.0, track_bottom - track_top), 0.0, 1.0)
 	var max_v: float = maxf(0.0, sb.max_value - sb.page)
@@ -628,6 +642,14 @@ func _get_active_scroll_container() -> ScrollContainer:
 				return sc
 	return null
 
+func _is_point_over_feed_overlay(pos: Vector2) -> bool:
+	for k in ["smart_bar_panel", "bottom_dock_panel", "input_container", "choices_scroll"]:
+		if ui.has(k) and ui[k] is Control:
+			var ctrl: Control = ui[k] as Control
+			if ctrl.is_visible_in_tree() and ctrl.get_global_rect().has_point(pos):
+				return true
+	return false
+
 func _find_scroll_under_pos(node: Node, pos: Vector2) -> ScrollContainer:
 	if node == null or not is_instance_valid(node):
 		return null
@@ -640,6 +662,8 @@ func _find_scroll_under_pos(node: Node, pos: Vector2) -> ScrollContainer:
 			return found
 	if node is ScrollContainer:
 		var sc: ScrollContainer = node as ScrollContainer
+		if sc == ui.get("messages_scroll", null) and _is_point_over_feed_overlay(pos):
+			return null
 		if sc.is_visible_in_tree() and sc.get_global_rect().has_point(pos) and _is_scrollable(sc):
 			_hook_scroll_container(sc)
 			return sc

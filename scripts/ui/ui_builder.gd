@@ -79,12 +79,30 @@ static func build(target: Control) -> Dictionary:
 	root_vbox.add_child(desktop_split)
 	r["desktop_split"] = desktop_split
 
+	# Сцена левой колонки: лента сообщений (messages_scroll) растянута на ВСЮ высоту окна
+	# на уровне фона, а верхняя панель и нижний док ввода парят поверх неё — текст плавно уходит под элементы.
+	var left_stage: Control = Control.new()
+	left_stage.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	left_stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	left_stage.clip_contents = true
+	desktop_split.add_child(left_stage)
+	r["left_stage"] = left_stage
+
 	var left_vbox: VBoxContainer = VBoxContainer.new()
+	left_vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	left_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	left_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	left_vbox.add_theme_constant_override("separation", 8)
+	left_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	left_vbox.add_theme_constant_override("separation", 6)
 	r["left_vbox"] = left_vbox
-	desktop_split.add_child(left_vbox)
+	left_stage.add_child(left_vbox)
+
+	# Отступ сверху внутри left_vbox (под шторку/вырез), чтобы лента за ним уходила вплоть до верхнего края окна
+	var top_safe_spacer: Control = Control.new()
+	top_safe_spacer.custom_minimum_size = Vector2(0, 6)
+	top_safe_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	left_vbox.add_child(top_safe_spacer)
+	r["top_safe_spacer"] = top_safe_spacer
 
 	SmartBarBuilder.build(left_vbox, r)
 	NarrativeWelcomeBuilder.build(left_vbox, r)
@@ -112,6 +130,146 @@ static func build(target: Control) -> Dictionary:
 			cc_parent.move_child(choices_scroll, cc_idx)
 			r["choices_scroll"] = choices_scroll
 			CommonStyle.enable_touch_scroll(choices_scroll)
+
+	# 1) Переносим messages_scroll на задний слой left_stage (PRESET_FULL_RECT) и добавляем верхний/нижний спейсеры
+	if r.has("messages_scroll") and r["messages_scroll"] is ScrollContainer:
+		var m_sc: ScrollContainer = r["messages_scroll"]
+		var old_idx: int = m_sc.get_index()
+		if m_sc.get_parent() != null:
+			m_sc.get_parent().remove_child(m_sc)
+		m_sc.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		m_sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		m_sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		left_stage.add_child(m_sc)
+		left_stage.move_child(m_sc, 0)
+
+		# Прозрачная прослойка в left_vbox пропускает клики/скролл к ленте и хранит welcome_scroll + sandbox_panel
+		var pass_box: VBoxContainer = VBoxContainer.new()
+		pass_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pass_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		pass_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		pass_box.add_theme_constant_override("separation", 0)
+		left_vbox.add_child(pass_box)
+		left_vbox.move_child(pass_box, mini(old_idx, left_vbox.get_child_count() - 1))
+		r["narrative_container"] = pass_box
+		if r.has("welcome_scroll") and r["welcome_scroll"] is Control and r["welcome_scroll"].get_parent() == left_vbox:
+			var ws: Control = r["welcome_scroll"]
+			left_vbox.remove_child(ws)
+			pass_box.add_child(ws)
+
+		if r.has("messages_list") and r["messages_list"] is VBoxContainer:
+			var m_list: VBoxContainer = r["messages_list"]
+			var top_sp: Control = Control.new()
+			top_sp.custom_minimum_size = Vector2(0, 74)
+			top_sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			m_list.add_child(top_sp)
+			m_list.move_child(top_sp, 0)
+			r["feed_top_spacer"] = top_sp
+
+			var bot_sp: Control = Control.new()
+			bot_sp.custom_minimum_size = Vector2(0, 150)
+			bot_sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			m_list.add_child(bot_sp)
+			r["feed_bottom_spacer"] = bot_sp
+
+	# 2) Группируем нижние контролы (статус, рассуждения, поле ввода) в парящую карточку bottom_dock_panel поверх ленты
+	var bottom_dock_panel: PanelContainer = PanelContainer.new()
+	bottom_dock_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bottom_dock_panel.size_flags_vertical = Control.SIZE_SHRINK_END
+	bottom_dock_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	var bottom_dock_vbox: VBoxContainer = VBoxContainer.new()
+	bottom_dock_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bottom_dock_vbox.add_theme_constant_override("separation", 5)
+	bottom_dock_panel.add_child(bottom_dock_vbox)
+
+	var dock_children: Array[Node] = []
+	var seen_pass: bool = false
+	var pass_ref: Node = r.get("narrative_container", null)
+	for ch in left_vbox.get_children():
+		if ch == pass_ref:
+			seen_pass = true
+			continue
+		if seen_pass and ch != r.get("choices_scroll", null):
+			dock_children.append(ch)
+	for dch in dock_children:
+		left_vbox.remove_child(dch)
+		bottom_dock_vbox.add_child(dch)
+	left_vbox.add_child(bottom_dock_panel)
+	r["bottom_dock_panel"] = bottom_dock_panel
+	r["bottom_dock_vbox"] = bottom_dock_vbox
+
+	# Небольшой нижний отступ под карточкой ввода (сама лента уходит под него до нижнего края)
+	var bot_edge_spacer: Control = Control.new()
+	bot_edge_spacer.custom_minimum_size = Vector2(0, 6)
+	bot_edge_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	left_vbox.add_child(bot_edge_spacer)
+	r["bottom_edge_spacer"] = bot_edge_spacer
+
+	# 3) Перестраиваем строку ввода: [TextEdit 3..10 строк] | [3 кнопки друг над другом: Мысли / Сеть / Без контекста] | [Большая ✈]
+	# Все 4 кнопки прилипают к верхнему краю (SIZE_SHRINK_BEGIN) и не растягиваются при росте поля ввода!
+	if r.has("input_text_edit") and r["input_text_edit"] is TextEdit:
+		var te: TextEdit = r["input_text_edit"]
+		te.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+		te.scroll_fit_content_height = false
+		te.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		te.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		var inp_row: Node = te.get_parent()
+		if inp_row != null:
+			if inp_row is BoxContainer:
+				(inp_row as BoxContainer).add_theme_constant_override("separation", 6)
+			var fast_btn: Button = r.get("fast_mode_btn", null) as Button
+			if fast_btn == null:
+				fast_btn = Button.new()
+				r["fast_mode_btn"] = fast_btn
+			elif fast_btn.get_parent() != null:
+				fast_btn.get_parent().remove_child(fast_btn)
+			fast_btn.visible = true
+			fast_btn.focus_mode = Control.FOCUS_NONE
+			fast_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
+			fast_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			fast_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+
+			var ws_btn: Button = r.get("web_search_btn", null) as Button
+			if ws_btn == null:
+				ws_btn = Button.new()
+				r["web_search_btn"] = ws_btn
+			elif ws_btn.get_parent() != null:
+				ws_btn.get_parent().remove_child(ws_btn)
+			ws_btn.visible = true
+			ws_btn.focus_mode = Control.FOCUS_NONE
+			ws_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
+			ws_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			ws_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+
+			var nc_btn: Button = Button.new()
+			nc_btn.text = "Б/К"
+			nc_btn.visible = true
+			nc_btn.focus_mode = Control.FOCUS_NONE
+			nc_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
+			nc_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			nc_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+			nc_btn.tooltip_text = "Без контекста: следующее сообщение и ответ не используют и не пополняют общий контекст"
+			r["no_context_btn"] = nc_btn
+
+			var toggles_col: VBoxContainer = VBoxContainer.new()
+			toggles_col.size_flags_horizontal = Control.SIZE_SHRINK_END
+			toggles_col.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+			toggles_col.add_theme_constant_override("separation", 4)
+			toggles_col.add_child(fast_btn)
+			toggles_col.add_child(ws_btn)
+			toggles_col.add_child(nc_btn)
+			r["input_toggles_col"] = toggles_col
+
+			var send_btn: Button = r.get("send_button", null) as Button
+			if send_btn != null and send_btn.get_parent() != null:
+				send_btn.get_parent().remove_child(send_btn)
+
+			inp_row.add_child(toggles_col)
+			if send_btn != null:
+				send_btn.focus_mode = Control.FOCUS_NONE
+				send_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+				send_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+				inp_row.add_child(send_btn)
 
 	if r.has("messages_scroll"):
 		CommonStyle.enable_touch_scroll(r["messages_scroll"])

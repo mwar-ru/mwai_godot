@@ -29,6 +29,7 @@ var chat_list: VBoxContainer
 var _chat_entries: Array[Dictionary] = []
 var _chat_plain_entries: Array[String] = []
 var _last_user_chat_card: Control = null
+var _pending_no_context: bool = false
 var code_view_box: VBoxContainer
 var code_header_label: Label
 var code_text_edit: CodeEdit
@@ -872,7 +873,7 @@ func start_new_game(user_prompt: String) -> void:
 
 	api.send_chat(conversation_history, get_tree(), true, false)
 
-func edit_game(edit_prompt: String) -> void:
+func edit_game(edit_prompt: String, no_context: bool = false) -> void:
 	is_generating_game = true
 	set_game_focus(false)
 	auto_repair_attempts = 0
@@ -884,11 +885,17 @@ func edit_game(edit_prompt: String) -> void:
 	user_msg += "Текущий код игры:\n```gdscript\n" + current_code + "\n```\n\n"
 	user_msg += "Выдай ПОЛНЫЙ обновлённый код игры в блоке ```gdscript ... ``` с соблюдением правил Godot 4 (Button для кликабельных клеток, без Array.new, без $Node, без '?' тернарного оператора)."
 
-	conversation_history.append({"role": "user", "content": user_msg})
+	_pending_no_context = no_context
 	has_ever_launched = true
+	var req_msgs: Array = []
+	if no_context and conversation_history.size() > 0:
+		req_msgs = [conversation_history[0], {"role": "user", "content": user_msg}]
+	else:
+		conversation_history.append({"role": "user", "content": user_msg})
+		req_msgs = conversation_history
 	capture_state_snapshot()
 	state_changed.emit()
-	api.send_chat(conversation_history, get_tree(), true, false)
+	api.send_chat(req_msgs, get_tree(), true, false)
 
 func _trigger_auto_repair(error_reason: String) -> void:
 	if auto_repair_attempts >= MAX_AUTO_REPAIRS:
@@ -922,12 +929,17 @@ func _trigger_auto_repair(error_reason: String) -> void:
 
 func on_stream_completed(narrative: String, _thinking: String, stats: Dictionary) -> void:
 	is_generating_game = false
-	conversation_history.append({"role": "assistant", "content": narrative})
+	if not _pending_no_context:
+		conversation_history.append({"role": "assistant", "content": narrative})
+	_pending_no_context = false
 
 	var used_model: String = api.model_name
-	var content_time: float = float(stats.get("content_time", 0.0))
+	var spent_time: float = float(stats.get("total_time", stats.get("content_time", 0.0)))
 	var content_tokens: int = int(stats.get("content_tokens", 0))
-	var meta_line: String = "🤖 %s | ⏱️ %.1fs | 🔢 %d tok" % [used_model, content_time, content_tokens]
+	var thinking_tokens: int = int(stats.get("thinking_tokens", 0))
+	var total_tokens: int = int(stats.get("total_tokens", content_tokens + thinking_tokens))
+	var tok_detail: String = "%d tok (ответ %d + мысли %d)" % [total_tokens, content_tokens, thinking_tokens] if thinking_tokens > 0 else "%d tok" % total_tokens
+	var meta_line: String = "🤖 %s | ⏱️ %.1fs | 🔢 %s" % [used_model, spent_time, tok_detail]
 	_append_chat_card("ИИ-разработчик", narrative, "ok", false, meta_line)
 
 	var extracted: String = _extract_gdscript(narrative)
@@ -938,6 +950,44 @@ func on_stream_completed(narrative: String, _thinking: String, stats: Dictionary
 	else:
 		_append_chat_card("Диагностика", "❌ В ответе не найден блок кода GDScript.", "error", false)
 		_trigger_auto_repair("В твоём ответе отсутствует блок кода ```gdscript ... ```. Сгенерируй код игры.")
+
+func get_context_tokens_estimate() -> int:
+	return ApiClient.estimate_messages_tokens(conversation_history)
+
+func compress_context() -> Dictionary:
+	if conversation_history.size() <= 3:
+		return {"ok": false, "reason": "Контекст песочницы уже компактный"}
+	var before_tok: int = ApiClient.estimate_messages_tokens(conversation_history)
+	var sys_msg: Dictionary = conversation_history[0] if conversation_history[0] is Dictionary else {"role": "system", "content": ""}
+	var hist_lines: Array[String] = []
+	for i in range(1, conversation_history.size()):
+		var m_v: Variant = conversation_history[i]
+		if m_v is Dictionary:
+			var r_s: String = str((m_v as Dictionary).get("role", "user"))
+			var c_s: String = str((m_v as Dictionary).get("content", ""))
+			if c_s.length() > 1200:
+				c_s = c_s.substr(0, 1200) + "...[код]"
+			hist_lines.append("[%s]: %s" % [r_s, c_s])
+	var compress_msgs: Array = [
+		{"role": "system", "content": "Ты сжимаешь историю разработки мини-игры на Godot 4. Кратко перечисли: 1) концепцию и правила игры; 2) все запрошенные пользователем доработки и исправления; 3) важные требования к управлению и UI. Без кода, только конспект до 10 пунктов."},
+		{"role": "user", "content": "Сделай краткое резюме истории разработки игры «%s»:\n\n%s" % [current_game_title, "\n\n".join(hist_lines)]}
+	]
+	var res: Dictionary = await api.send_chat_background_stream(compress_msgs, get_tree(), func(_e: float, _t: int): pass, false)
+	var summary_txt: String = str(res.get("content", "")).strip_edges()
+	if summary_txt == "":
+		summary_txt = "Игра «%s». Текущая версия кода сохранена ниже." % current_game_title
+	var new_hist: Array = [
+		sys_msg,
+		{"role": "user", "content": "Сжатый контекст разработки игры «%s»:\n%s" % [current_game_title, summary_txt]}
+	]
+	if current_code.strip_edges() != "":
+		new_hist.append({"role": "assistant", "content": "Актуальный код игры:\n```gdscript\n" + current_code + "\n```"})
+	conversation_history = new_hist
+	var after_tok: int = ApiClient.estimate_messages_tokens(conversation_history)
+	_append_chat_card("🗜️ Контекст песочницы сжат", "История правок сжата (%d → %d tok).\n\n%s" % [before_tok, after_tok, summary_txt], "info", false)
+	capture_state_snapshot()
+	state_changed.emit()
+	return {"ok": true, "before": before_tok, "after": after_tok}
 
 func on_stream_error(msg: String) -> void:
 	is_generating_game = false
