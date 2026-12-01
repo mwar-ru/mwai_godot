@@ -521,7 +521,7 @@ func _on_session_data_loaded(json: Dictionary) -> void:
 		ui["map_view"].root_loc = quest.current_location
 		ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
 		if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
-	ui["choices_container"].visible = true
+		ui["choices_container"].visible = true
 
 	settings_drawer.save_settings()
 	settings_drawer.build_ui()
@@ -618,7 +618,7 @@ func handle_choice(choice_text: String) -> void:
 			story.dynamic_game_choices = prison_demo.get_location_choices(quest)
 			ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
 			if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
-	ui["choices_container"].visible = true
+			ui["choices_container"].visible = true
 			rebuild_narrative()
 			_trigger_auto_save()
 			return
@@ -633,7 +633,7 @@ func handle_choice(choice_text: String) -> void:
 		story.dynamic_game_choices = quest.generate_location_choices()
 		ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
 		if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
-	ui["choices_container"].visible = true
+		ui["choices_container"].visible = true
 		rebuild_narrative()
 		story.check_and_trigger_world_expansion(get_tree())
 		_trigger_auto_save()
@@ -657,7 +657,7 @@ func handle_choice(choice_text: String) -> void:
 		story.dynamic_game_choices = quest.generate_location_choices()
 		ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
 		if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
-	ui["choices_container"].visible = true
+		ui["choices_container"].visible = true
 		rebuild_narrative()
 		story.check_and_trigger_world_expansion(get_tree())
 		_trigger_auto_save()
@@ -711,7 +711,7 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		update_character_ui()
 		ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
 		if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
-	ui["choices_container"].visible = true
+		ui["choices_container"].visible = true
 		set_ui_locked(false)
 		refresh_choices()
 		story.check_and_trigger_world_expansion(get_tree())
