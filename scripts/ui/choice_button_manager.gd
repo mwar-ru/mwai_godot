@@ -25,7 +25,7 @@ func _create_choice_button(btn_text: String, callback: Callable) -> Button:
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn.custom_minimum_size = Vector2(0, 34)
 	btn.mouse_filter = Control.MOUSE_FILTER_PASS
-	btn.add_theme_font_size_override("font_size", maxi(11, ThemeManager.last_font_size - 1))
+	btn.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-1, 13))
 	btn.add_theme_stylebox_override("normal", GameStyle.create_choice_button_style())
 	btn.add_theme_stylebox_override("hover", GameStyle.create_choice_button_hover_style())
 	btn.pressed.connect(callback)

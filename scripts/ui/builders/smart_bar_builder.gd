@@ -87,6 +87,18 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	settings_btn.add_child(mcp_dot)
 	r["mcp_status_dot"] = mcp_dot
 
+	var sb_tokens_label: Label = Label.new()
+	sb_tokens_label.add_theme_color_override("font_color", ThemeManager.get_palette()["text_muted"])
+	sb_tokens_label.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	sb_tokens_label.custom_minimum_size = Vector2(0, 22)
+	sb_tokens_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sb_tokens_label.clip_text = false
+	sb_tokens_label.max_lines_visible = 2
+	sb_tokens_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	sb_tokens_label.visible = true
+	sb_row.add_child(sb_tokens_label)
+	r["sb_tokens_label"] = sb_tokens_label
+
 	var sb_bg_status: Label = Label.new()
 	sb_bg_status.add_theme_color_override("font_color", ThemeManager.get_palette()["accent"])
 	sb_bg_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL

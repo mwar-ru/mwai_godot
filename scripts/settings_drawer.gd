@@ -34,6 +34,12 @@ var has_last_sandbox_state: bool = false
 var last_sandbox_title: String = ""
 var _drawer_scroll: ScrollContainer = null
 var _drawer_content: VBoxContainer = null
+var _info_lbl: Label = null
+var _land_val_lbl: Label = null
+var _port_val_lbl: Label = null
+var _inset_p_btn: Button = null
+var _inset_l_btn: Button = null
+var _rebuild_scheduled: bool = false
 
 const SETTINGS_FILE = "user://settings.json"
 
@@ -87,7 +93,7 @@ func _make_section_card(parent: VBoxContainer, title_text: String) -> VBoxContai
 	var lbl: Label = Label.new()
 	lbl.text = title_text
 	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	lbl.add_theme_font_size_override("font_size", maxi(11, ThemeManager.last_font_size - 2))
+	lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 	lbl.add_theme_color_override("font_color", pal["text_muted"])
 	box.add_child(lbl)
 	card.add_child(box)
@@ -119,7 +125,7 @@ func build_ui() -> void:
 
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
-	var small_f: int = maxi(11, ThemeManager.last_font_size - 2)
+	var small_f: int = CommonStyle.caption_font_size()
 	add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 11, 10, 10, 12, 0.30 if dark else 0.14))
 
 	_drawer_scroll = ScrollContainer.new()
@@ -147,6 +153,7 @@ func build_ui() -> void:
 	info_lbl.add_theme_font_size_override("font_size", small_f)
 	info_lbl.add_theme_color_override("font_color", pal["text"])
 	sec_ai.add_child(info_lbl)
+	_info_lbl = info_lbl
 
 	var ai_flow: HFlowContainer = _make_flow(sec_ai, 6, 6)
 
@@ -284,26 +291,29 @@ func build_ui() -> void:
 	if not is_port:
 		land_lbl.add_theme_color_override("font_color", pal["accent"])
 	land_box.add_child(land_lbl)
-	var land_minus: Button = Button.new()
-	land_minus.text = "−"
-	land_minus.custom_minimum_size = Vector2(28, 28)
-	land_minus.pressed.connect(func():
-		ThemeManager.set_ui_scale_landscape(ThemeManager.ui_scale_landscape - ThemeManager.UI_SCALE_STEP)
-		ui_scale_changed.emit()
-	)
-	land_box.add_child(land_minus)
 	var land_val: Label = Label.new()
 	land_val.text = "%d%%" % int(round(ThemeManager.ui_scale_landscape * 100.0))
-	land_val.custom_minimum_size = Vector2(40, 28)
+	land_val.custom_minimum_size = Vector2(44, 28)
 	land_val.add_theme_font_size_override("font_size", small_f)
 	land_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	land_val.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_land_val_lbl = land_val
+	var land_minus: Button = Button.new()
+	land_minus.text = "−"
+	land_minus.custom_minimum_size = Vector2(30, 30)
+	land_minus.pressed.connect(func():
+		ThemeManager.set_ui_scale_landscape(ThemeManager.ui_scale_landscape - ThemeManager.UI_SCALE_STEP)
+		refresh_dynamic_labels()
+		ui_scale_changed.emit()
+	)
+	land_box.add_child(land_minus)
 	land_box.add_child(land_val)
 	var land_plus: Button = Button.new()
 	land_plus.text = "+"
-	land_plus.custom_minimum_size = Vector2(28, 28)
+	land_plus.custom_minimum_size = Vector2(30, 30)
 	land_plus.pressed.connect(func():
 		ThemeManager.set_ui_scale_landscape(ThemeManager.ui_scale_landscape + ThemeManager.UI_SCALE_STEP)
+		refresh_dynamic_labels()
 		ui_scale_changed.emit()
 	)
 	land_box.add_child(land_plus)
@@ -319,26 +329,29 @@ func build_ui() -> void:
 	if is_port:
 		port_lbl.add_theme_color_override("font_color", pal["accent"])
 	port_box.add_child(port_lbl)
-	var port_minus: Button = Button.new()
-	port_minus.text = "−"
-	port_minus.custom_minimum_size = Vector2(28, 28)
-	port_minus.pressed.connect(func():
-		ThemeManager.set_ui_scale_portrait(ThemeManager.ui_scale_portrait - ThemeManager.UI_SCALE_STEP)
-		ui_scale_changed.emit()
-	)
-	port_box.add_child(port_minus)
 	var port_val: Label = Label.new()
 	port_val.text = "%d%%" % int(round(ThemeManager.ui_scale_portrait * 100.0))
-	port_val.custom_minimum_size = Vector2(40, 28)
+	port_val.custom_minimum_size = Vector2(44, 28)
 	port_val.add_theme_font_size_override("font_size", small_f)
 	port_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	port_val.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_port_val_lbl = port_val
+	var port_minus: Button = Button.new()
+	port_minus.text = "−"
+	port_minus.custom_minimum_size = Vector2(30, 30)
+	port_minus.pressed.connect(func():
+		ThemeManager.set_ui_scale_portrait(ThemeManager.ui_scale_portrait - ThemeManager.UI_SCALE_STEP)
+		refresh_dynamic_labels()
+		ui_scale_changed.emit()
+	)
+	port_box.add_child(port_minus)
 	port_box.add_child(port_val)
 	var port_plus: Button = Button.new()
 	port_plus.text = "+"
-	port_plus.custom_minimum_size = Vector2(28, 28)
+	port_plus.custom_minimum_size = Vector2(30, 30)
 	port_plus.pressed.connect(func():
 		ThemeManager.set_ui_scale_portrait(ThemeManager.ui_scale_portrait + ThemeManager.UI_SCALE_STEP)
+		refresh_dynamic_labels()
 		ui_scale_changed.emit()
 	)
 	port_box.add_child(port_plus)
@@ -346,10 +359,11 @@ func build_ui() -> void:
 
 	var reset_scale_btn: Button = Button.new()
 	reset_scale_btn.text = "↺ 100%"
-	reset_scale_btn.custom_minimum_size = Vector2(0, 28)
+	reset_scale_btn.custom_minimum_size = Vector2(0, 30)
 	reset_scale_btn.add_theme_font_size_override("font_size", small_f)
 	reset_scale_btn.pressed.connect(func():
 		ThemeManager.reset_ui_scales()
+		refresh_dynamic_labels()
 		ui_scale_changed.emit()
 	)
 	scale_flow.add_child(reset_scale_btn)
@@ -365,25 +379,27 @@ func build_ui() -> void:
 
 	var inset_p_btn: Button = Button.new()
 	inset_p_btn.text = "📱 Верт.: " + ("Небольшой" if ThemeManager.top_inset_portrait else "Нет")
-	inset_p_btn.custom_minimum_size = Vector2(0, 28)
+	inset_p_btn.custom_minimum_size = Vector2(0, 30)
 	inset_p_btn.add_theme_font_size_override("font_size", small_f)
 	CommonStyle.apply_accent_button_style(inset_p_btn, ThemeManager.top_inset_portrait, 8, 8, 3)
+	_inset_p_btn = inset_p_btn
 	inset_p_btn.pressed.connect(func():
 		ThemeManager.set_top_inset_portrait(not ThemeManager.top_inset_portrait)
+		refresh_dynamic_labels()
 		top_inset_changed.emit()
-		build_ui()
 	)
 	inset_flow.add_child(inset_p_btn)
 
 	var inset_l_btn: Button = Button.new()
 	inset_l_btn.text = "🖥️ Гориз.: " + ("Небольшой" if ThemeManager.top_inset_landscape else "Нет")
-	inset_l_btn.custom_minimum_size = Vector2(0, 28)
+	inset_l_btn.custom_minimum_size = Vector2(0, 30)
 	inset_l_btn.add_theme_font_size_override("font_size", small_f)
 	CommonStyle.apply_accent_button_style(inset_l_btn, ThemeManager.top_inset_landscape, 8, 8, 3)
+	_inset_l_btn = inset_l_btn
 	inset_l_btn.pressed.connect(func():
 		ThemeManager.set_top_inset_landscape(not ThemeManager.top_inset_landscape)
+		refresh_dynamic_labels()
 		top_inset_changed.emit()
-		build_ui()
 	)
 	inset_flow.add_child(inset_l_btn)
 
@@ -433,7 +449,7 @@ func build_ui() -> void:
 		)
 		drawer_flow.add_child(sb_btn)
 
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.4"))
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.5"))
 	var check_upd_btn: Button = Button.new()
 	check_upd_btn.text = "🔄 Обновления (v%s)" % ver_str
 	check_upd_btn.custom_minimum_size = Vector2(0, 32)
@@ -470,6 +486,35 @@ func build_ui() -> void:
 	)
 	drawer_flow.add_child(auto_upd_cb)
 
+func refresh_dynamic_labels() -> void:
+	if _land_val_lbl != null and is_instance_valid(_land_val_lbl):
+		_land_val_lbl.text = "%d%%" % int(round(ThemeManager.ui_scale_landscape * 100.0))
+	if _port_val_lbl != null and is_instance_valid(_port_val_lbl):
+		_port_val_lbl.text = "%d%%" % int(round(ThemeManager.ui_scale_portrait * 100.0))
+	if _inset_p_btn != null and is_instance_valid(_inset_p_btn):
+		_inset_p_btn.text = "📱 Верт.: " + ("Небольшой" if ThemeManager.top_inset_portrait else "Нет")
+		CommonStyle.apply_accent_button_style(_inset_p_btn, ThemeManager.top_inset_portrait, 8, 8, 3)
+	if _inset_l_btn != null and is_instance_valid(_inset_l_btn):
+		_inset_l_btn.text = "🖥️ Гориз.: " + ("Небольшой" if ThemeManager.top_inset_landscape else "Нет")
+		CommonStyle.apply_accent_button_style(_inset_l_btn, ThemeManager.top_inset_landscape, 8, 8, 3)
+	if _info_lbl != null and is_instance_valid(_info_lbl) and vendor_manager != null and api != null:
+		var av: Dictionary = vendor_manager.find_vendor_by_url(api.base_url)
+		var aname: String = str(av.get("name", api.base_url)) if not av.is_empty() else api.base_url
+		_info_lbl.text = "Провайдер: %s · %s" % [aname, api.model_name]
+
+func schedule_rebuild() -> void:
+	if not is_open or _rebuild_scheduled:
+		return
+	_rebuild_scheduled = true
+	call_deferred("_run_scheduled_rebuild")
+
+func _run_scheduled_rebuild() -> void:
+	_rebuild_scheduled = false
+	if not is_open:
+		return
+	build_ui()
+	call_deferred("_position_drawer", false)
+
 func toggle_below(anchor: Control, btn: Control) -> void:
 	current_anchor = anchor
 	toggle_button = btn
@@ -479,29 +524,39 @@ func toggle_below(anchor: Control, btn: Control) -> void:
 		build_ui()
 		visible = true
 		is_open = true
-		call_deferred("_position_drawer")
+		call_deferred("_position_drawer", true)
 
-func _position_drawer() -> void:
+func _position_drawer(animate: bool = false) -> void:
 	if not is_open:
 		return
 	var vp: Vector2 = get_viewport_rect().size
-	var top_y: float = 52.0
-	if current_anchor != null:
+	var kb_h: float = CommonStyle.get_virtual_keyboard_height_ui(self)
+	var top_safe: float = float(CommonStyle.get_top_safe_inset_ui(self))
+	var top_y: float = maxf(top_safe + 4.0, 52.0)
+	if current_anchor != null and is_instance_valid(current_anchor):
 		var ar: Rect2 = current_anchor.get_global_rect()
-		top_y = ar.position.y + ar.size.y + 6.0
-	var drawer_w: float = minf(maxf(220.0, vp.x - 16.0), 740.0)
+		top_y = maxf(top_safe + 4.0, ar.position.y + ar.size.y + 6.0)
+	var drawer_w: float = minf(maxf(200.0, vp.x - 16.0), 740.0)
 	var left_x: float = clampf((vp.x - drawer_w) * 0.5, 8.0, maxf(8.0, vp.x - drawer_w - 8.0))
-	var avail_h: float = maxf(180.0, vp.y - top_y - 10.0)
+	var avail_h: float = maxf(140.0, vp.y - kb_h - top_y - 10.0)
 	global_position = Vector2(left_x, top_y)
 	size = Vector2(drawer_w, avail_h)
-	if _drawer_content != null:
+	if _drawer_content != null and is_instance_valid(_drawer_content):
 		var content_h: float = _drawer_content.get_combined_minimum_size().y + 26.0
 		if content_h > 80.0 and content_h < avail_h:
 			size = Vector2(drawer_w, content_h)
+	if animate:
+		CommonStyle.animate_popup_open(self, 10.0, 0.16)
 
 func close() -> void:
-	visible = false
+	if not is_open:
+		visible = false
+		return
 	is_open = false
+	CommonStyle.animate_popup_close(self, func():
+		if not is_open:
+			visible = false
+	, 8.0, 0.12)
 
 func _input(event: InputEvent) -> void:
 	if not is_open:
@@ -510,10 +565,10 @@ func _input(event: InputEvent) -> void:
 		close()
 		get_viewport().set_input_as_handled()
 		return
-	if event is InputEventMouseButton and event.pressed:
-		var m_pos: Vector2 = (event as InputEventMouseButton).global_position
+	if CommonStyle.is_press_event(event):
+		var m_pos: Vector2 = CommonStyle.get_event_global_pos(event)
 		var in_drawer: bool = get_global_rect().has_point(m_pos)
-		var in_btn: bool = toggle_button != null and toggle_button.get_global_rect().has_point(m_pos)
+		var in_btn: bool = toggle_button != null and is_instance_valid(toggle_button) and toggle_button.get_global_rect().has_point(m_pos)
 		if not in_drawer and not in_btn:
 			close()
 

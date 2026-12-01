@@ -35,6 +35,9 @@ var _pending_user_timestamp: String = ""
 var _resize_timer: Timer = null
 var _last_win_size: Vector2i = Vector2i.ZERO
 var _pending_resize_force: bool = false
+var _is_applying_resize: bool = false
+var _narrative_rebuild_pending: bool = false
+var _cutout_clock_accum: float = 0.0
 
 func _log_step(msg: String) -> void:
 	var logger: Node = get_node_or_null("/root/AppLogger")
@@ -66,6 +69,7 @@ func _stamp_latest_log_entry(user_ts: String = "") -> void:
 func _ready() -> void:
 	_log_step("Main._ready: старт инициализации")
 	_has_virtual_keyboard = DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD)
+	get_tree().set_quit_on_go_back(false)
 	if OS.has_feature("android") or OS.has_feature("ios"):
 		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR)
 	get_window().snap_2d_transforms_to_pixel = true
@@ -110,7 +114,7 @@ func _ready() -> void:
 
 	_resize_timer = Timer.new()
 	_resize_timer.one_shot = true
-	_resize_timer.wait_time = 0.08
+	_resize_timer.wait_time = 0.12
 	_resize_timer.timeout.connect(_apply_debounced_resize)
 	add_child(_resize_timer)
 
@@ -260,7 +264,7 @@ func _bind_events() -> void:
 	ui["input_text_edit"].gui_input.connect(_on_input_gui_input)
 	ui["input_text_edit"].text_changed.connect(_on_input_text_changed)
 	ui["narrative_box"].meta_clicked.connect(_on_meta_clicked)
-	ui["live_thinking_toggle_btn"].pressed.connect(func(): ui["live_thinking_box"].visible = !ui["live_thinking_box"].visible)
+	ui["live_thinking_toggle_btn"].pressed.connect(func(): CommonStyle.animate_collapsible(ui["live_thinking_box"], not ui["live_thinking_box"].visible))
 
 	ui["btn_reset_view"].pressed.connect(func(): ui["map_view"].reset_view())
 	ui["btn_zoom_in"].pressed.connect(func(): ui["map_view"].zoom_in())
@@ -307,10 +311,47 @@ func open_find_in_page() -> void:
 	if find_bar != null:
 		find_bar.open_find()
 
+func _handle_back_request() -> void:
+	if session_manager != null:
+		if session_manager.file_dialog != null and session_manager.file_dialog.visible:
+			session_manager.file_dialog.hide()
+			return
+		if session_manager.session_file_dialog != null and session_manager.session_file_dialog.visible:
+			session_manager.session_file_dialog.hide()
+			return
+	if find_bar != null and find_bar.visible:
+		find_bar.close_find()
+		return
+	if model_switcher != null and model_switcher.is_open:
+		model_switcher.close()
+		return
+	if vendors_modal != null and vendors_modal.visible:
+		vendors_modal.close_modal()
+		return
+	if mcp_modal != null and mcp_modal.visible:
+		mcp_modal.close_modal()
+		return
+	if settings_drawer != null and settings_drawer.is_open:
+		settings_drawer.close()
+		return
+	if ui.has("live_thinking_box") and ui["live_thinking_box"].visible:
+		CommonStyle.animate_collapsible(ui["live_thinking_box"], false)
+		return
+	if sandbox_manager != null and sandbox_manager.is_active:
+		sandbox_manager.close_sandbox()
+		return
+	# Выход из приложения — только из голого экрана Чата или Игры без открытых меню
+	_trigger_auto_save()
+	get_tree().quit()
+
 func _input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var ke: InputEventKey = event as InputEventKey
 		if ke.pressed and not ke.echo:
+			if ke.keycode == KEY_BACK:
+				_handle_back_request()
+				get_viewport().set_input_as_handled()
+				return
 			if ke.keycode == KEY_F and (ke.ctrl_pressed or ke.meta_pressed):
 				open_find_in_page()
 				get_viewport().set_input_as_handled()
@@ -329,21 +370,31 @@ func _input(event: InputEvent) -> void:
 					return
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		_handle_back_request()
+	elif what == NOTIFICATION_WM_CLOSE_REQUEST:
 		_trigger_auto_save()
 	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		if scroll_assist != null:
 			scroll_assist.stop_mmb_scroll()
 	elif what == NOTIFICATION_WM_SIZE_CHANGED:
-		_schedule_viewport_resize(false)
+		if not _is_applying_resize:
+			_schedule_viewport_resize(false)
 
-func _process(_delta: float) -> void:
-	# На мобильных обновляем ТОЛЬКО нижний отступ под экранную клавиатуру (с делением на content_scale_factor) без полного перестроения макета
+func _process(delta: float) -> void:
+	# На мобильных обновляем отступ под экранную клавиатуру и сдвигаем открытые модалки/меню выше клавиатуры
 	if _has_virtual_keyboard:
 		var kb_h: int = DisplayServer.virtual_keyboard_get_height()
 		if kb_h != _last_kb_height:
 			_last_kb_height = kb_h
 			_update_root_margins()
+			_reposition_open_overlays()
+
+	if ui.has("cutout_status_bar") and ui["cutout_status_bar"].visible:
+		_cutout_clock_accum += delta
+		if _cutout_clock_accum >= 5.0:
+			_cutout_clock_accum = 0.0
+			_update_cutout_status_bar()
 
 	if is_generating or is_bg_expanding:
 		var pulse = 0.45 + 0.55 * (0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.006))
@@ -837,6 +888,44 @@ func _on_save_quest_clicked() -> void:
 	var p = quest.export_quest_file()
 	if p != "": story.add_story_entry("", "[color=#2ecc71]💾 Сценарий сохранён в файл:\n%s[/color]" % p)
 
+func _format_compact_num(n: int) -> String:
+	if n >= 1000000:
+		return "%.1fM" % (float(n) / 1000000.0)
+	if n >= 1000:
+		return "%.1fk" % (float(n) / 1000.0)
+	return str(n)
+
+func _format_tokens_summary(mode_tok: int, ctx_tok: int) -> String:
+	return "🔢 %s tok · ctx %s/32k" % [_format_compact_num(mode_tok), _format_compact_num(ctx_tok)]
+
+func _update_cutout_status_bar() -> void:
+	if not ui.has("cutout_status_bar"):
+		return
+	var bar: Control = ui["cutout_status_bar"]
+	if not bar.visible:
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dt: Dictionary = Time.get_datetime_dict_from_system(false)
+	var time_str: String = "%02d.%02d · %02d:%02d" % [
+		int(dt.get("day", 1)), int(dt.get("month", 1)),
+		int(dt.get("hour", 0)), int(dt.get("minute", 0))
+	]
+	if ui.has("cutout_time_lbl"):
+		ui["cutout_time_lbl"].text = time_str
+		ui["cutout_time_lbl"].add_theme_color_override("font_color", pal["text_muted"])
+	var mode_tok: int = story.game_tokens if story.current_mode == "game" else story.chat_tokens
+	var ctx_tok: int = story.game_context_tokens if story.current_mode == "game" else story.chat_context_tokens
+	var tok_str: String = _format_tokens_summary(mode_tok, ctx_tok)
+	var bat_pct: int = OS.get_power_percent_left()
+	var right_str: String = tok_str
+	if bat_pct >= 0:
+		var pstate: int = OS.get_power_state()
+		var bat_icon: String = "⚡" if (pstate == OS.POWERSTATE_CHARGING or pstate == OS.POWERSTATE_CHARGED) else "🔋"
+		right_str = "%s %d%% · %s" % [bat_icon, bat_pct, tok_str]
+	if ui.has("cutout_right_lbl"):
+		ui["cutout_right_lbl"].text = right_str
+		ui["cutout_right_lbl"].add_theme_color_override("font_color", pal["text_muted"])
+
 func update_smartbar_ui() -> void:
 	var mode_tok: int = story.game_tokens if story.current_mode == "game" else story.chat_tokens
 	var ctx_tok: int = story.game_context_tokens if story.current_mode == "game" else story.chat_context_tokens
@@ -849,13 +938,18 @@ func update_smartbar_ui() -> void:
 	if is_compact:
 		ui["smart_bar_button"].text = "%s%s ▾" % [prefix, api.model_name]
 	else:
-		ui["smart_bar_button"].text = "%s%s%s · %d tok · %d/32k ▾" % [prefix, api.model_name, vendor_part, mode_tok, ctx_tok]
+		ui["smart_bar_button"].text = "%s%s%s ▾" % [prefix, api.model_name, vendor_part]
 	ui["smart_bar_button"].tooltip_text = "%s%s%s | %d tok | контекст %d/32k (клик — выбор модели)" % [prefix, api.model_name, vendor_part, mode_tok, ctx_tok]
+	var tok_summary: String = _format_tokens_summary(mode_tok, ctx_tok)
+	if ui.has("sb_tokens_label"):
+		ui["sb_tokens_label"].text = tok_summary
+		ui["sb_tokens_label"].add_theme_color_override("font_color", ThemeManager.get_palette()["text_muted"])
+	_update_cutout_status_bar()
 	_update_mcp_status_dot()
 	_update_fast_mode_btn_ui()
 	_update_web_search_btn_ui()
 	if settings_drawer != null and settings_drawer.is_open:
-		settings_drawer.build_ui()
+		settings_drawer.refresh_dynamic_labels()
 	if not _is_update_downloading and not _pending_update_info.is_empty():
 		_refresh_update_status_label()
 
@@ -897,6 +991,14 @@ func _update_root_margins() -> void:
 	ui["root_margin"].add_theme_constant_override("margin_right", 8)
 	ui["root_margin"].add_theme_constant_override("margin_top", top_m)
 	ui["root_margin"].add_theme_constant_override("margin_bottom", bot_m)
+	if ui.has("cutout_status_bar"):
+		var bar: Control = ui["cutout_status_bar"]
+		bar.visible = want_top_inset
+		if want_top_inset:
+			bar.offset_bottom = maxi(26, top_m)
+			_update_cutout_status_bar()
+	if ui.has("sb_tokens_label"):
+		ui["sb_tokens_label"].visible = not want_top_inset
 
 func _schedule_viewport_resize(force: bool = false) -> void:
 	if force:
@@ -914,16 +1016,7 @@ func _apply_debounced_resize() -> void:
 func _on_viewport_resized() -> void:
 	_schedule_viewport_resize(true)
 
-func _apply_viewport_resize_now(force: bool = false) -> void:
-	var win: Window = get_window()
-	var cur_sz: Vector2i = win.size if win != null else Vector2i.ZERO
-	if not force and cur_sz == _last_win_size and cur_sz != Vector2i.ZERO:
-		_update_root_margins()
-		return
-	_last_win_size = cur_sz
-	layout.update_layout(story.current_mode, quest.is_game_active, is_generating, quest, settings_drawer, rebuild_narrative)
-	_update_root_margins()
-	update_smartbar_ui()
+func _reposition_open_overlays() -> void:
 	if vendors_modal != null and vendors_modal.visible:
 		vendors_modal.resize_modal()
 	if mcp_modal != null and mcp_modal.visible:
@@ -931,18 +1024,49 @@ func _apply_viewport_resize_now(force: bool = false) -> void:
 	if model_switcher != null and model_switcher.is_open:
 		model_switcher.resize_popup()
 	if settings_drawer != null and settings_drawer.is_open:
-		settings_drawer.call_deferred("_position_drawer")
+		settings_drawer.call_deferred("_position_drawer", false)
 	if find_bar != null and find_bar.visible:
 		find_bar.reposition()
 
+func _request_rebuild_narrative() -> void:
+	if _narrative_rebuild_pending:
+		return
+	if story.get_active_log().is_empty():
+		return
+	if ui.has("messages_scroll") and not ui["messages_scroll"].visible:
+		return
+	_narrative_rebuild_pending = true
+	call_deferred("_do_deferred_rebuild_narrative")
+
+func _do_deferred_rebuild_narrative() -> void:
+	_narrative_rebuild_pending = false
+	rebuild_narrative()
+
+func _apply_viewport_resize_now(force: bool = false) -> void:
+	if _is_applying_resize:
+		return
+	var win: Window = get_window()
+	var cur_sz: Vector2i = win.size if win != null else Vector2i.ZERO
+	if not force and cur_sz == _last_win_size and cur_sz != Vector2i.ZERO:
+		_update_root_margins()
+		return
+	_is_applying_resize = true
+	_last_win_size = cur_sz
+	layout.update_layout(story.current_mode, quest.is_game_active, is_generating, quest, settings_drawer, _request_rebuild_narrative)
+	_update_root_margins()
+	update_smartbar_ui()
+	_reposition_open_overlays()
+	if force and settings_drawer != null and settings_drawer.is_open:
+		settings_drawer.schedule_rebuild()
+	_is_applying_resize = false
+
 func _on_ui_scale_changed() -> void:
-	_apply_viewport_resize_now(true)
-	if settings_drawer != null and settings_drawer.is_open:
-		settings_drawer.build_ui()
-		settings_drawer.call_deferred("_position_drawer")
+	# Объединяем быстрые нажатия +/- в один плавный пересчёт без фризов
+	_schedule_viewport_resize(true)
 
 func _on_top_inset_changed() -> void:
 	_update_root_margins()
+	_reposition_open_overlays()
 	show_toast("Верхний отступ обновлён")
 
 func _on_theme_mode_selected(mode: int) -> void:
@@ -1189,8 +1313,8 @@ func _sync_relief_background() -> void:
 
 func _on_bg_pattern_changed() -> void:
 	_sync_relief_background()
-	if settings_drawer != null:
-		settings_drawer.build_ui()
+	if settings_drawer != null and settings_drawer.is_open:
+		settings_drawer.schedule_rebuild()
 	show_toast("Фон: " + ThemeManager.get_bg_pattern_label(ThemeManager.bg_pattern))
 
 func _apply_theme_to_ui() -> void:
@@ -1205,6 +1329,9 @@ func _apply_theme_to_ui() -> void:
 		ui["sb_bg_status"].add_theme_color_override("font_color", pal["accent"])
 	if ui.has("sb_update_status"):
 		ui["sb_update_status"].add_theme_color_override("font_color", pal["accent"])
+	if ui.has("sb_tokens_label"):
+		ui["sb_tokens_label"].add_theme_color_override("font_color", pal["text_muted"])
+	_update_cutout_status_bar()
 	_update_mcp_status_dot()
 	if mcp_agent != null:
 		mcp_agent.style_banner()

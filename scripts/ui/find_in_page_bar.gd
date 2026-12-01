@@ -81,15 +81,13 @@ func apply_theme() -> void:
 	var p: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
 	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(
-		p["bg_elevated"], p["accent"], 1, 12, 8, 6, 8, 6
+		p.get("bg_panel", Color("#141b26")), p["accent"], 1, 12, 8, 6, 10, 0.28 if dark else 0.14
 	)
-	sb.shadow_color = Color(0, 0, 0, 0.28 if dark else 0.14)
-	sb.shadow_size = 10
 	add_theme_stylebox_override("panel", sb)
 
 	if count_label != null:
 		count_label.add_theme_color_override("font_color", p["text_muted"])
-		count_label.add_theme_font_size_override("font_size", 12)
+		count_label.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 
 	if _highlight_box != null:
 		var hsb: StyleBoxFlat = StyleBoxFlat.new()
@@ -115,33 +113,42 @@ func open_find() -> void:
 				var cur_code: String = str(sb_obj.get("current_code"))
 				sb_obj.call("_switch_tab", "code" if not cur_code.is_empty() else "chat")
 
+	apply_theme()
+	var was_vis: bool = visible
 	visible = true
 	reposition()
+	if not was_vis:
+		CommonStyle.animate_popup_open(self, 8.0, 0.14)
 	search_input.grab_focus()
 	search_input.select_all()
 	_rebuild_matches(search_input.text)
 
 func close_find() -> void:
-	visible = false
 	_matches.clear()
 	_current_idx = -1
 	if _highlight_box != null:
 		_highlight_box.visible = false
 	_update_counter()
+	CommonStyle.animate_popup_close(self, func():
+		visible = false
+	, 8.0, 0.11)
 
 func reposition() -> void:
 	if not visible or host == null:
 		return
 	var vp: Vector2 = host.get_viewport_rect().size
-	var bar_w: float = clampf(vp.x - 16.0, 220.0, 390.0)
-	var bar_h: float = 44.0
-	var top_y: float = 8.0
+	var kb_h: float = CommonStyle.get_virtual_keyboard_height_ui(self)
+	var top_safe: float = float(CommonStyle.get_top_safe_inset_ui(self))
+	var usable_h: float = maxf(120.0, vp.y - kb_h)
+	var bar_w: float = clampf(vp.x - 16.0, 200.0, 390.0)
+	var bar_h: float = maxf(44.0, float(ThemeManager.last_font_size) + 28.0)
+	var top_y: float = maxf(top_safe + 4.0, 8.0)
 	if ui.has("smart_bar_panel") and ui["smart_bar_panel"] is Control:
 		var sbp: Control = ui["smart_bar_panel"]
 		if sbp.is_visible_in_tree():
-			top_y = sbp.get_global_rect().end.y + 6.0
+			top_y = maxf(top_y, sbp.get_global_rect().end.y + 6.0)
 	size = Vector2(bar_w, bar_h)
-	position = Vector2(clampf(vp.x - bar_w - 8.0, 8.0, maxf(8.0, vp.x - bar_w - 8.0)), minf(top_y, maxf(8.0, vp.y - bar_h - 8.0)))
+	position = Vector2(clampf(vp.x - bar_w - 8.0, 8.0, maxf(8.0, vp.x - bar_w - 8.0)), minf(top_y, maxf(top_safe, usable_h - bar_h - 8.0)))
 
 func _on_input_gui_input(event: InputEvent) -> void:
 	if event is InputEventKey:

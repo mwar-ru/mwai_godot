@@ -177,7 +177,7 @@ static func _create_copy_context_button(context_text: String, font_size: int, on
 	btn.size_flags_horizontal = Control.SIZE_SHRINK_END
 	btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	btn.tooltip_text = "Копировать весь контекст сообщения (MCP/API, размышления, ответ и метаданные)"
-	btn.add_theme_font_size_override("font_size", max(11, font_size - 4))
+	btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
 	_apply_compact_action_btn_style(btn, pal, 8, 3)
 
 	var ctx_capture: String = context_text
@@ -257,13 +257,13 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 	lang_lbl.text = lang.to_upper() if lang != "" else "CODE"
 	lang_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	lang_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lang_lbl.add_theme_font_size_override("font_size", max(11, font_size - 4))
+	lang_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
 	hdr.add_child(lang_lbl)
 
 	var copy_btn: Button = Button.new()
 	copy_btn.text = "📋 Копировать"
 	copy_btn.custom_minimum_size = Vector2(0, 26)
-	copy_btn.add_theme_font_size_override("font_size", max(11, font_size - 4))
+	copy_btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
 	_apply_compact_action_btn_style(copy_btn, pal, 8, 3)
 	var code_capture: String = code_text
 	copy_btn.pressed.connect(func():
@@ -392,7 +392,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 				var u_ts_lbl: Label = Label.new()
 				u_ts_lbl.text = u_ts
 				u_ts_lbl.add_theme_color_override("font_color", muted_col)
-				u_ts_lbl.add_theme_font_size_override("font_size", max(11, current_font_size - 4))
+				u_ts_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.84))))
 				u_ts_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 				u_actions.add_child(u_ts_lbl)
 			u_actions.add_child(_create_copy_icon_button(action_text, on_copy_text))
@@ -486,7 +486,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 					var meta_lbl: Label = Label.new()
 					meta_lbl.text = meta_line
 					meta_lbl.add_theme_color_override("font_color", muted_col)
-					meta_lbl.add_theme_font_size_override("font_size", max(11, current_font_size - 3))
+					meta_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.86))))
 					meta_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 					meta_lbl.custom_minimum_size = Vector2(0, 0)
 					meta_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -506,7 +506,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 					th_btn.focus_mode = Control.FOCUS_NONE
 					th_btn.add_theme_color_override("font_color", accent_col)
 					th_btn.add_theme_color_override("font_hover_color", accent_col)
-					th_btn.add_theme_font_size_override("font_size", max(11, current_font_size - 3))
+					th_btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.86))))
 					var idx_capture: int = i
 					th_btn.pressed.connect(func():
 						if on_toggle_think.is_valid():
@@ -518,7 +518,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 					var ts_lbl: Label = Label.new()
 					ts_lbl.text = msg_ts
 					ts_lbl.add_theme_color_override("font_color", muted_col)
-					ts_lbl.add_theme_font_size_override("font_size", max(11, current_font_size - 3))
+					ts_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.86))))
 					ts_lbl.size_flags_horizontal = Control.SIZE_SHRINK_END
 					ts_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 					footer_row.add_child(ts_lbl)
@@ -532,7 +532,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 				var th_col_hex: String = "#94a3b8" if ThemeManager.is_dark() else "#475569"
 				var th_rtl: RichTextLabel = _make_rich_label(
 					"[color=%s]💭 Ход мыслей:\n%s[/color]" % [th_col_hex, CommonStyle.escape_bbcode(thinking_str)],
-					max(12, current_font_size - 2)
+					maxi(13, int(roundf(float(current_font_size) * 0.90)))
 				)
 				th_panel.add_child(th_rtl)
 				a_vbox.add_child(th_panel)
@@ -621,7 +621,7 @@ static func _create_web_sources_panel(sources: Array[Dictionary], font_size: int
 		var u: String = str(src.get("url", ""))
 		var t: String = CommonStyle.escape_bbcode(str(src.get("title", u)))
 		bb_lines.append("[color=%s][%d][/color] [url=%s][color=%s][u]%s[/u][/color][/url]" % [mut_hex, idx + 1, u, ac_hex, t])
-	var rtl: RichTextLabel = _make_rich_label("\n".join(bb_lines), max(11, font_size - 2))
+	var rtl: RichTextLabel = _make_rich_label("\n".join(bb_lines), maxi(13, int(roundf(float(font_size) * 0.88))))
 	panel.add_child(rtl)
 	return panel
 
@@ -663,7 +663,7 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	hdr_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hdr_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr_btn.focus_mode = Control.FOCUS_NONE
-	hdr_btn.add_theme_font_size_override("font_size", max(11, font_size - 3))
+	hdr_btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.86))))
 	hdr_btn.add_theme_color_override("font_color", err_c if is_err else ok_c)
 	hdr_btn.add_theme_color_override("font_hover_color", accent_c)
 	hdr_btn.text = "%s 🧩 MCP · %s → %s · %s%s" % ["▼" if is_open else "▶", srv_name, tool_name, status_part, time_part]
@@ -682,9 +682,9 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	var req_lbl: Label = Label.new()
 	req_lbl.text = "📤 Запрос (arguments):"
 	req_lbl.add_theme_color_override("font_color", pal["text_muted"])
-	req_lbl.add_theme_font_size_override("font_size", max(11, font_size - 4))
+	req_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
 	details.add_child(req_lbl)
-	details.add_child(_create_code_block_panel(req_str, "json", max(12, font_size - 2), on_copy_text))
+	details.add_child(_create_code_block_panel(req_str, "json", maxi(13, int(roundf(float(font_size) * 0.90))), on_copy_text))
 
 	var raw_out: String = str(mc.get("output", "")).strip_edges()
 	var out_display: String = raw_out if raw_out != "" else "(пустой ответ)"
@@ -697,13 +697,13 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	var res_lbl: Label = Label.new()
 	res_lbl.text = "📥 Ответ сервера:" if not is_err else "⚠️ Ответ с ошибкой:"
 	res_lbl.add_theme_color_override("font_color", err_c if is_err else pal["text_muted"])
-	res_lbl.add_theme_font_size_override("font_size", max(11, font_size - 4))
+	res_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
 	details.add_child(res_lbl)
-	details.add_child(_create_code_block_panel(out_display, out_lang, max(12, font_size - 2), on_copy_text, out_lang == "text"))
+	details.add_child(_create_code_block_panel(out_display, out_lang, maxi(13, int(roundf(float(font_size) * 0.90))), on_copy_text, out_lang == "text"))
 
 	hdr_btn.pressed.connect(func():
 		var next_open: bool = not details.visible
-		details.visible = next_open
+		CommonStyle.animate_collapsible(details, next_open)
 		mc["expanded"] = next_open
 		hdr_btn.text = "%s 🧩 MCP · %s → %s · %s%s" % ["▼" if next_open else "▶", srv_name, tool_name, status_part, time_part]
 	)

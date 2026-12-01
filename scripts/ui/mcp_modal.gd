@@ -5,8 +5,10 @@ signal mcp_changed
 
 var mcp_manager: McpManager
 var custom_api_manager: CustomApiManager
+var _dim: ColorRect
 var _card: PanelContainer
 var _margin: MarginContainer
+var _is_closing: bool = false
 var _root_vbox: VBoxContainer
 
 var _section: String = "mcp"
@@ -38,15 +40,15 @@ func setup(manager: McpManager, api_mgr: CustomApiManager = null) -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	var dim: ColorRect = ColorRect.new()
-	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	dim.color = Color(0.0, 0.0, 0.0, 0.62)
-	dim.mouse_filter = Control.MOUSE_FILTER_STOP
-	dim.gui_input.connect(func(ev: InputEvent):
-		if ev is InputEventMouseButton and (ev as InputEventMouseButton).pressed:
+	_dim = ColorRect.new()
+	_dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_dim.color = Color(0.0, 0.0, 0.0, 0.62)
+	_dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_dim.gui_input.connect(func(ev: InputEvent):
+		if CommonStyle.is_press_event(ev):
 			close_modal()
 	)
-	add_child(dim)
+	add_child(_dim)
 
 	_card = PanelContainer.new()
 	_card.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -70,6 +72,7 @@ func setup(manager: McpManager, api_mgr: CustomApiManager = null) -> void:
 	_margin.add_child(_root_vbox)
 
 func open_modal() -> void:
+	_is_closing = false
 	if mcp_manager != null and _selected_id == "" and mcp_manager.servers.size() > 0:
 		_selected_id = str(mcp_manager.servers[0].get("id", ""))
 	if custom_api_manager != null and _selected_api_id == "" and custom_api_manager.apis.size() > 0:
@@ -77,10 +80,25 @@ func open_modal() -> void:
 	visible = true
 	resize_modal()
 	_rebuild_ui()
-	call_deferred("resize_modal")
+	CommonStyle.animate_modal_open(_dim, _card, 0.17)
 
 func close_modal() -> void:
-	visible = false
+	if _is_closing:
+		return
+	_is_closing = true
+	CommonStyle.animate_modal_close(_dim, _card, func():
+		_is_closing = false
+		visible = false
+	, 0.12)
+
+func _input(event: InputEvent) -> void:
+	if not visible or _is_closing:
+		return
+	if event is InputEventKey and event.pressed and (event as InputEventKey).keycode == KEY_ESCAPE:
+		close_modal()
+		get_viewport().set_input_as_handled()
+		return
+	# Закрытие по клику/тапу вне окна обрабатывается через _dim.gui_input (не конфликтует с PopupMenu)
 
 func resize_modal() -> void:
 	if _card == null:
@@ -88,11 +106,14 @@ func resize_modal() -> void:
 	var vp: Vector2 = get_viewport_rect().size
 	if vp.x < 100.0 or vp.y < 100.0:
 		return
+	var kb_h: float = CommonStyle.get_virtual_keyboard_height_ui(self)
+	var top_safe: float = float(CommonStyle.get_top_safe_inset_ui(self))
 	var is_narrow: bool = vp.x < 720.0
 	var pad_x: float = 12.0 if is_narrow else 32.0
-	var pad_y: float = 16.0 if is_narrow else 32.0
-	var w: float = minf(maxf(260.0, vp.x - pad_x), 980.0)
-	var h: float = minf(maxf(300.0, vp.y - pad_y), 780.0)
+	var usable_h: float = maxf(180.0, vp.y - kb_h - top_safe)
+	var pad_y: float = 12.0 if (is_narrow or kb_h > 0.0) else 28.0
+	var w: float = minf(maxf(200.0, vp.x - pad_x), 980.0)
+	var h: float = minf(maxf(160.0, usable_h - pad_y), 780.0)
 	if _margin != null:
 		var m: int = 8 if is_narrow else 16
 		_margin.add_theme_constant_override("margin_left", m)
@@ -101,7 +122,8 @@ func resize_modal() -> void:
 		_margin.add_theme_constant_override("margin_bottom", 10 if is_narrow else 14)
 	_card.custom_minimum_size = Vector2.ZERO
 	_card.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
-	_card.position = Vector2(maxf(4.0, (vp.x - w) * 0.5), maxf(4.0, (vp.y - h) * 0.5))
+	var pos_y: float = (top_safe + 4.0) if kb_h > 0.0 else (top_safe + maxf(4.0, (usable_h - h) * 0.5))
+	_card.position = Vector2(maxf(4.0, (vp.x - w) * 0.5), pos_y)
 	_card.size = Vector2(w, h)
 	if visible and is_narrow != _last_was_narrow:
 		_last_was_narrow = is_narrow
@@ -110,7 +132,8 @@ func resize_modal() -> void:
 func _style_label(lbl: Label, col: Color, font_sz: int = 0) -> void:
 	lbl.add_theme_color_override("font_color", col)
 	if font_sz > 0:
-		lbl.add_theme_font_size_override("font_size", font_sz)
+		var scaled_sz: int = maxi(13, int(roundf(float(ThemeManager.last_font_size) * clampf(float(font_sz) / 14.0, 0.86, 1.30))))
+		lbl.add_theme_font_size_override("font_size", scaled_sz)
 	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
@@ -194,7 +217,7 @@ func _rebuild_ui() -> void:
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.clip_text = true
 	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	title.add_theme_font_size_override("font_size", 16 if is_narrow else 18)
+	title.add_theme_font_size_override("font_size", CommonStyle.heading_font_size())
 	title.add_theme_color_override("font_color", pal["text"])
 	hdr.add_child(title)
 

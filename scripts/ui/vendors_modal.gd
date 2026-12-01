@@ -8,11 +8,16 @@ const PROTOCOLS: Array[String] = ["openai", "ollama", "gemini", "anthropic", "f5
 const MAX_DROPDOWN_ROWS: int = 150
 
 var vendor_manager: VendorManager = null
+var _backdrop: ColorRect = null
 var _list_vbox: VBoxContainer = null
 var _status_label: Label = null
 var _panel: PanelContainer = null
+var _title_lbl: Label = null
+var _sub_lbl: Label = null
 var _open_dropdown_vid: String = ""
 var _dropdown_queries: Dictionary = {}
+var _last_was_narrow: bool = false
+var _is_closing: bool = false
 
 func _init() -> void:
 	visible = false
@@ -29,75 +34,88 @@ func _build_shell() -> void:
 	for child in get_children():
 		child.queue_free()
 
-	var backdrop: ColorRect = ColorRect.new()
-	backdrop.color = Color(0.0, 0.0, 0.0, 0.56)
-	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	backdrop.gui_input.connect(func(ev: InputEvent):
-		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
+	_backdrop = ColorRect.new()
+	_backdrop.color = Color(0.0, 0.0, 0.0, 0.58)
+	_backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
+	_backdrop.gui_input.connect(func(ev: InputEvent):
+		if CommonStyle.is_press_event(ev):
 			close_modal()
 	)
-	add_child(backdrop)
-
-	var center: CenterContainer = CenterContainer.new()
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	center.mouse_filter = Control.MOUSE_FILTER_PASS
-	add_child(center)
+	add_child(_backdrop)
 
 	_panel = PanelContainer.new()
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	_apply_panel_style(_panel)
-	center.add_child(_panel)
+	_panel.clip_contents = true
+	_panel.custom_minimum_size = Vector2.ZERO
+	_apply_panel_style(_panel, false)
+	add_child(_panel)
 
 	var root_vbox: VBoxContainer = VBoxContainer.new()
 	root_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	root_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root_vbox.add_theme_constant_override("separation", 10)
+	root_vbox.clip_contents = true
+	root_vbox.add_theme_constant_override("separation", 8)
 	_panel.add_child(root_vbox)
 
-	# Заголовок модального окна
+	# Адаптивный заголовок модального окна (не распирает мобильный экран)
 	var header: HBoxContainer = HBoxContainer.new()
-	header.add_theme_constant_override("separation", 8)
+	header.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_theme_constant_override("separation", 6)
 
 	var title_vbox: VBoxContainer = VBoxContainer.new()
 	title_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var title_lbl: Label = Label.new()
-	title_lbl.text = "🔌 Настройка провайдеров и моделей"
-	title_lbl.add_theme_font_size_override("font_size", 18)
-	title_vbox.add_child(title_lbl)
+	title_vbox.custom_minimum_size = Vector2(0, 0)
+	_title_lbl = Label.new()
+	_title_lbl.text = "🔌 Провайдеры и модели"
+	_title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_title_lbl.custom_minimum_size = Vector2(0, 0)
+	_title_lbl.add_theme_font_size_override("font_size", CommonStyle.heading_font_size())
+	title_vbox.add_child(_title_lbl)
 
-	var sub_lbl: Label = Label.new()
-	sub_lbl.text = "Выбирайте модели через поиск в списке провайдера и закрепляйте ★ избранные ниже"
-	sub_lbl.add_theme_color_override("font_color", ThemeManager.get_palette()["text_muted"])
-	sub_lbl.add_theme_font_size_override("font_size", 12)
-	sub_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	title_vbox.add_child(sub_lbl)
+	_sub_lbl = Label.new()
+	_sub_lbl.text = "Выбирайте модели через поиск и закрепляйте ★ избранные"
+	_sub_lbl.add_theme_color_override("font_color", ThemeManager.get_palette()["text_muted"])
+	_sub_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+	_sub_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sub_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sub_lbl.custom_minimum_size = Vector2(0, 0)
+	title_vbox.add_child(_sub_lbl)
 	header.add_child(title_vbox)
 
+	var hdr_btns: HBoxContainer = HBoxContainer.new()
+	hdr_btns.add_theme_constant_override("separation", 4)
+	hdr_btns.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	var add_btn: Button = Button.new()
 	add_btn.text = "+ Добавить"
-	add_btn.custom_minimum_size = Vector2(114, 36)
+	add_btn.custom_minimum_size = Vector2(0, 34)
+	add_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 	add_btn.pressed.connect(_on_add_vendor_pressed)
-	header.add_child(add_btn)
+	hdr_btns.add_child(add_btn)
 
 	var close_btn: Button = Button.new()
 	close_btn.text = "✕"
-	close_btn.custom_minimum_size = Vector2(36, 36)
+	close_btn.custom_minimum_size = Vector2(34, 34)
 	close_btn.pressed.connect(close_modal)
-	header.add_child(close_btn)
+	hdr_btns.add_child(close_btn)
+	header.add_child(hdr_btns)
 
 	root_vbox.add_child(header)
 
 	_status_label = Label.new()
 	_status_label.text = ""
 	_status_label.visible = false
-	_status_label.add_theme_font_size_override("font_size", 13)
+	_status_label.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	root_vbox.add_child(_status_label)
 
 	var scroll: ScrollContainer = ScrollContainer.new()
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.clip_contents = true
 	CommonStyle.enable_touch_scroll(scroll)
 	root_vbox.add_child(scroll)
 
@@ -106,42 +124,76 @@ func _build_shell() -> void:
 	_list_vbox.add_theme_constant_override("separation", 10)
 	scroll.add_child(_list_vbox)
 
-func _apply_panel_style(panel: PanelContainer) -> void:
+func _apply_panel_style(panel: PanelContainer, is_narrow: bool = false) -> void:
 	var pal: Dictionary = ThemeManager.get_palette()
+	var pad: int = 10 if is_narrow else 16
 	var sb: StyleBoxFlat = StyleBoxFlat.new()
 	sb.bg_color = pal["bg_canvas"]
 	sb.border_color = pal["border"]
 	sb.set_border_width_all(1)
 	sb.set_corner_radius_all(14)
-	sb.content_margin_left = 16
-	sb.content_margin_right = 16
-	sb.content_margin_top = 14
-	sb.content_margin_bottom = 14
+	sb.content_margin_left = pad
+	sb.content_margin_right = pad
+	sb.content_margin_top = 10 if is_narrow else 14
+	sb.content_margin_bottom = 10 if is_narrow else 14
 	panel.add_theme_stylebox_override("panel", sb)
 
 func open_modal() -> void:
+	_is_closing = false
 	if _panel == null:
 		_build_shell()
-	else:
-		_apply_panel_style(_panel)
+	if _title_lbl != null and is_instance_valid(_title_lbl):
+		_title_lbl.add_theme_font_size_override("font_size", CommonStyle.heading_font_size())
+	if _sub_lbl != null and is_instance_valid(_sub_lbl):
+		_sub_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+		_sub_lbl.add_theme_color_override("font_color", ThemeManager.get_palette()["text_muted"])
+	if _status_label != null and is_instance_valid(_status_label):
+		_status_label.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+	visible = true
 	resize_modal()
 	refresh_list()
-	visible = true
+	CommonStyle.animate_modal_open(_backdrop, _panel, 0.17)
 
 func close_modal() -> void:
+	if _is_closing:
+		return
+	_is_closing = true
 	_open_dropdown_vid = ""
-	visible = false
+	CommonStyle.animate_modal_close(_backdrop, _panel, func():
+		_is_closing = false
+		visible = false
+	, 0.12)
+
+func _is_narrow_layout() -> bool:
+	var vp: Vector2 = get_viewport_rect().size
+	return vp.x < 560.0
 
 func resize_modal() -> void:
 	if _panel == null:
 		return
 	var vp: Vector2 = get_viewport_rect().size
-	var w: float = clampf(vp.x - 32.0, 320.0, 920.0)
-	var h: float = clampf(vp.y - 40.0, 360.0, 780.0)
-	_panel.custom_minimum_size = Vector2(w, h)
+	if vp.x < 100.0 or vp.y < 100.0:
+		return
+	var kb_h: float = CommonStyle.get_virtual_keyboard_height_ui(self)
+	var top_safe: float = float(CommonStyle.get_top_safe_inset_ui(self))
+	var is_narrow: bool = vp.x < 560.0
+	var pad_x: float = 12.0 if is_narrow else 32.0
+	var usable_h: float = maxf(180.0, vp.y - kb_h - top_safe)
+	var pad_y: float = 12.0 if (is_narrow or kb_h > 0.0) else 28.0
+	var w: float = minf(maxf(200.0, vp.x - pad_x), 900.0)
+	var h: float = minf(maxf(160.0, usable_h - pad_y), 760.0)
+	_apply_panel_style(_panel, is_narrow)
+	_panel.custom_minimum_size = Vector2.ZERO
+	_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	var pos_y: float = (top_safe + 4.0) if kb_h > 0.0 else (top_safe + maxf(4.0, (usable_h - h) * 0.5))
+	_panel.position = Vector2(maxf(4.0, (vp.x - w) * 0.5), pos_y)
+	_panel.size = Vector2(w, h)
+	if visible and is_narrow != _last_was_narrow:
+		_last_was_narrow = is_narrow
+		refresh_list()
 
 func _input(event: InputEvent) -> void:
-	if not visible:
+	if not visible or _is_closing:
 		return
 	if event is InputEventKey and event.pressed and (event as InputEventKey).keycode == KEY_ESCAPE:
 		if _open_dropdown_vid != "":
@@ -150,6 +202,8 @@ func _input(event: InputEvent) -> void:
 		else:
 			close_modal()
 		get_viewport().set_input_as_handled()
+		return
+	# Закрытие по клику/тапу вне окна обрабатывается через _backdrop.gui_input (не конфликтует с PopupMenu)
 
 func _show_status(msg: String, is_err: bool = false) -> void:
 	if _status_label == null:
@@ -192,7 +246,7 @@ func _populate_vendor_favorites(vid: String, v_url: String, is_active: bool, fav
 	if fav_models.is_empty():
 		var hint: Label = Label.new()
 		hint.text = "★ Избранных моделей пока нет — найдите модель в списке выше и нажмите ☆"
-		hint.add_theme_font_size_override("font_size", 12)
+		hint.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 		hint.add_theme_color_override("font_color", pal["text_muted"])
 		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		favs_host.add_child(hint)
@@ -200,7 +254,7 @@ func _populate_vendor_favorites(vid: String, v_url: String, is_active: bool, fav
 
 	var fav_lbl: Label = Label.new()
 	fav_lbl.text = "★ Избранные модели (%d):" % fav_models.size()
-	fav_lbl.add_theme_font_size_override("font_size", 12)
+	fav_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 	fav_lbl.add_theme_color_override("font_color", Color("#f59e0b"))
 	favs_host.add_child(fav_lbl)
 
@@ -254,7 +308,7 @@ func _populate_vendor_dropdown(vid: String, v_url: String, is_active: bool, mode
 		count_lbl.text = "Показаны первые %d из %d моделей — уточните поиск для фильтрации" % [MAX_DROPDOWN_ROWS, matched.size()]
 	else:
 		count_lbl.text = "Найдено моделей: %d из %d · клик выбирает модель, ☆ добавляет в избранное" % [matched.size(), models_arr.size()]
-	count_lbl.add_theme_font_size_override("font_size", 11)
+	count_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 	count_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	count_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	dropdown_list.add_child(count_lbl)
@@ -262,7 +316,7 @@ func _populate_vendor_dropdown(vid: String, v_url: String, is_active: bool, mode
 	if matched.is_empty():
 		var empty_lbl: Label = Label.new()
 		empty_lbl.text = "Модели по запросу не найдены."
-		empty_lbl.add_theme_font_size_override("font_size", 12)
+		empty_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 		empty_lbl.add_theme_color_override("font_color", pal["text_muted"])
 		dropdown_list.add_child(empty_lbl)
 		return
@@ -317,6 +371,8 @@ func refresh_list() -> void:
 		child.queue_free()
 
 	var pal: Dictionary = ThemeManager.get_palette()
+	var is_narrow: bool = _is_narrow_layout()
+	_last_was_narrow = is_narrow
 	for v_dict in vendor_manager.vendors:
 		var vid: String = str(v_dict.get("id", ""))
 		var v_url: String = str(v_dict.get("base_url", ""))
@@ -338,8 +394,14 @@ func refresh_list() -> void:
 		cv.add_theme_constant_override("separation", 8)
 
 		# Строка 1: Вкл/Выкл + Имя + Выбрать + Удалить
-		var row1: HBoxContainer = HBoxContainer.new()
-		row1.add_theme_constant_override("separation", 8)
+		var row1: BoxContainer = VBoxContainer.new() if is_narrow else HBoxContainer.new()
+		row1.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row1.add_theme_constant_override("separation", 6)
+		var row1_top: HBoxContainer = HBoxContainer.new()
+		row1_top.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row1_top.add_theme_constant_override("separation", 6)
+		var row1_acts: HBoxContainer = HBoxContainer.new()
+		row1_acts.add_theme_constant_override("separation", 6)
 
 		var en_cb: CheckBox = CheckBox.new()
 		en_cb.button_pressed = bool(v_dict.get("enabled", false))
@@ -348,28 +410,31 @@ func refresh_list() -> void:
 			vendor_manager.toggle_vendor(vid, pressed)
 			vendors_changed.emit()
 		)
-		row1.add_child(en_cb)
+		row1_top.add_child(en_cb)
 
 		var name_edit: LineEdit = LineEdit.new()
 		name_edit.text = str(v_dict.get("name", vid))
 		name_edit.placeholder_text = "Название провайдера"
 		name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name_edit.custom_minimum_size = Vector2(0, 34)
 		name_edit.text_changed.connect(func(t: String):
 			vendor_manager.update_vendor(vid, {"name": t})
 			vendors_changed.emit()
 		)
-		row1.add_child(name_edit)
+		row1_top.add_child(name_edit)
 
 		var use_btn: Button = Button.new()
 		use_btn.text = "✓ Активен" if is_active else "Выбрать"
-		use_btn.custom_minimum_size = Vector2(98, 34)
+		use_btn.custom_minimum_size = Vector2(0, 34)
+		if is_narrow:
+			use_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		if is_active:
 			use_btn.add_theme_color_override("font_color", pal["accent"])
 			use_btn.add_theme_color_override("font_hover_color", pal["accent"])
 		use_btn.pressed.connect(func():
 			_activate_vendor(vid, "")
 		)
-		row1.add_child(use_btn)
+		row1_acts.add_child(use_btn)
 
 		if vendor_manager.vendors.size() > 1:
 			var del_btn: Button = Button.new()
@@ -383,17 +448,21 @@ func refresh_list() -> void:
 				vendors_changed.emit()
 				refresh_list()
 			)
-			row1.add_child(del_btn)
+			row1_acts.add_child(del_btn)
+		row1.add_child(row1_top)
+		row1.add_child(row1_acts)
 		cv.add_child(row1)
 
 		# Строка 2: URL + Протокол
-		var row2: HBoxContainer = HBoxContainer.new()
-		row2.add_theme_constant_override("separation", 8)
+		var row2: BoxContainer = VBoxContainer.new() if is_narrow else HBoxContainer.new()
+		row2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row2.add_theme_constant_override("separation", 6)
 
 		var url_edit: LineEdit = LineEdit.new()
 		url_edit.text = v_url
-		url_edit.placeholder_text = "Base URL (например https://generativelanguage.googleapis.com)"
+		url_edit.placeholder_text = "Base URL (https://...)"
 		url_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		url_edit.custom_minimum_size = Vector2(0, 34)
 		url_edit.text_changed.connect(func(t: String):
 			vendor_manager.update_vendor(vid, {"base_url": t.strip_edges()})
 			vendors_changed.emit()
@@ -401,7 +470,9 @@ func refresh_list() -> void:
 		row2.add_child(url_edit)
 
 		var proto_opt: OptionButton = OptionButton.new()
-		proto_opt.custom_minimum_size = Vector2(120, 34)
+		proto_opt.custom_minimum_size = Vector2(0 if is_narrow else 116, 34)
+		if is_narrow:
+			proto_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var cur_proto: String = str(v_dict.get("protocol", "openai"))
 		var sel_idx: int = 0
 		for pi in range(PROTOCOLS.size()):
@@ -418,19 +489,24 @@ func refresh_list() -> void:
 		cv.add_child(row2)
 
 		# Строка 3: API Key + Показать ключ + Загрузить модели
-		var row3: HBoxContainer = HBoxContainer.new()
-		row3.add_theme_constant_override("separation", 8)
+		var row3: BoxContainer = VBoxContainer.new() if is_narrow else HBoxContainer.new()
+		row3.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row3.add_theme_constant_override("separation", 6)
+		var row3_key: HBoxContainer = HBoxContainer.new()
+		row3_key.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row3_key.add_theme_constant_override("separation", 6)
 
 		var key_edit: LineEdit = LineEdit.new()
 		key_edit.text = str(v_dict.get("auth_token", ""))
-		key_edit.placeholder_text = "API Key / Token (хранится локально в user://vendors.json)"
+		key_edit.placeholder_text = "API Key / Token (локально)"
 		key_edit.secret = true
 		key_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		key_edit.custom_minimum_size = Vector2(0, 34)
 		key_edit.text_changed.connect(func(t: String):
 			vendor_manager.update_vendor(vid, {"auth_token": t.strip_edges()})
 			vendors_changed.emit()
 		)
-		row3.add_child(key_edit)
+		row3_key.add_child(key_edit)
 
 		var eye_btn: Button = Button.new()
 		eye_btn.text = "👁"
@@ -439,11 +515,14 @@ func refresh_list() -> void:
 		eye_btn.pressed.connect(func():
 			key_edit.secret = not key_edit.secret
 		)
-		row3.add_child(eye_btn)
+		row3_key.add_child(eye_btn)
+		row3.add_child(row3_key)
 
 		var fetch_btn: Button = Button.new()
 		fetch_btn.text = "🔄 Модели"
-		fetch_btn.custom_minimum_size = Vector2(110, 34)
+		fetch_btn.custom_minimum_size = Vector2(0 if is_narrow else 110, 34)
+		if is_narrow:
+			fetch_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		fetch_btn.pressed.connect(func():
 			_fetch_models_for_vendor(vid, fetch_btn)
 		)
@@ -456,7 +535,10 @@ func refresh_list() -> void:
 		row4.add_theme_constant_override("v_separation", 6)
 
 		var safe_cb: CheckBox = CheckBox.new()
-		safe_cb.text = "12B Safe Mode (упрощённые промпты для локальных 7B–14B моделей)"
+		safe_cb.text = "12B Safe Mode (7B–14B)"
+		safe_cb.tooltip_text = "Упрощённые промпты для локальных 7B–14B моделей"
+		safe_cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		safe_cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		safe_cb.button_pressed = bool(v_dict.get("safe_12b_mode", false))
 		safe_cb.toggled.connect(func(pressed: bool):
 			vendor_manager.update_vendor(vid, {"safe_12b_mode": pressed})
@@ -468,7 +550,7 @@ func refresh_list() -> void:
 		timeout_box.add_theme_constant_override("separation", 6)
 		var t_lbl: Label = Label.new()
 		t_lbl.text = "⏱️ Таймаут (с):"
-		t_lbl.add_theme_font_size_override("font_size", 13)
+		t_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 		t_lbl.add_theme_color_override("font_color", pal["text_muted"])
 		timeout_box.add_child(t_lbl)
 
@@ -501,20 +583,24 @@ func refresh_list() -> void:
 		dropdown_list.add_theme_constant_override("separation", 3)
 
 		if models_arr.size() > 0:
-			var picker_row: HBoxContainer = HBoxContainer.new()
+			var picker_row: BoxContainer = VBoxContainer.new() if is_narrow else HBoxContainer.new()
+			picker_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			picker_row.add_theme_constant_override("separation", 6)
 
 			var search_edit: LineEdit = LineEdit.new()
 			search_edit.text = str(_dropdown_queries.get(vid, ""))
-			search_edit.placeholder_text = "🔍 Поиск модели провайдера (всего %d)..." % models_arr.size()
+			search_edit.placeholder_text = "🔍 Поиск модели (%d)..." % models_arr.size()
 			search_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			search_edit.custom_minimum_size = Vector2(0, 34)
 			search_edit.clear_button_enabled = true
 			picker_row.add_child(search_edit)
 
 			var toggle_dd_btn: Button = Button.new()
 			var is_dd_open: bool = (_open_dropdown_vid == vid)
 			toggle_dd_btn.text = "▲ Скрыть" if is_dd_open else ("▾ Список (%d)" % models_arr.size())
-			toggle_dd_btn.custom_minimum_size = Vector2(124, 32)
+			toggle_dd_btn.custom_minimum_size = Vector2(0 if is_narrow else 124, 34)
+			if is_narrow:
+				toggle_dd_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			picker_row.add_child(toggle_dd_btn)
 			cv.add_child(picker_row)
 
@@ -545,13 +631,13 @@ func refresh_list() -> void:
 			toggle_dd_btn.pressed.connect(func():
 				if _open_dropdown_vid == vid:
 					_open_dropdown_vid = ""
-					dropdown_panel.visible = false
+					CommonStyle.animate_collapsible(dropdown_panel, false)
 					toggle_dd_btn.text = "▾ Список (%d)" % models_arr.size()
 				else:
 					_open_dropdown_vid = vid
-					dropdown_panel.visible = true
-					toggle_dd_btn.text = "▲ Скрыть"
 					_populate_vendor_dropdown(vid, v_url, is_active, models_arr, search_edit.text, dropdown_list, favs_host, pal)
+					CommonStyle.animate_collapsible(dropdown_panel, true)
+					toggle_dd_btn.text = "▲ Скрыть"
 			)
 
 			search_edit.focus_entered.connect(func():

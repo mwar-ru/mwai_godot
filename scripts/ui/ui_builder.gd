@@ -9,6 +9,49 @@ static func build(target: Control) -> Dictionary:
 	target.add_child(relief_bg)
 	r["relief_bg"] = relief_bg
 
+	# Имитация системного статус-бара в зоне верхнего выреза (активна, когда включён верхний отступ)
+	var cutout_bar: MarginContainer = MarginContainer.new()
+	cutout_bar.visible = false
+	cutout_bar.z_index = 25
+	cutout_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cutout_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	cutout_bar.offset_left = 0
+	cutout_bar.offset_right = 0
+	cutout_bar.offset_top = 0
+	cutout_bar.offset_bottom = 30
+	cutout_bar.add_theme_constant_override("margin_left", 14)
+	cutout_bar.add_theme_constant_override("margin_right", 14)
+	cutout_bar.add_theme_constant_override("margin_top", 2)
+	cutout_bar.add_theme_constant_override("margin_bottom", 2)
+	var cutout_row: HBoxContainer = HBoxContainer.new()
+	cutout_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cutout_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cutout_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	cutout_row.add_theme_constant_override("separation", 8)
+	var cutout_time_lbl: Label = Label.new()
+	cutout_time_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cutout_time_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	cutout_time_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	cutout_time_lbl.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	cutout_row.add_child(cutout_time_lbl)
+	var cutout_spacer: Control = Control.new()
+	cutout_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cutout_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cutout_row.add_child(cutout_spacer)
+	var cutout_right_lbl: Label = Label.new()
+	cutout_right_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cutout_right_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	cutout_right_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	cutout_right_lbl.size_flags_horizontal = Control.SIZE_SHRINK_END
+	cutout_right_lbl.clip_text = true
+	cutout_right_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	cutout_row.add_child(cutout_right_lbl)
+	cutout_bar.add_child(cutout_row)
+	target.add_child(cutout_bar)
+	r["cutout_status_bar"] = cutout_bar
+	r["cutout_time_lbl"] = cutout_time_lbl
+	r["cutout_right_lbl"] = cutout_right_lbl
+
 	var root_margin: MarginContainer = MarginContainer.new()
 	root_margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root_margin.add_theme_constant_override("margin_left", 10)

@@ -460,6 +460,187 @@ static func enable_touch_scroll(node: Variant) -> void:
 	var ctrl: Control = node
 	ctrl.gui_input.connect(_on_touch_gui_input.bind(node))
 
+# ===== АДАПТИВНЫЕ ШРИФТЫ, КЛАВИАТУРА, ВЕРХНИЙ ВЫРЕЗ И ПЛАВНЫЕ АНИМАЦИИ =====
+
+static func ui_font_size(delta: int = 0, min_sz: int = 13) -> int:
+	return maxi(min_sz, ThemeManager.last_font_size + delta)
+
+static func caption_font_size() -> int:
+	return maxi(13, int(roundf(float(ThemeManager.last_font_size) * 0.88)))
+
+static func heading_font_size() -> int:
+	return maxi(15, int(roundf(float(ThemeManager.last_font_size) * 1.15)))
+
+static func get_virtual_keyboard_height_ui(node: Node) -> float:
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
+		return 0.0
+	var kb_px: int = DisplayServer.virtual_keyboard_get_height()
+	if kb_px <= 0:
+		return 0.0
+	var scale_f: float = 1.0
+	if node != null and node.is_inside_tree():
+		var win: Window = node.get_window()
+		if win != null:
+			scale_f = maxf(win.content_scale_factor, 1.0)
+	return ceilf(float(kb_px) / scale_f)
+
+static func get_top_safe_inset_ui(node: Node) -> int:
+	var scale_f: float = 1.0
+	var is_port: bool = false
+	if node != null and node.is_inside_tree():
+		var win: Window = node.get_window()
+		if win != null:
+			scale_f = maxf(win.content_scale_factor, 1.0)
+			is_port = (win.size.x < win.size.y)
+	var want_top: bool = ThemeManager.top_inset_portrait if is_port else ThemeManager.top_inset_landscape
+	if not want_top:
+		return 6
+	var safe_r: Rect2i = DisplayServer.get_display_safe_area()
+	var safe_top_px: int = int(ceilf(float(safe_r.position.y) / scale_f))
+	return clampi(safe_top_px, 28, 56) if safe_top_px > 6 else 30
+
+static func is_press_event(ev: InputEvent) -> bool:
+	if ev is InputEventMouseButton:
+		var mb: InputEventMouseButton = ev as InputEventMouseButton
+		return mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT
+	if ev is InputEventScreenTouch:
+		return (ev as InputEventScreenTouch).pressed
+	return false
+
+static func get_event_global_pos(ev: InputEvent) -> Vector2:
+	if ev is InputEventMouseButton:
+		return (ev as InputEventMouseButton).global_position
+	if ev is InputEventScreenTouch:
+		return (ev as InputEventScreenTouch).position
+	return Vector2(-99999.0, -99999.0)
+
+static func _kill_anim_tween(ctrl: Control) -> void:
+	if ctrl == null or not is_instance_valid(ctrl):
+		return
+	if ctrl.has_meta("_mw_anim_tween"):
+		var old_tw: Variant = ctrl.get_meta("_mw_anim_tween")
+		if old_tw is Tween and (old_tw as Tween).is_valid():
+			(old_tw as Tween).kill()
+		ctrl.remove_meta("_mw_anim_tween")
+
+static func animate_popup_open(ctrl: Control, slide_px: float = 10.0, duration: float = 0.16) -> void:
+	if ctrl == null or not is_instance_valid(ctrl) or not ctrl.is_inside_tree():
+		return
+	_kill_anim_tween(ctrl)
+	var target_pos: Vector2 = ctrl.position
+	ctrl.position = Vector2(target_pos.x, target_pos.y - slide_px)
+	ctrl.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	var tw: Tween = ctrl.create_tween()
+	tw.set_parallel(true)
+	tw.set_trans(Tween.TRANS_CUBIC)
+	tw.set_ease(Tween.EASE_OUT)
+	tw.tween_property(ctrl, "position:y", target_pos.y, duration)
+	tw.tween_property(ctrl, "modulate:a", 1.0, duration)
+	ctrl.set_meta("_mw_anim_tween", tw)
+
+static func animate_popup_close(ctrl: Control, on_done: Callable, slide_px: float = 8.0, duration: float = 0.12) -> void:
+	if ctrl == null or not is_instance_valid(ctrl) or not ctrl.is_inside_tree() or not ctrl.visible:
+		if on_done.is_valid():
+			on_done.call()
+		return
+	_kill_anim_tween(ctrl)
+	var start_y: float = ctrl.position.y
+	var tw: Tween = ctrl.create_tween()
+	tw.set_parallel(true)
+	tw.set_trans(Tween.TRANS_CUBIC)
+	tw.set_ease(Tween.EASE_IN)
+	tw.tween_property(ctrl, "position:y", start_y - slide_px, duration)
+	tw.tween_property(ctrl, "modulate:a", 0.0, duration)
+	tw.finished.connect(func():
+		if is_instance_valid(ctrl):
+			ctrl.modulate.a = 1.0
+		if on_done.is_valid():
+			on_done.call()
+	)
+	ctrl.set_meta("_mw_anim_tween", tw)
+
+static func animate_modal_open(backdrop: Control, card: Control, duration: float = 0.17) -> void:
+	if card == null or not is_instance_valid(card) or not card.is_inside_tree():
+		return
+	_kill_anim_tween(card)
+	if backdrop != null and is_instance_valid(backdrop):
+		_kill_anim_tween(backdrop)
+		backdrop.modulate.a = 0.0
+		var btw: Tween = backdrop.create_tween()
+		btw.set_trans(Tween.TRANS_CUBIC)
+		btw.set_ease(Tween.EASE_OUT)
+		btw.tween_property(backdrop, "modulate:a", 1.0, duration)
+		backdrop.set_meta("_mw_anim_tween", btw)
+	var target_y: float = card.position.y
+	card.position.y = target_y + 14.0
+	card.modulate.a = 0.0
+	var tw: Tween = card.create_tween()
+	tw.set_parallel(true)
+	tw.set_trans(Tween.TRANS_CUBIC)
+	tw.set_ease(Tween.EASE_OUT)
+	tw.tween_property(card, "position:y", target_y, duration)
+	tw.tween_property(card, "modulate:a", 1.0, duration)
+	card.set_meta("_mw_anim_tween", tw)
+
+static func animate_modal_close(backdrop: Control, card: Control, on_done: Callable, duration: float = 0.12) -> void:
+	if card == null or not is_instance_valid(card) or not card.is_inside_tree():
+		if on_done.is_valid():
+			on_done.call()
+		return
+	_kill_anim_tween(card)
+	if backdrop != null and is_instance_valid(backdrop):
+		_kill_anim_tween(backdrop)
+		var btw: Tween = backdrop.create_tween()
+		btw.set_trans(Tween.TRANS_CUBIC)
+		btw.set_ease(Tween.EASE_IN)
+		btw.tween_property(backdrop, "modulate:a", 0.0, duration)
+		backdrop.set_meta("_mw_anim_tween", btw)
+	var tw: Tween = card.create_tween()
+	tw.set_parallel(true)
+	tw.set_trans(Tween.TRANS_CUBIC)
+	tw.set_ease(Tween.EASE_IN)
+	tw.tween_property(card, "position:y", card.position.y + 12.0, duration)
+	tw.tween_property(card, "modulate:a", 0.0, duration)
+	tw.finished.connect(func():
+		if is_instance_valid(card):
+			card.modulate.a = 1.0
+		if backdrop != null and is_instance_valid(backdrop):
+			backdrop.modulate.a = 1.0
+		if on_done.is_valid():
+			on_done.call()
+	)
+	card.set_meta("_mw_anim_tween", tw)
+
+static func animate_collapsible(ctrl: Control, show_it: bool, duration: float = 0.14) -> void:
+	if ctrl == null or not is_instance_valid(ctrl):
+		return
+	_kill_anim_tween(ctrl)
+	if not ctrl.is_inside_tree():
+		ctrl.visible = show_it
+		ctrl.modulate.a = 1.0
+		return
+	if show_it:
+		ctrl.visible = true
+		ctrl.modulate.a = 0.0
+		var tw: Tween = ctrl.create_tween()
+		tw.set_trans(Tween.TRANS_CUBIC)
+		tw.set_ease(Tween.EASE_OUT)
+		tw.tween_property(ctrl, "modulate:a", 1.0, duration)
+		ctrl.set_meta("_mw_anim_tween", tw)
+	else:
+		if not ctrl.visible:
+			return
+		var tw: Tween = ctrl.create_tween()
+		tw.set_trans(Tween.TRANS_CUBIC)
+		tw.set_ease(Tween.EASE_IN)
+		tw.tween_property(ctrl, "modulate:a", 0.0, duration * 0.85)
+		tw.finished.connect(func():
+			if is_instance_valid(ctrl):
+				ctrl.visible = false
+				ctrl.modulate.a = 1.0
+		)
+		ctrl.set_meta("_mw_anim_tween", tw)
+
 static func apply_lime_icon_border(src: Image, limit_window_size: bool = false) -> Image:
 	if src == null or src.is_empty():
 		return src

@@ -17,6 +17,7 @@ var _last_font_size: int = -1
 var ui_pixel_mult: float = 1.0
 var _last_btn_h: float = -1.0
 var _last_scale_factor: float = -1.0
+var _win_scale_configured: bool = false
 
 func _init(p_host: Control, p_ui: Dictionary) -> void:
 	host = p_host
@@ -92,13 +93,16 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		target_win_scale = 1.0
 
 	ui_pixel_mult = clampf(effective_scale / maxf(target_win_scale, 0.5), 0.70, 3.0)
-	win.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
-	win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_IGNORE
-	win.content_scale_size = Vector2i(0, 0)
-	if absf(target_win_scale - _last_scale_factor) > 0.005:
+	if not _win_scale_configured:
+		_win_scale_configured = true
+		win.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
+		win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_IGNORE
+		win.content_scale_size = Vector2i(0, 0)
+	if absf(target_win_scale - _last_scale_factor) > 0.015:
 		_last_scale_factor = target_win_scale
 		current_scale_factor = target_win_scale
-		win.content_scale_factor = target_win_scale
+		if absf(win.content_scale_factor - target_win_scale) > 0.015:
+			win.content_scale_factor = target_win_scale
 
 	if is_mobile_view != _last_is_mobile_view:
 		_last_is_mobile_view = is_mobile_view
@@ -126,10 +130,11 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 
 	# 2. ЦЕЛЫЙ НАТИВНЫЙ РАЗМЕР ШРИФТА (чёткая FreeType-растеризация на любом % масштаба Windows)
 	var base_pt: float = 15.0 if is_mobile_view else 14.0
-	current_font_size = clampi(int(roundf(base_pt * ui_pixel_mult)), 11, 40)
+	current_font_size = clampi(int(roundf(base_pt * ui_pixel_mult)), 13, 40)
 	var font_changed: bool = (current_font_size != _last_font_size)
 	if font_changed:
 		_last_font_size = current_font_size
+		ThemeManager.last_font_size = current_font_size
 		host.theme.default_font_size = current_font_size
 		host.theme.set_font_size("font_size", "Button", current_font_size)
 		host.theme.set_font_size("font_size", "CheckBox", current_font_size)
@@ -147,7 +152,7 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 	# 3. КОМПАКТНАЯ ВЫСОТА ЭЛЕМЕНТОВ ВЕРХНЕЙ ПАНЕЛИ И ПОЛЯ ВВОДА
 	var raw_btn_h: float = (34.0 if is_touch_os else 30.0) if is_mobile_view else 28.0
 	var base_btn_h: float = roundf(raw_btn_h * ui_pixel_mult)
-	var compact_font: int = maxi(11, current_font_size - 2)
+	var compact_font: int = CommonStyle.caption_font_size()
 	if absf(base_btn_h - _last_btn_h) > 0.5 or font_changed:
 		_last_btn_h = base_btn_h
 		var pad_h: float = roundf(6.0 * ui_pixel_mult)
@@ -164,8 +169,14 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 	ui["smart_bar_button"].add_theme_font_size_override("font_size", compact_font)
 	ui["smart_bar_button"].autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ui["smart_bar_button"].clip_text = false
-	ui["mode_chat_btn"].add_theme_font_size_override("font_size", maxi(11, current_font_size - 1))
-	ui["mode_game_btn"].add_theme_font_size_override("font_size", maxi(11, current_font_size - 1))
+	ui["mode_chat_btn"].add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-1, 13))
+	ui["mode_game_btn"].add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-1, 13))
+	if ui.has("sb_tokens_label"):
+		ui["sb_tokens_label"].add_theme_font_size_override("font_size", compact_font)
+	if ui.has("cutout_time_lbl"):
+		ui["cutout_time_lbl"].add_theme_font_size_override("font_size", compact_font)
+	if ui.has("cutout_right_lbl"):
+		ui["cutout_right_lbl"].add_theme_font_size_override("font_size", compact_font)
 	if ui.has("live_status_label"):
 		ui["live_status_label"].add_theme_font_size_override("font_size", compact_font)
 		ui["live_status_label"].autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -198,8 +209,7 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["mode_chat_btn"].text = "💬 Чат"
 		ui["mode_game_btn"].text = "🎮 Игра"
 
-	if settings_drawer and settings_drawer.is_open and font_changed:
-		settings_drawer.build_ui()
+	# Перестроение settings_drawer планируется отложенно из Main без синхронного подвисания
 
 	# 4. ПОЗИЦИОНИРОВАНИЕ
 	var is_sandbox_on: bool = ui.has("sandbox_panel") and ui["sandbox_panel"].visible

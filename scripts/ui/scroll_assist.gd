@@ -158,7 +158,7 @@ func _apply_selection_menu_style() -> void:
 	var p: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
 	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(
-		p["bg_elevated"], p["accent"], 1, 14, 8, 5, 8, 5
+		p.get("bg_panel", Color("#141b26")), p["accent"], 1, 14, 8, 5, 8, 5
 	)
 	sb.shadow_color = Color(0, 0, 0, 0.34 if dark else 0.16)
 	sb.shadow_size = 10
@@ -176,7 +176,7 @@ func _apply_selection_menu_style() -> void:
 			btn.add_theme_stylebox_override("pressed", b_hov)
 			btn.add_theme_color_override("font_color", p["text"])
 			btn.add_theme_color_override("font_hover_color", p["accent"])
-			btn.add_theme_font_size_override("font_size", 13)
+			btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 
 func _is_editable_control(ctrl: Control) -> bool:
 	if ctrl == null or not is_instance_valid(ctrl):

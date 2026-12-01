@@ -73,7 +73,7 @@ func _build_sandbox_ui() -> void:
 
 	title_label = Label.new()
 	title_label.text = "🎮 Песочница"
-	title_label.add_theme_font_size_override("font_size", 15)
+	title_label.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(1, 15))
 	title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	title_label.clip_text = true
 	title_label.custom_minimum_size = Vector2(120, 32)
@@ -83,7 +83,7 @@ func _build_sandbox_ui() -> void:
 
 	focus_hint_label = Label.new()
 	focus_hint_label.text = "Клик по игре — захват ввода · клик по полю снизу — правки"
-	focus_hint_label.add_theme_font_size_override("font_size", 12)
+	focus_hint_label.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 	focus_hint_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	focus_hint_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	focus_hint_label.clip_text = true
@@ -602,7 +602,7 @@ func _render_single_chat_card(role_label: String, raw_text: String, kind: String
 		var m_lbl: Label = Label.new()
 		m_lbl.text = meta_line
 		m_lbl.add_theme_color_override("font_color", pal["text_muted"])
-		m_lbl.add_theme_font_size_override("font_size", 12)
+		m_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 		vbox.add_child(m_lbl)
 
 	chat_list.add_child(wrap)

@@ -102,14 +102,14 @@ func _make_section_header(title_text: String, badge_text: String = "") -> HBoxCo
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl.clip_text = true
 	lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	lbl.add_theme_font_size_override("font_size", 12)
+	lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 	lbl.add_theme_color_override("font_color", pal["text_muted"])
 	h.add_child(lbl)
 
 	if badge_text != "":
 		var b_lbl: Label = Label.new()
 		b_lbl.text = badge_text
-		b_lbl.add_theme_font_size_override("font_size", 12)
+		b_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 		b_lbl.add_theme_color_override("font_color", pal["accent"])
 		h.add_child(b_lbl)
 
@@ -265,7 +265,7 @@ func refresh_list() -> void:
 			hint_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 			hint_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			hint_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			hint_btn.add_theme_font_size_override("font_size", 12)
+			hint_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 			hint_btn.add_theme_color_override("font_color", pal["text_muted"])
 			hint_btn.flat = true
 			hint_btn.pressed.connect(func():
@@ -301,37 +301,47 @@ func open_popup() -> void:
 	refresh_list()
 	visible = true
 	is_open = true
-	call_deferred("_position_popup")
+	call_deferred("_position_popup", true)
 
-func _position_popup() -> void:
+func _position_popup(animate: bool = false) -> void:
 	if not is_open:
 		return
 	var vp: Vector2 = get_viewport_rect().size
+	var kb_h: float = CommonStyle.get_virtual_keyboard_height_ui(self)
+	var top_safe: float = float(CommonStyle.get_top_safe_inset_ui(self))
 	var max_w: float = maxf(200.0, vp.x - 16.0)
 	var is_mob: bool = vp.x < 700.0
 	var pop_w: float = max_w if is_mob else minf(max_w, clampf(vp.x * 0.44, 280.0, 480.0))
-	var top_y: float = 56.0
+	var top_y: float = maxf(top_safe + 4.0, 56.0)
 	var left_x: float = 8.0
-	if current_anchor != null:
+	if current_anchor != null and is_instance_valid(current_anchor):
 		var ar: Rect2 = current_anchor.get_global_rect()
-		top_y = ar.position.y + ar.size.y + 6.0
-	if not is_mob and toggle_button != null:
+		top_y = maxf(top_safe + 4.0, ar.position.y + ar.size.y + 6.0)
+	if not is_mob and toggle_button != null and is_instance_valid(toggle_button):
 		var br: Rect2 = toggle_button.get_global_rect()
 		left_x = clampf(br.position.x, 8.0, maxf(8.0, vp.x - pop_w - 8.0))
-	var max_h: float = maxf(160.0, vp.y - top_y - 12.0)
+	var max_h: float = maxf(140.0, vp.y - kb_h - top_y - 12.0)
 	var pop_h: float = minf(max_h, 520.0)
 	global_position = Vector2(left_x, top_y)
 	size = Vector2(pop_w, pop_h)
-	if _search_edit != null:
-		_search_edit.grab_focus()
+	if animate:
+		CommonStyle.animate_popup_open(self, 10.0, 0.16)
+		if _search_edit != null and not (OS.has_feature("android") or OS.has_feature("ios")):
+			_search_edit.grab_focus()
 
 func resize_popup() -> void:
 	if is_open:
-		_position_popup()
+		_position_popup(false)
 
 func close() -> void:
-	visible = false
+	if not is_open:
+		visible = false
+		return
 	is_open = false
+	CommonStyle.animate_popup_close(self, func():
+		if not is_open:
+			visible = false
+	, 8.0, 0.12)
 
 func _input(event: InputEvent) -> void:
 	if not is_open:
@@ -340,9 +350,9 @@ func _input(event: InputEvent) -> void:
 		close()
 		get_viewport().set_input_as_handled()
 		return
-	if event is InputEventMouseButton and event.pressed:
-		var m_pos: Vector2 = (event as InputEventMouseButton).global_position
+	if CommonStyle.is_press_event(event):
+		var m_pos: Vector2 = CommonStyle.get_event_global_pos(event)
 		var in_popup: bool = get_global_rect().has_point(m_pos)
-		var in_btn: bool = toggle_button != null and toggle_button.get_global_rect().has_point(m_pos)
+		var in_btn: bool = toggle_button != null and is_instance_valid(toggle_button) and toggle_button.get_global_rect().has_point(m_pos)
 		if not in_popup and not in_btn:
 			close()
