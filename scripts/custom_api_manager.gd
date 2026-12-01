@@ -4,7 +4,7 @@ extends RefCounted
 const APIS_CONFIG_PATH: String = "user://custom_apis.json"
 const VARS_CONFIG_PATH: String = "user://device_vars.json"
 const REQUEST_TIMEOUT_SEC: float = 25.0
-const MAX_RESPONSE_BYTES: int = 524288
+const MAX_RESPONSE_BYTES: int = 4194304
 const HTTP_METHODS: Array[String] = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 
 var apis: Array[Dictionary] = []
@@ -553,7 +553,7 @@ func execute_endpoint(tree: SceneTree, api_id: String, ep_id_or_name: String, ca
 	var resolved_body: String = resolve_vars(body_str)
 
 	var has_ct: bool = false
-	var req_headers: PackedStringArray = PackedStringArray(["User-Agent: mwai-playground/0.5.3"])
+	var req_headers: PackedStringArray = PackedStringArray(["User-Agent: mwai-playground/0.5.4"])
 	var redacted_headers: Dictionary = {}
 	for hk_var in header_map.keys():
 		var hk: String = str(hk_var)

@@ -1,7 +1,7 @@
 class_name WallpaperMotifs
 extends RefCounted
 
-const TILE_SIZE: float = 420.0
+const TILE_SIZE: float = 540.0
 
 # 12 Space + 12 Nature + 12 Fantasy/RPG + 5 Micro-fillers
 const SPACE_MOTIFS: Array[String] = [
@@ -20,116 +20,114 @@ const MICRO_FILLERS: Array[String] = [
 	"micro_sparkle", "micro_ring", "micro_diamond", "micro_orbit", "micro_tri"
 ]
 
-# Парные градиенты: фон (bg_tl -> bg_mid -> bg_br) и узор (m1 -> m2 -> m3)
-# имеют общую родственную цветовую основу в разной тональности и плавно переходят в соседние гармоничные оттенки.
+# Парные градиенты (v0.5.4): более выраженный живой перелив фона и контрастный градиент узоров
 static func get_dual_palette(theme_key: String, dark: bool) -> Dictionary:
-	match theme_key:
+	var key: String = theme_key.replace("tg_", "")
+	match key:
 		"nature":
 			if dark:
-				# Тёмная природа: фон глубокий хвойно-зелёный -> тёплая умбра; узоры океанический синий -> изумруд -> нефрит
 				return {
-					"bg_tl": Color("#071a13"), "bg_tr": Color("#0e2524"),
-					"bg_mid": Color("#11231a"),
-					"bg_bl": Color("#0d1c15"), "bg_br": Color("#231810"),
-					"m1": Color("#2496c9"), "m2": Color("#24b88d"), "m3": Color("#6be09a"),
-					"dot": Color("#38bdf8")
+					"bg_tl": Color("#041c15"), "bg_tr": Color("#0b2c32"),
+					"bg_mid": Color("#0f271e"),
+					"bg_bl": Color("#082118"), "bg_br": Color("#2a190e"),
+					"m1": Color("#38bdf8"), "m2": Color("#2dd4bf"), "m3": Color("#86efac"),
+					"dot": Color("#5eead4")
 				}
 			return {
-				"bg_tl": Color("#e5f4ec"), "bg_tr": Color("#e8f3f6"),
-				"bg_mid": Color("#eff5ee"),
-				"bg_bl": Color("#ebf4ec"), "bg_br": Color("#f5ece0"),
-				"m1": Color("#0369a1"), "m2": Color("#0f8c6c"), "m3": Color("#15803d"),
+				"bg_tl": Color("#d5f0e2"), "bg_tr": Color("#d8edf5"),
+				"bg_mid": Color("#e8f4ea"),
+				"bg_bl": Color("#dff1e5"), "bg_br": Color("#f5e3cc"),
+				"m1": Color("#0369a1"), "m2": Color("#0f766e"), "m3": Color("#15803d"),
 				"dot": Color("#0284c7")
 			}
 		"fantasy":
 			if dark:
-				# Квесты: фон обсидианово-сливовый -> античная бронза; узоры сапфир -> золото -> аметист
 				return {
-					"bg_tl": Color("#100e1c"), "bg_tr": Color("#111a2a"),
-					"bg_mid": Color("#181423"),
-					"bg_bl": Color("#141222"), "bg_br": Color("#221711"),
-					"m1": Color("#60a5fa"), "m2": Color("#e8a838"), "m3": Color("#c084fc"),
-					"dot": Color("#fbbf24")
+					"bg_tl": Color("#130d26"), "bg_tr": Color("#0e1f38"),
+					"bg_mid": Color("#1c152e"),
+					"bg_bl": Color("#15112a"), "bg_br": Color("#2d190e"),
+					"m1": Color("#60a5fa"), "m2": Color("#fbbf24"), "m3": Color("#d8b4fe"),
+					"dot": Color("#fcd34d")
 				}
 			return {
-				"bg_tl": Color("#f0ecf8"), "bg_tr": Color("#ebf2fb"),
-				"bg_mid": Color("#f5f2ed"),
-				"bg_bl": Color("#f2eff7"), "bg_br": Color("#f7efe0"),
+				"bg_tl": Color("#e4dcf7"), "bg_tr": Color("#dce9fb"),
+				"bg_mid": Color("#f0ebf5"),
+				"bg_bl": Color("#e8e2f6"), "bg_br": Color("#f6e4c8"),
 				"m1": Color("#1d4ed8"), "m2": Color("#b45309"), "m3": Color("#7c3aed"),
 				"dot": Color("#d97706")
 			}
 		"ocean":
 			if dark:
 				return {
-					"bg_tl": Color("#071620"), "bg_tr": Color("#0a232d"),
-					"bg_mid": Color("#0d1d2b"),
-					"bg_bl": Color("#081924"), "bg_br": Color("#12152e"),
+					"bg_tl": Color("#041926"), "bg_tr": Color("#082c38"),
+					"bg_mid": Color("#0c2134"),
+					"bg_bl": Color("#061e2c"), "bg_br": Color("#18163a"),
 					"m1": Color("#2dd4bf"), "m2": Color("#38bdf8"), "m3": Color("#a5b4fc"),
 					"dot": Color("#5eead4")
 				}
 			return {
-				"bg_tl": Color("#e7f6f6"), "bg_tr": Color("#e8f4fb"),
-				"bg_mid": Color("#eef5fb"),
-				"bg_bl": Color("#eaf5f4"), "bg_br": Color("#eceefa"),
+				"bg_tl": Color("#d4f0f0"), "bg_tr": Color("#d8ecfa"),
+				"bg_mid": Color("#e5f1fa"),
+				"bg_bl": Color("#dcf1ef"), "bg_br": Color("#e1e3f8"),
 				"m1": Color("#0f766e"), "m2": Color("#0284c7"), "m3": Color("#4338ca"),
 				"dot": Color("#0d9488")
 			}
 		"botanical":
 			if dark:
 				return {
-					"bg_tl": Color("#0a1816"), "bg_tr": Color("#102122"),
-					"bg_mid": Color("#151c1a"),
-					"bg_bl": Color("#0f1a18"), "bg_br": Color("#231616"),
-					"m1": Color("#34d399"), "m2": Color("#38bdf8"), "m3": Color("#f59e0b"),
+					"bg_tl": Color("#071c19"), "bg_tr": Color("#0f2b2d"),
+					"bg_mid": Color("#15231f"),
+					"bg_bl": Color("#0c201d"), "bg_br": Color("#2d1815"),
+					"m1": Color("#34d399"), "m2": Color("#38bdf8"), "m3": Color("#fbbf24"),
 					"dot": Color("#6ee7b7")
 				}
 			return {
-				"bg_tl": Color("#eaf5f0"), "bg_tr": Color("#ebf4f7"),
-				"bg_mid": Color("#f3f4ef"),
-				"bg_bl": Color("#edf4ef"), "bg_br": Color("#f8eee7"),
+				"bg_tl": Color("#daf0e6"), "bg_tr": Color("#dceef4"),
+				"bg_mid": Color("#edf0e7"),
+				"bg_bl": Color("#e2f0e6"), "bg_br": Color("#f6e3d6"),
 				"m1": Color("#059669"), "m2": Color("#0284c7"), "m3": Color("#c2410c"),
 				"dot": Color("#0d9488")
 			}
 		"aurora":
 			if dark:
 				return {
-					"bg_tl": Color("#07171b"), "bg_tr": Color("#0b2229"),
-					"bg_mid": Color("#0f1929"),
-					"bg_bl": Color("#0b1922"), "bg_br": Color("#1c122c"),
-					"m1": Color("#2dd4bf"), "m2": Color("#60a5fa"), "m3": Color("#e879f9"),
+					"bg_tl": Color("#041b22"), "bg_tr": Color("#0a2a36"),
+					"bg_mid": Color("#101e36"),
+					"bg_bl": Color("#091e2b"), "bg_br": Color("#25133a"),
+					"m1": Color("#2dd4bf"), "m2": Color("#60a5fa"), "m3": Color("#f0abfc"),
 					"dot": Color("#38bdf8")
 				}
 			return {
-				"bg_tl": Color("#e9f6f5"), "bg_tr": Color("#eaf3fb"),
-				"bg_mid": Color("#eef4fa"),
-				"bg_bl": Color("#eaf4f5"), "bg_br": Color("#f5edf9"),
+				"bg_tl": Color("#d6f0ee"), "bg_tr": Color("#dcebfa"),
+				"bg_mid": Color("#e7effa"),
+				"bg_bl": Color("#dceef0"), "bg_br": Color("#eedff8"),
 				"m1": Color("#0d9488"), "m2": Color("#2563eb"), "m3": Color("#a21caf"),
 				"dot": Color("#0284c7")
 			}
 		_:
-			# space (default)
+			# space / random default
 			if dark:
 				return {
-					"bg_tl": Color("#070c1b"), "bg_tr": Color("#0d1c30"),
-					"bg_mid": Color("#10162c"),
-					"bg_bl": Color("#0b1124"), "bg_br": Color("#1d1029"),
+					"bg_tl": Color("#050c22"), "bg_tr": Color("#0c2240"),
+					"bg_mid": Color("#111a38"),
+					"bg_bl": Color("#0a122e"), "bg_br": Color("#261138"),
 					"m1": Color("#38bdf8"), "m2": Color("#818cf8"), "m3": Color("#2dd4bf"),
 					"dot": Color("#67e8f9")
 				}
 			return {
-				"bg_tl": Color("#e9f0fb"), "bg_tr": Color("#e8f4fc"),
-				"bg_mid": Color("#f1f0fa"),
-				"bg_bl": Color("#ecf0fa"), "bg_br": Color("#f5ebf8"),
+				"bg_tl": Color("#dae6fa"), "bg_tr": Color("#d6eefc"),
+				"bg_mid": Color("#e9eaf9"),
+				"bg_bl": Color("#dfe7f9"), "bg_br": Color("#f1dff7"),
 				"m1": Color("#0284c7"), "m2": Color("#4f46e5"), "m3": Color("#0d9488"),
 				"dot": Color("#6366f1")
 			}
 
 static func get_motifs_for_pattern(pat: String) -> Array[String]:
-	if pat == "tg_space":
+	if pat == "tg_space" or pat == "space":
 		return SPACE_MOTIFS
-	if pat == "tg_nature":
+	if pat == "tg_nature" or pat == "nature":
 		return NATURE_MOTIFS
-	if pat == "tg_fantasy":
+	if pat == "tg_fantasy" or pat == "fantasy":
 		return FANTASY_MOTIFS
 	var all_m: Array[String] = []
 	all_m.append_array(SPACE_MOTIFS)
@@ -137,55 +135,73 @@ static func get_motifs_for_pattern(pat: String) -> Array[String]:
 	all_m.append_array(FANTASY_MOTIFS)
 	return all_m
 
+static func _torus_dist_sq(ax: float, ay: float, bx: float, by: float) -> float:
+	var dx: float = absf(ax - bx)
+	var dy: float = absf(ay - by)
+	if dx > TILE_SIZE * 0.5:
+		dx = TILE_SIZE - dx
+	if dy > TILE_SIZE * 0.5:
+		dy = TILE_SIZE - dy
+	return dx * dx + dy * dy
+
 static func build_tile_items(motifs: Array[String], seed_val: int) -> Array[Dictionary]:
 	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
-	rng.seed = maxi(1, seed_val)
+	rng.seed = maxi(1, seed_val * 7919 + 104729)
 	var items: Array[Dictionary] = []
-	var cols: int = 7
-	var rows: int = 7
-	var cell_w: float = TILE_SIZE / float(cols)
-	var cell_h: float = TILE_SIZE / float(rows)
-	var scale_tiers: Array[float] = [0.78, 0.90, 1.02, 1.14, 1.26]
+	var placed: Array[Dictionary] = []
 
-	for r in range(rows):
-		for c in range(cols):
-			var stagger_x: float = cell_w * 0.46 if (r % 2 == 1) else 0.0
-			var jx: float = (rng.randf() - 0.5) * cell_w * 0.28
-			var jy: float = (rng.randf() - 0.5) * cell_h * 0.28
-			var px: float = fposmod(float(c) * cell_w + cell_w * 0.5 + stagger_x + jx, TILE_SIZE)
-			var py: float = fposmod(float(r) * cell_h + cell_h * 0.5 + jy, TILE_SIZE)
-			var idx: int = (r * 5 + c * 3 + rng.randi_range(0, motifs.size() - 1)) % motifs.size()
-			var tier: float = scale_tiers[(r * 2 + c + rng.randi_range(0, scale_tiers.size() - 1)) % scale_tiers.size()]
+	# Органический несеточный разброс (toroidal Poisson-like): крупные геройские мотивы + средние + мелкие + микро-акценты
+	var tiers: Array[Dictionary] = [
+		{"count": 6, "s_min": 1.44, "s_max": 1.72, "r": 50.0, "micro": false},
+		{"count": 12, "s_min": 1.06, "s_max": 1.32, "r": 38.0, "micro": false},
+		{"count": 18, "s_min": 0.78, "s_max": 1.00, "r": 29.0, "micro": false},
+		{"count": 16, "s_min": 0.60, "s_max": 0.76, "r": 22.0, "micro": false},
+		{"count": 34, "s_min": 0.52, "s_max": 0.96, "r": 14.0, "micro": true},
+	]
+
+	var motif_cursor: int = rng.randi_range(0, maxi(0, motifs.size() - 1))
+	for tier in tiers:
+		var target_cnt: int = int(tier["count"])
+		var s_min: float = float(tier["s_min"])
+		var s_max: float = float(tier["s_max"])
+		var base_r: float = float(tier["r"])
+		var is_micro: bool = bool(tier["micro"])
+		for _k in range(target_cnt):
+			var best_x: float = rng.randf() * TILE_SIZE
+			var best_y: float = rng.randf() * TILE_SIZE
+			var accepted: bool = false
+			for _attempt in range(28):
+				var cx: float = rng.randf() * TILE_SIZE
+				var cy: float = rng.randf() * TILE_SIZE
+				var ok: bool = true
+				for prev in placed:
+					var min_d: float = base_r + float(prev["r"])
+					if _torus_dist_sq(cx, cy, float(prev["x"]), float(prev["y"])) < min_d * min_d:
+						ok = false
+						break
+				if ok:
+					best_x = cx
+					best_y = cy
+					accepted = true
+					break
+			if not accepted and not is_micro:
+				continue
+			var sc: float = lerpf(s_min, s_max, rng.randf())
+			var kind: String = ""
+			if is_micro:
+				kind = MICRO_FILLERS[rng.randi_range(0, MICRO_FILLERS.size() - 1)]
+			else:
+				kind = motifs[motif_cursor % motifs.size()]
+				motif_cursor += 1 + rng.randi_range(0, 2)
+			placed.append({"x": best_x, "y": best_y, "r": base_r * 0.92})
 			items.append({
-				"kind": motifs[idx],
-				"x": px, "y": py,
-				"rot": deg_to_rad((rng.randf() - 0.5) * 44.0),
-				"scale": tier + (rng.randf() - 0.5) * 0.08,
-				"micro": false
+				"kind": kind,
+				"x": best_x,
+				"y": best_y,
+				"rot": deg_to_rad((rng.randf() - 0.5) * (96.0 if is_micro else 58.0)),
+				"scale": sc,
+				"micro": is_micro
 			})
-
-			# Interstitial micro-filler #1
-			var fx1: float = fposmod(px + cell_w * 0.50 + (rng.randf() - 0.5) * 10.0, TILE_SIZE)
-			var fy1: float = fposmod(py + cell_h * 0.48 + (rng.randf() - 0.5) * 10.0, TILE_SIZE)
-			items.append({
-				"kind": MICRO_FILLERS[(r + c + rng.randi_range(0, MICRO_FILLERS.size() - 1)) % MICRO_FILLERS.size()],
-				"x": fx1, "y": fy1,
-				"rot": deg_to_rad((rng.randf() - 0.5) * 80.0),
-				"scale": 0.62 + rng.randf() * 0.34,
-				"micro": true
-			})
-
-			# Interstitial micro-filler #2
-			if (r + c) % 2 == 0:
-				var fx2: float = fposmod(px - cell_w * 0.44 + (rng.randf() - 0.5) * 8.0, TILE_SIZE)
-				var fy2: float = fposmod(py + cell_h * 0.46 + (rng.randf() - 0.5) * 8.0, TILE_SIZE)
-				items.append({
-					"kind": MICRO_FILLERS[(r * 3 + c + 2) % MICRO_FILLERS.size()],
-					"x": fx2, "y": fy2,
-					"rot": deg_to_rad((rng.randf() - 0.5) * 90.0),
-					"scale": 0.48 + rng.randf() * 0.24,
-					"micro": true
-				})
 	return items
 
 static func sample_motif_gradient(pal: Dictionary, t: float) -> Color:

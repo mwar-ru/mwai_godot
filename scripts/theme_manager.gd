@@ -12,6 +12,9 @@ const BG_PATTERNS: Array[String] = ["hex", "tg_space", "tg_nature", "tg_fantasy"
 static var current_mode: int = ThemeMode.SYSTEM
 static var ui_scale_landscape: float = 1.0
 static var ui_scale_portrait: float = 1.0
+static var top_inset_portrait: bool = false
+static var top_inset_landscape: bool = false
+static var last_font_size: int = 16
 static var bg_pattern: String = "hex"
 static var bg_random_seed: int = 1
 static var _resolved_dark: bool = true
@@ -57,6 +60,8 @@ static func load_prefs() -> void:
 			current_mode = saved
 		ui_scale_landscape = clampf(float(cfg.get_value("ui", "scale_landscape", 1.0)), UI_SCALE_MIN, UI_SCALE_MAX)
 		ui_scale_portrait = clampf(float(cfg.get_value("ui", "scale_portrait", 1.0)), UI_SCALE_MIN, UI_SCALE_MAX)
+		top_inset_portrait = bool(cfg.get_value("ui", "top_inset_portrait", false))
+		top_inset_landscape = bool(cfg.get_value("ui", "top_inset_landscape", false))
 		var saved_pat: String = str(cfg.get_value("ui", "bg_pattern_v2", "hex"))
 		if BG_PATTERNS.has(saved_pat):
 			bg_pattern = saved_pat
@@ -68,9 +73,19 @@ static func save_prefs() -> void:
 	cfg.set_value("theme", "mode", current_mode)
 	cfg.set_value("ui", "scale_landscape", snappedf(ui_scale_landscape, 0.01))
 	cfg.set_value("ui", "scale_portrait", snappedf(ui_scale_portrait, 0.01))
+	cfg.set_value("ui", "top_inset_portrait", top_inset_portrait)
+	cfg.set_value("ui", "top_inset_landscape", top_inset_landscape)
 	cfg.set_value("ui", "bg_pattern_v2", bg_pattern)
 	cfg.set_value("ui", "bg_random_seed", bg_random_seed)
 	cfg.save(PREFS_PATH)
+
+static func set_top_inset_portrait(enabled: bool) -> void:
+	top_inset_portrait = enabled
+	save_prefs()
+
+static func set_top_inset_landscape(enabled: bool) -> void:
+	top_inset_landscape = enabled
+	save_prefs()
 
 static func set_bg_pattern(pat: String) -> void:
 	if BG_PATTERNS.has(pat):
@@ -161,6 +176,7 @@ static func get_palette() -> Dictionary:
 
 static func create_theme(font_size: int = 16) -> Theme:
 	refresh_system_theme()
+	last_font_size = font_size
 	var p: Dictionary = get_palette()
 	var th: Theme = Theme.new()
 	th.default_font_size = font_size
@@ -188,17 +204,7 @@ static func create_theme(font_size: int = 16) -> Theme:
 	th.set_color("font_readonly_color", "CodeEdit", p["text"])
 	th.set_color("title_color", "Window", p["text"])
 
-	var sb_panel: StyleBoxFlat = StyleBoxFlat.new()
-	sb_panel.bg_color = p["bg_panel"]
-	sb_panel.border_color = p["border"]
-	sb_panel.set_border_width_all(1)
-	sb_panel.set_corner_radius_all(12)
-	sb_panel.content_margin_left = 12
-	sb_panel.content_margin_right = 12
-	sb_panel.content_margin_top = 10
-	sb_panel.content_margin_bottom = 10
-	sb_panel.shadow_color = Color(0, 0, 0, 0.08)
-	sb_panel.shadow_size = 2
+	var sb_panel: StyleBoxFlat = CommonStyle.make_flat_stylebox(p["bg_panel"], p["border"], 1, 11, 10, 7, 2, 0.08)
 	th.set_stylebox("panel", "PanelContainer", sb_panel)
 	th.set_stylebox("embedded_border", "Window", sb_panel)
 
@@ -207,13 +213,7 @@ static func create_theme(font_size: int = 16) -> Theme:
 	sb_popup.shadow_size = 6
 	th.set_stylebox("panel", "PopupMenu", sb_popup)
 
-	var sb_popup_hover: StyleBoxFlat = StyleBoxFlat.new()
-	sb_popup_hover.bg_color = p["bg_hover"]
-	sb_popup_hover.set_corner_radius_all(8)
-	sb_popup_hover.content_margin_left = 8
-	sb_popup_hover.content_margin_right = 8
-	sb_popup_hover.content_margin_top = 4
-	sb_popup_hover.content_margin_bottom = 4
+	var sb_popup_hover: StyleBoxFlat = CommonStyle.make_flat_stylebox(p["bg_hover"], Color(0, 0, 0, 0), 0, 8, 8, 4)
 	th.set_stylebox("hover", "PopupMenu", sb_popup_hover)
 
 	var sb_sep: StyleBoxLine = StyleBoxLine.new()
@@ -222,15 +222,7 @@ static func create_theme(font_size: int = 16) -> Theme:
 	th.set_stylebox("separator", "PopupMenu", sb_sep)
 	th.set_stylebox("separator", "HSeparator", sb_sep)
 
-	var sb_btn: StyleBoxFlat = StyleBoxFlat.new()
-	sb_btn.bg_color = p["bg_subtle"]
-	sb_btn.border_color = p["border"]
-	sb_btn.set_border_width_all(1)
-	sb_btn.set_corner_radius_all(10)
-	sb_btn.content_margin_left = 14
-	sb_btn.content_margin_right = 14
-	sb_btn.content_margin_top = 8
-	sb_btn.content_margin_bottom = 8
+	var sb_btn: StyleBoxFlat = CommonStyle.make_flat_stylebox(p["bg_subtle"], p["border"], 1, 9, 10, 4)
 	th.set_stylebox("normal", "Button", sb_btn)
 	th.set_stylebox("normal", "OptionButton", sb_btn)
 	th.set_stylebox("normal", "MenuButton", sb_btn)
@@ -243,10 +235,7 @@ static func create_theme(font_size: int = 16) -> Theme:
 	th.set_stylebox("hover", "MenuButton", sb_btn_hover)
 
 	var sb_btn_pressed: StyleBoxFlat = sb_btn_hover.duplicate() as StyleBoxFlat
-	sb_btn_pressed.border_width_left = 2
-	sb_btn_pressed.border_width_right = 2
-	sb_btn_pressed.border_width_top = 2
-	sb_btn_pressed.border_width_bottom = 2
+	sb_btn_pressed.set_border_width_all(2)
 	th.set_stylebox("pressed", "Button", sb_btn_pressed)
 	th.set_stylebox("pressed", "OptionButton", sb_btn_pressed)
 
@@ -255,12 +244,7 @@ static func create_theme(font_size: int = 16) -> Theme:
 	sb_btn_disabled.bg_color = Color(subtle_col, 0.55)
 	th.set_stylebox("disabled", "Button", sb_btn_disabled)
 
-	var sb_check: StyleBoxFlat = StyleBoxFlat.new()
-	sb_check.bg_color = Color(0, 0, 0, 0)
-	sb_check.content_margin_left = 4
-	sb_check.content_margin_right = 4
-	sb_check.content_margin_top = 4
-	sb_check.content_margin_bottom = 4
+	var sb_check: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 0, 0, 4, 3)
 	for chk_ctrl in ["CheckBox", "CheckButton"]:
 		th.set_stylebox("normal", chk_ctrl, sb_check)
 		th.set_stylebox("hover", chk_ctrl, sb_check)
@@ -268,15 +252,7 @@ static func create_theme(font_size: int = 16) -> Theme:
 		th.set_stylebox("hover_pressed", chk_ctrl, sb_check)
 		th.set_stylebox("focus", chk_ctrl, sb_check)
 
-	var sb_input: StyleBoxFlat = StyleBoxFlat.new()
-	sb_input.bg_color = p["bg_canvas"]
-	sb_input.border_color = p["border"]
-	sb_input.set_border_width_all(1)
-	sb_input.set_corner_radius_all(12)
-	sb_input.content_margin_left = 14
-	sb_input.content_margin_right = 14
-	sb_input.content_margin_top = 9
-	sb_input.content_margin_bottom = 9
+	var sb_input: StyleBoxFlat = CommonStyle.make_flat_stylebox(p["bg_canvas"], p["border"], 1, 11, 10, 6)
 	th.set_stylebox("normal", "LineEdit", sb_input)
 	th.set_stylebox("normal", "TextEdit", sb_input)
 	th.set_stylebox("normal", "CodeEdit", sb_input)

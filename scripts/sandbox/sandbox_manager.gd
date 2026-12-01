@@ -37,6 +37,7 @@ var btn_tab_chat: Button
 var btn_tab_code: Button
 var btn_save: Button
 var btn_copy: Button
+var btn_find: Button
 var btn_restart: Button
 var btn_close: Button
 
@@ -121,6 +122,17 @@ func _build_sandbox_ui() -> void:
 	btn_copy.custom_minimum_size = Vector2(36, 34)
 	btn_copy.pressed.connect(copy_current_content)
 	top_bar.add_child(btn_copy)
+
+	btn_find = Button.new()
+	btn_find.text = "🔍"
+	btn_find.focus_mode = Control.FOCUS_NONE
+	btn_find.tooltip_text = "Поиск по окну (Ctrl+F)"
+	btn_find.custom_minimum_size = Vector2(36, 34)
+	btn_find.pressed.connect(func():
+		if parent_control != null and parent_control.has_method("open_find_in_page"):
+			parent_control.call("open_find_in_page")
+	)
+	top_bar.add_child(btn_find)
 
 	btn_save = Button.new()
 	btn_save.text = "💾"
@@ -228,6 +240,17 @@ func _build_sandbox_ui() -> void:
 					code_copy_btn.text = "📋 Копировать код"
 	)
 	code_hdr.add_child(code_copy_btn)
+
+	var code_find_btn: Button = Button.new()
+	code_find_btn.text = "🔍"
+	code_find_btn.focus_mode = Control.FOCUS_NONE
+	code_find_btn.tooltip_text = "Поиск по коду (Ctrl+F)"
+	code_find_btn.custom_minimum_size = Vector2(36, 32)
+	code_find_btn.pressed.connect(func():
+		if parent_control != null and parent_control.has_method("open_find_in_page"):
+			parent_control.call("open_find_in_page")
+	)
+	code_hdr.add_child(code_find_btn)
 	code_view_box.add_child(code_hdr)
 
 	code_text_edit = CodeEdit.new()
@@ -640,9 +663,25 @@ func _collect_control_bounds(node: Node, offset: Vector2, bounds: Array) -> void
 			if not (c is ScrollContainer):
 				_collect_control_bounds(c, offset + c.position, bounds)
 
+func _fix_occluding_bg_children(inst: Control) -> void:
+	if inst == null or not is_instance_valid(inst):
+		return
+	if not inst.has_method("_draw"):
+		return
+	var inst_sz: Vector2 = inst.size
+	for ch in inst.get_children():
+		if ch is ColorRect:
+			var cr: ColorRect = ch as ColorRect
+			var covers_anchors: bool = cr.anchor_right - cr.anchor_left >= 0.85 and cr.anchor_bottom - cr.anchor_top >= 0.85
+			var covers_size: bool = inst_sz.x > 40.0 and inst_sz.y > 40.0 and cr.size.x >= inst_sz.x * 0.82 and cr.size.y >= inst_sz.y * 0.82
+			if (covers_anchors or covers_size) and cr.z_index <= 0:
+				cr.show_behind_parent = true
+				cr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
 func _fit_game_to_mount() -> void:
 	if current_game_instance == null or not is_instance_valid(current_game_instance):
 		return
+	_fix_occluding_bg_children(current_game_instance)
 	if game_mount == null or not is_instance_valid(game_mount) or not game_mount.is_visible_in_tree():
 		return
 	var avail: Vector2 = game_mount.size
@@ -766,7 +805,7 @@ func start_new_game(user_prompt: String) -> void:
 	system_prompt += "   - Массивы и словари: [] и {}, НЕ Array.new() и НЕ Dictionary.new(), НЕ Array[Array[int]] (пиши var grid: Array = []).\n"
 	system_prompt += "   - НЕ затеняй свойства Control (size, position, name, scale, rotation, visible, theme) — называй переменные board_size, player_pos, cell_size.\n"
 	system_prompt += "   - Кнопка — это Button.new() с focus_mode = Control.FOCUS_NONE (у PanelContainer нет pressed и нет text!).\n"
-	system_prompt += "4. Графика в 2D-аркадах (Змейка, Арканоид, Тетрис и т.д.): рисуй прямо в func _draw() корневого Control через draw_rect, draw_circle, draw_line и вызывай queue_redraw() в _process(delta). Если рисуешь на дочернем Control через board.draw.connect(...), вызывай именно board.queue_redraw() (НИКОГДА не рисуй на дочернем узле из self._draw()!). Не задавай фиксированные ширины вроде Vector2(800, 50) — используй size_flags_horizontal = Control.SIZE_EXPAND_FILL. Текст HUD/счёт делай обычными Label сверху!\n"
+	system_prompt += "4. Графика в 2D-аркадах (Змейка, Арканоид, Тетрис и т.д.): если рисуешь поле в func _draw() корневого Control, НИКОГДА не добавляй полноэкранный дочерний ColorRect или PanelContainer (дочерние узлы в Godot рисуются ПОВЕРХ _draw() родителя и полностью закрывают игру на Android!). Рисуй фон прямо первой строкой _draw() через draw_rect(Rect2(Vector2.ZERO, size), Color(...)) ЛИБО вынеси рисование на дочерний board: Control с board.draw.connect(...) и вызывай board.queue_redraw(). НЕ задавай широкие custom_minimum_size вроде Vector2(400, 60) — используй size_flags_horizontal = Control.SIZE_EXPAND_FILL, чтобы игра идеально помещалась на узком экране смартфона!\n"
 	system_prompt += "5. Обязательно добавь понятный HUD (счёт/статус), экран победы/поражения и рабочую кнопку «Заново».\n\n"
 	system_prompt += "ШАБЛОН A (настольная игра / сетка на Button):\n"
 	system_prompt += "```gdscript\n"
@@ -1176,6 +1215,7 @@ func _compile_and_run(code: String, silent: bool = false) -> void:
 	current_game_instance.size = play_sz
 
 	game_mount.add_child(current_game_instance)
+	_fix_occluding_bg_children(current_game_instance)
 	call_deferred("_fit_game_to_mount_async")
 	auto_repair_attempts = 0
 	if not silent:

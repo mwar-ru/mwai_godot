@@ -142,68 +142,61 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["narrative_box"].add_theme_font_size_override("italics_font_size", current_font_size)
 		ui["narrative_box"].add_theme_font_size_override("bold_italics_font_size", current_font_size)
 		ui["narrative_box"].add_theme_font_size_override("mono_font_size", current_font_size)
-		on_rebuild_narrative.call()
+		on_rebuild_narrative.call_deferred()
 
-	# 3. ПРОПОРЦИОНАЛЬНАЯ ВЫСОТА ЭЛЕМЕНТОВ С УЧЁТОМ ui_pixel_mult
-	var raw_btn_h: float = (42.0 if is_touch_os else 36.0) if is_mobile_view else 34.0
+	# 3. КОМПАКТНАЯ ВЫСОТА ЭЛЕМЕНТОВ ВЕРХНЕЙ ПАНЕЛИ И ПОЛЯ ВВОДА
+	var raw_btn_h: float = (34.0 if is_touch_os else 30.0) if is_mobile_view else 28.0
 	var base_btn_h: float = roundf(raw_btn_h * ui_pixel_mult)
-	if absf(base_btn_h - _last_btn_h) > 0.5:
+	var compact_font: int = maxi(11, current_font_size - 2)
+	if absf(base_btn_h - _last_btn_h) > 0.5 or font_changed:
 		_last_btn_h = base_btn_h
 		var pad_h: float = roundf(6.0 * ui_pixel_mult)
-		ui["smart_bar_button"].custom_minimum_size.y = base_btn_h + roundf(2.0 * ui_pixel_mult)
+		ui["smart_bar_button"].custom_minimum_size.y = base_btn_h
 		ui["mode_chat_btn"].custom_minimum_size.y = base_btn_h
 		ui["mode_game_btn"].custom_minimum_size.y = base_btn_h
-		if ui.has("fast_mode_btn"):
-			ui["fast_mode_btn"].custom_minimum_size.y = base_btn_h
-		if ui.has("vendors_btn"):
-			ui["vendors_btn"].custom_minimum_size.y = base_btn_h
-		if ui.has("mcp_btn"):
-			ui["mcp_btn"].custom_minimum_size.y = base_btn_h
 		if ui.has("settings_btn"):
 			ui["settings_btn"].custom_minimum_size.y = base_btn_h
-		if ui.has("theme_btn"):
-			ui["theme_btn"].custom_minimum_size.y = base_btn_h
-		ui["input_text_edit"].custom_minimum_size.y = base_btn_h + pad_h
+		ui["input_text_edit"].custom_minimum_size.y = base_btn_h + pad_h + roundf(4.0 * ui_pixel_mult)
 		ui["send_button"].custom_minimum_size.y = base_btn_h + pad_h
 		ui["send_button"].custom_minimum_size.x = base_btn_h + pad_h
 
-	# Адаптация ширин кнопок без жёстких переполнений при сужении окна
-	var icon_w: float = roundf(36.0 * ui_pixel_mult)
+	# Компактный шрифт и перенос до 3 строк без обрезки для модели и статусов
+	ui["smart_bar_button"].add_theme_font_size_override("font_size", compact_font)
+	ui["smart_bar_button"].autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ui["smart_bar_button"].clip_text = false
+	ui["mode_chat_btn"].add_theme_font_size_override("font_size", maxi(11, current_font_size - 1))
+	ui["mode_game_btn"].add_theme_font_size_override("font_size", maxi(11, current_font_size - 1))
+	if ui.has("live_status_label"):
+		ui["live_status_label"].add_theme_font_size_override("font_size", compact_font)
+		ui["live_status_label"].autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		ui["live_status_label"].clip_text = false
+		ui["live_status_label"].max_lines_visible = 3
+	if ui.has("sb_update_status"):
+		ui["sb_update_status"].add_theme_font_size_override("font_size", compact_font)
+		ui["sb_update_status"].autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		ui["sb_update_status"].clip_text = false
+	if ui.has("sb_bg_status"):
+		ui["sb_bg_status"].add_theme_font_size_override("font_size", compact_font)
+		ui["sb_bg_status"].autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		ui["sb_bg_status"].clip_text = false
+		ui["sb_bg_status"].max_lines_visible = 3
+
+	# Адаптация ширин без переполнения при любом масштабе (даже 160% на узких экранах)
+	var icon_w: float = roundf(32.0 * ui_pixel_mult)
 	ui["mode_chat_btn"].custom_minimum_size.x = 0.0
 	ui["mode_game_btn"].custom_minimum_size.x = 0.0
-	ui["smart_bar_button"].custom_minimum_size.x = roundf((110.0 if is_compact_bar else 150.0) * ui_pixel_mult)
-	if ui.has("fast_mode_btn"):
-		ui["fast_mode_btn"].custom_minimum_size.x = 0.0
-	if ui.has("web_search_btn"):
-		ui["web_search_btn"].custom_minimum_size = Vector2(0.0, base_btn_h)
+	ui["smart_bar_button"].custom_minimum_size.x = minf(roundf((96.0 if is_compact_bar else 130.0) * ui_pixel_mult), maxf(80.0, vp.x * 0.42))
+	if ui.has("settings_btn"):
+		ui["settings_btn"].custom_minimum_size.x = icon_w
+	for hidden_key in ["vendors_btn", "mcp_btn", "theme_btn", "fast_mode_btn", "web_search_btn"]:
+		if ui.has(hidden_key):
+			ui[hidden_key].visible = false
 	if is_compact_bar:
-		ui["mode_chat_btn"].text = "💬" if logical_vp_x < 520.0 else "💬 Чат"
-		ui["mode_game_btn"].text = "🎮" if logical_vp_x < 520.0 else "🎮 Игра"
-		if ui.has("vendors_btn"):
-			ui["vendors_btn"].custom_minimum_size.x = icon_w
-			ui["vendors_btn"].text = "🔌"
-		if ui.has("mcp_btn"):
-			ui["mcp_btn"].custom_minimum_size.x = icon_w
-			ui["mcp_btn"].text = "🧩"
-		if ui.has("settings_btn"):
-			ui["settings_btn"].custom_minimum_size.x = icon_w
-		if ui.has("theme_btn"):
-			ui["theme_btn"].custom_minimum_size.x = icon_w
-			ui["theme_btn"].text = ThemeManager.get_mode_label().substr(0, 2).strip_edges()
+		ui["mode_chat_btn"].text = "💬" if logical_vp_x < 460.0 else "💬 Чат"
+		ui["mode_game_btn"].text = "🎮" if logical_vp_x < 460.0 else "🎮 Игра"
 	else:
 		ui["mode_chat_btn"].text = "💬 Чат"
 		ui["mode_game_btn"].text = "🎮 Игра"
-		if ui.has("vendors_btn"):
-			ui["vendors_btn"].custom_minimum_size.x = 0.0
-			ui["vendors_btn"].text = "🔌 Провайдеры"
-		if ui.has("mcp_btn"):
-			ui["mcp_btn"].custom_minimum_size.x = 0.0
-			ui["mcp_btn"].text = "🧩 MCP"
-		if ui.has("settings_btn"):
-			ui["settings_btn"].custom_minimum_size.x = icon_w
-		if ui.has("theme_btn"):
-			ui["theme_btn"].custom_minimum_size.x = 0.0
-			ui["theme_btn"].text = ThemeManager.get_mode_label()
 
 	if settings_drawer and settings_drawer.is_open and font_changed:
 		settings_drawer.build_ui()
@@ -214,10 +207,11 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 	if is_mobile_view:
 		ui["desktop_right_vbox"].visible = false
 		ui["mobile_top_row"].visible = is_game
-		var margin_w: float = roundf(16.0 * ui_pixel_mult)
-		var sep_w: float = roundf(8.0 * ui_pixel_mult)
-		var half_w: int = int(maxf(80.0 * ui_pixel_mult, (vp.x - margin_w - sep_w) * 0.5))
-		var top_h: float = maxf(MIN_TOP_BLOCK_HEIGHT * ui_pixel_mult, float(half_w))
+		var margin_w: float = 16.0
+		var sep_w: float = 8.0
+		var max_half: float = maxf(100.0, (vp.x - margin_w - sep_w) * 0.5)
+		var half_w: int = int(clampf(max_half, 96.0, max_half))
+		var top_h: float = clampf(float(half_w), 130.0, maxf(150.0, vp.y * 0.34))
 		ui["mobile_top_row"].custom_minimum_size = Vector2(0, top_h)
 		ui["map_panel"].custom_minimum_size = Vector2(half_w, top_h)
 		ui["map_panel"].size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -226,15 +220,16 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["char_panel"].size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		ui["char_panel"].size_flags_vertical = Control.SIZE_EXPAND_FILL
 	else:
-		var right_w: int = int(clampf(vp.x * 0.27, 220.0 * ui_pixel_mult, 380.0 * ui_pixel_mult))
-		var map_h: int = int(clampf(vp.y * 0.34, 180.0 * ui_pixel_mult, 320.0 * ui_pixel_mult))
+		var max_right_w: float = maxf(190.0, minf(380.0 * ui_pixel_mult, vp.x * 0.36))
+		var right_w: int = int(clampf(vp.x * 0.27, 190.0, max_right_w))
+		var map_h: int = int(clampf(vp.y * 0.34, 150.0, minf(320.0 * ui_pixel_mult, vp.y * 0.42)))
 		ui["mobile_top_row"].visible = false
 		ui["desktop_right_vbox"].visible = is_game
 		ui["desktop_right_vbox"].custom_minimum_size = Vector2(right_w, 0)
 		ui["map_panel"].custom_minimum_size = Vector2(right_w, map_h)
 		ui["char_panel"].custom_minimum_size = Vector2(0, 0)
 		ui["char_panel"].size_flags_vertical = Control.SIZE_EXPAND_FILL
-		ui["desktop_split"].split_offset = int(vp.x - right_w - roundf(36.0 * ui_pixel_mult))
+		ui["desktop_split"].split_offset = int(maxf(220.0, vp.x - right_w - 28.0))
 
 	update_choices_scroll_height()
 	update_setting_input_height()
@@ -285,27 +280,16 @@ func _style_mode_btn(btn: Button, active: bool) -> void:
 		return
 	btn.modulate = Color.WHITE
 	var pal: Dictionary = ThemeManager.get_palette()
-	var sb: StyleBoxFlat = StyleBoxFlat.new()
-	sb.set_corner_radius_all(10)
-	sb.content_margin_left = 12
-	sb.content_margin_right = 12
-	sb.content_margin_top = 6
-	sb.content_margin_bottom = 6
-	if active:
-		var ac: Color = pal["accent"]
-		sb.bg_color = Color(ac.r, ac.g, ac.b, 0.16 if ThemeManager.is_dark() else 0.12)
-		sb.border_color = ac
-		sb.set_border_width_all(2)
-		btn.add_theme_color_override("font_color", ac)
-		btn.add_theme_color_override("font_hover_color", ac)
-		btn.add_theme_color_override("font_pressed_color", ac)
-	else:
-		sb.bg_color = pal["bg_subtle"]
-		sb.border_color = pal["border"]
-		sb.set_border_width_all(1)
-		btn.add_theme_color_override("font_color", pal["text_muted"])
-		btn.add_theme_color_override("font_hover_color", pal["text"])
-		btn.add_theme_color_override("font_pressed_color", pal["text"])
+	var ac: Color = pal["accent"]
+	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(
+		Color(ac.r, ac.g, ac.b, 0.16 if ThemeManager.is_dark() else 0.12) if active else pal["bg_subtle"],
+		ac if active else pal["border"],
+		2 if active else 1,
+		8, 9, 4
+	)
+	btn.add_theme_color_override("font_color", ac if active else pal["text_muted"])
+	btn.add_theme_color_override("font_hover_color", ac if active else pal["text"])
+	btn.add_theme_color_override("font_pressed_color", ac if active else pal["text"])
 	btn.add_theme_stylebox_override("normal", sb)
 	var hv: StyleBoxFlat = sb.duplicate() as StyleBoxFlat
 	hv.bg_color = pal["bg_hover"]
@@ -338,11 +322,12 @@ func apply_mode_visibility(mode: String, is_generating: bool, quest_active: bool
 	else:
 		ui["mobile_top_row"].visible = false
 		ui["desktop_right_vbox"].visible = show_rpg_panels
+	var send_hint: String = "(нажмите ✈)" if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD) else "(Ctrl+Enter — отправить, Enter — новая строка)"
 	if show_sandbox:
-		ui["input_text_edit"].placeholder_text = "Внести правку в игру песочницы... (Enter — отправить)"
+		ui["input_text_edit"].placeholder_text = "Внести правку в игру песочницы... " + send_hint
 	elif is_game:
-		ui["input_text_edit"].placeholder_text = "Ваше действие в квесте... (Enter — отправить)"
+		ui["input_text_edit"].placeholder_text = "Ваше действие в квесте... " + send_hint
 	else:
-		ui["input_text_edit"].placeholder_text = "Введите сообщение ассистенту... (Enter — отправить)"
+		ui["input_text_edit"].placeholder_text = "Введите сообщение ассистенту... " + send_hint
 	if show_welcome:
 		update_setting_input_height()

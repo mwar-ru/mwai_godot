@@ -1,7 +1,7 @@
 class_name McpAgentController
 extends Node
 
-const MAX_STEPS: int = 8
+const MAX_STEPS: int = 10
 
 var host: Control
 var ui: Dictionary = {}
@@ -34,6 +34,7 @@ var _banner: PanelContainer = null
 var _label: Label = null
 var _continue_btn: Button = null
 var _cancel_btn: Button = null
+var result_processor: ToolResultProcessor = ToolResultProcessor.new()
 
 func setup(
 	p_host: Control,
@@ -210,9 +211,15 @@ func set_banner_visible_for_mode(mode: String) -> void:
 	if _banner != null:
 		_banner.visible = (_paused and mode == "chat")
 
+func clear_result_buffer() -> void:
+	if result_processor != null:
+		result_processor.clear()
+
 func start_chat(user_text: String, user_ts: String) -> void:
 	if _paused:
 		clear_paused_state()
+	if story != null and story.chat_story_log.is_empty():
+		clear_result_buffer()
 	_active = true
 	_paused = false
 	_step = 0
@@ -240,6 +247,8 @@ func start_chat(user_text: String, user_ts: String) -> void:
 		var ap: String = custom_api_manager.build_agent_system_prompt()
 		if ap != "":
 			tool_prompts.append(ap)
+	if not tool_prompts.is_empty():
+		tool_prompts.append(ToolResultProcessor.build_system_prompt())
 
 	var sys_prompt: String = "Ты — толковый AI-ассистент. Отвечай на языке пользователя, используй Markdown и блоки кода с указанием языка.\n\n" + "\n\n".join(tool_prompts)
 	_messages.append({"role": "system", "content": sys_prompt})
@@ -270,6 +279,32 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 		var tool_name: String = str(call_item.get("tool", "")).strip_edges()
 		var args_var: Variant = call_item.get("arguments", {})
 		var args_dict: Dictionary = args_var if args_var is Dictionary else {}
+		var extract_var: Variant = call_item.get("extract", {})
+		var extract_dict: Dictionary = extract_var if extract_var is Dictionary else {}
+
+		if ToolResultProcessor.is_local_data_call(srv_id, tool_name):
+			var clean_local: String = "list_results" if tool_name.to_lower() == "list_results" else "query_result"
+			ui["live_status_label"].text = "⚙️ Локальный фильтр: %s..." % clean_local
+			var l_t0: int = Time.get_ticks_msec()
+			var l_res: Dictionary = result_processor.execute_local_call(clean_local, args_dict)
+			var l_dt: int = maxi(1, Time.get_ticks_msec() - l_t0)
+			var l_err: bool = bool(l_res.get("is_error", false))
+			if l_err:
+				had_errors = true
+			var l_out: String = str(l_res.get("output", "")).strip_edges()
+			_traces.append({
+				"server_name": "⚙️ Локальный фильтр",
+				"tool_name": clean_local,
+				"arguments": args_dict.duplicate(true),
+				"output": l_out,
+				"is_error": l_err,
+				"elapsed_ms": l_dt,
+				"expanded": false
+			})
+			results_blocks.append("Результат [Локальный фильтр / %s] (%s):\n%s" % [
+				clean_local, "ОШИБКА" if l_err else "OK", l_out
+			])
+			continue
 
 		if web_search_manager != null and web_search_manager.enabled and WebSearchManager.is_web_call(srv_id, tool_name):
 			var clean_t: String = "web_fetch" if tool_name.to_lower() == "web_fetch" else "web_search"
@@ -286,18 +321,20 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			var w_out: String = str(w_res.get("output", "")).strip_edges()
 			if w_out == "":
 				w_out = "(пустой ответ)"
+			var w_fmt: Dictionary = result_processor.format_tool_output("Веб-поиск", clean_t, w_out, w_err, extract_dict)
+			var w_trace_args: Dictionary = args_dict.duplicate(true)
+			if not extract_dict.is_empty():
+				w_trace_args["_extract"] = extract_dict.duplicate(true)
 			_traces.append({
 				"server_name": "🌐 Веб-поиск",
 				"tool_name": clean_t,
-				"arguments": args_dict.duplicate(true),
-				"output": w_out.substr(0, 6000),
+				"arguments": w_trace_args,
+				"output": str(w_fmt.get("trace_text", "")),
 				"is_error": w_err,
 				"elapsed_ms": w_dt,
 				"expanded": false
 			})
-			results_blocks.append("Результат [Веб-поиск / %s] (%s):\n%s" % [
-				clean_t, "ОШИБКА" if w_err else "OK", w_out.substr(0, 6500)
-			])
+			results_blocks.append(str(w_fmt.get("agent_text", "")))
 			continue
 
 		var is_explicit_api: bool = srv_id.begins_with("api:")
@@ -325,18 +362,20 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			if out_api == "":
 				out_api = "(пустой ответ)"
 			var req_redacted: Variant = api_res.get("redacted_request", args_dict)
+			var api_trace_args: Dictionary = (req_redacted as Dictionary).duplicate(true) if req_redacted is Dictionary else args_dict.duplicate(true)
+			if not extract_dict.is_empty():
+				api_trace_args["_extract"] = extract_dict.duplicate(true)
+			var api_fmt: Dictionary = result_processor.format_tool_output("API: " + api_name, ep_label, out_api, is_err_api, extract_dict)
 			_traces.append({
 				"server_name": "API: " + api_name,
 				"tool_name": ep_label,
-				"arguments": req_redacted if req_redacted is Dictionary else args_dict.duplicate(true),
-				"output": out_api.substr(0, 6000),
+				"arguments": api_trace_args,
+				"output": str(api_fmt.get("trace_text", "")),
 				"is_error": is_err_api,
 				"elapsed_ms": dt_api,
 				"expanded": false
 			})
-			results_blocks.append("Результат Custom API [%s / %s] (%s):\n%s" % [
-				api_name, ep_label, "ОШИБКА" if is_err_api else "OK", out_api.substr(0, 5000)
-			])
+			results_blocks.append(str(api_fmt.get("agent_text", "")))
 			continue
 
 		if matched_mcp.is_empty():
@@ -357,18 +396,20 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 		if out_text == "":
 			out_text = "(пустой ответ)"
 
+		var mcp_fmt: Dictionary = result_processor.format_tool_output(target_name, tool_name, out_text, is_err, extract_dict)
+		var mcp_trace_args: Dictionary = args_dict.duplicate(true)
+		if not extract_dict.is_empty():
+			mcp_trace_args["_extract"] = extract_dict.duplicate(true)
 		_traces.append({
 			"server_name": target_name,
 			"tool_name": tool_name,
-			"arguments": args_dict.duplicate(true),
-			"output": out_text.substr(0, 6000),
+			"arguments": mcp_trace_args,
+			"output": str(mcp_fmt.get("trace_text", "")),
 			"is_error": is_err,
 			"elapsed_ms": dt_ms,
 			"expanded": false
 		})
-		results_blocks.append("Результат MCP [%s / %s] (%s):\n%s" % [
-			target_name, tool_name, "ОШИБКА" if is_err else "OK", out_text.substr(0, 5000)
-		])
+		results_blocks.append(str(mcp_fmt.get("agent_text", "")))
 
 	_messages.append({"role": "assistant", "content": narrative})
 	var err_hint: String = " Часть вызовов завершилась ошибкой — проверь точную схему параметров инструмента (типы, enum, имена полей) перед повторным вызовом." if had_errors else ""

@@ -32,17 +32,7 @@ func _build_shell() -> void:
 		c.queue_free()
 
 	var pal: Dictionary = ThemeManager.get_palette()
-	var sb: StyleBoxFlat = StyleBoxFlat.new()
-	sb.bg_color = pal["bg_panel"]
-	sb.border_color = pal["border"]
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(12)
-	sb.shadow_color = Color(0, 0, 0, 0.35 if ThemeManager.is_dark() else 0.14)
-	sb.shadow_size = 14
-	sb.content_margin_left = 10
-	sb.content_margin_right = 10
-	sb.content_margin_top = 10
-	sb.content_margin_bottom = 10
+	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 12, 10, 10, 14, 0.35 if ThemeManager.is_dark() else 0.14)
 	add_theme_stylebox_override("panel", sb)
 
 	var root: VBoxContainer = VBoxContainer.new()
@@ -76,8 +66,11 @@ func _build_shell() -> void:
 	root.add_child(sep)
 
 	var footer_btn: Button = Button.new()
-	footer_btn.text = "🔌 Настроить провайдеров и подключить модели"
-	footer_btn.custom_minimum_size = Vector2(0, 38)
+	footer_btn.text = "🔌 Настроить провайдеров и модели"
+	footer_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	footer_btn.clip_text = true
+	footer_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	footer_btn.custom_minimum_size = Vector2(0, 34)
 	footer_btn.pressed.connect(func():
 		close()
 		open_vendors_requested.emit()
@@ -107,7 +100,9 @@ func _make_section_header(title_text: String, badge_text: String = "") -> HBoxCo
 	var lbl: Label = Label.new()
 	lbl.text = title_text
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lbl.add_theme_font_size_override("font_size", 13)
+	lbl.clip_text = true
+	lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	lbl.add_theme_font_size_override("font_size", 12)
 	lbl.add_theme_color_override("font_color", pal["text_muted"])
 	h.add_child(lbl)
 
@@ -134,8 +129,9 @@ func _make_model_row(v_dict: Dictionary, m_name: String, show_vendor_tag: bool) 
 	var m_btn: Button = Button.new()
 	m_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	m_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	m_btn.custom_minimum_size = Vector2(0, 36)
+	m_btn.custom_minimum_size = Vector2(0, 32)
 	m_btn.clip_text = true
+	m_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	var short_v: String = v_name.split("(")[0].strip_edges()
 	var is_free_m: bool = VendorManager.is_free_model(v_dict, m_name)
 	var label_txt: String = ("🆓 " + m_name) if is_free_m else m_name
@@ -267,6 +263,8 @@ func refresh_list() -> void:
 			var hint_btn: Button = Button.new()
 			hint_btn.text = "Нет загруженных моделей — загрузить в «🔌 Провайдеры»"
 			hint_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			hint_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			hint_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			hint_btn.add_theme_font_size_override("font_size", 12)
 			hint_btn.add_theme_color_override("font_color", pal["text_muted"])
 			hint_btn.flat = true
@@ -309,17 +307,19 @@ func _position_popup() -> void:
 	if not is_open:
 		return
 	var vp: Vector2 = get_viewport_rect().size
+	var max_w: float = maxf(200.0, vp.x - 16.0)
 	var is_mob: bool = vp.x < 700.0
-	var pop_w: float = vp.x - 20.0 if is_mob else clampf(vp.x * 0.40, 380.0, 500.0)
-	var top_y: float = 64.0
-	var left_x: float = 10.0
+	var pop_w: float = max_w if is_mob else minf(max_w, clampf(vp.x * 0.44, 280.0, 480.0))
+	var top_y: float = 56.0
+	var left_x: float = 8.0
 	if current_anchor != null:
 		var ar: Rect2 = current_anchor.get_global_rect()
 		top_y = ar.position.y + ar.size.y + 6.0
 	if not is_mob and toggle_button != null:
 		var br: Rect2 = toggle_button.get_global_rect()
-		left_x = clampf(br.position.x, 10.0, maxf(10.0, vp.x - pop_w - 10.0))
-	var pop_h: float = clampf(vp.y - top_y - 20.0, 260.0, 540.0)
+		left_x = clampf(br.position.x, 8.0, maxf(8.0, vp.x - pop_w - 8.0))
+	var max_h: float = maxf(160.0, vp.y - top_y - 12.0)
+	var pop_h: float = minf(max_h, 520.0)
 	global_position = Vector2(left_x, top_y)
 	size = Vector2(pop_w, pop_h)
 	if _search_edit != null:

@@ -3,7 +3,7 @@ extends RefCounted
 
 const CONFIG_PATH: String = "user://mcp_servers.json"
 const REQUEST_TIMEOUT_SEC: float = 25.0
-const MAX_RESPONSE_BYTES: int = 524288
+const MAX_RESPONSE_BYTES: int = 4194304
 const MAX_MD_BYTES: int = 262144
 
 var servers: Array[Dictionary] = []
@@ -155,7 +155,7 @@ static func fetch_markdown_source(tree: SceneTree, raw_source: String) -> Dictio
 	var target_url: String = normalize_md_url(src)
 	var headers: PackedStringArray = PackedStringArray([
 		"Accept: text/markdown, text/plain, */*",
-		"User-Agent: mwai-playground/0.5.3"
+		"User-Agent: mwai-playground/0.5.4"
 	])
 	var req: HTTPRequest = HTTPRequest.new()
 	req.accept_gzip = true
@@ -335,6 +335,7 @@ func build_agent_system_prompt() -> String:
 		fence + "mcp_call",
 		"{\"serverId\": \"<ID сервиса>\", \"tool\": \"<имя инструмента>\", \"arguments\": { ... }}",
 		fence,
+		"Опционально можно добавить поле \"extract\": {\"path\": \"...\", \"where\": {...}, \"search\": \"...\", \"fields\": [...], \"excludeFields\": [...], \"aggregate\": {...}} — система локально кодом вычленит нужный фрагмент из полного ответа без траты контекста.",
 		"",
 		"Система выполнит указанные вызовы и пришлёт сообщение [MCP_TOOL_RESULTS] с реальными ответами. После этого либо сделай следующий шаг, либо дай аккуратный итоговый ответ в Markdown.",
 		"Если инструмент вернул ошибку валидации параметров — внимательно проверь схему параметров и исправь аргументы в следующем вызове.",
@@ -349,7 +350,7 @@ func build_agent_system_prompt() -> String:
 	if not learning_ids.is_empty():
 		lines.append("")
 		lines.append("САМООБУЧЕНИЕ MCP (для сервисов: %s):" % ", ".join(learning_ids))
-		lines.append("Если в ходе работы ты выявил устойчивую рабочую практику, правильный формат параметра, неочевидное ограничение или последовательность вызовов, которой ещё нет в заметках — в самом конце ответа добавь скрытый блок:")
+		lines.append("Если в ходе работы ты выявил устойчивую рабочую практику, правильный формат параметра, структуру большого JSON-ответа и готовый шаблон \"extract\" (path/fields/excludeFields) или последовательность вызовов, которой ещё нет в заметках — в самом конце ответа добавь скрытый блок:")
 		lines.append(fence + "mcp_learn")
 		lines.append("{\"serverId\": \"<ID сервиса>\", \"note\": \"Краткое проверенное правило (1-2 предложения)\"}")
 		lines.append(fence)
@@ -424,10 +425,14 @@ func _append_parsed_call_json(raw_json: String, kind: String, calls: Array[Dicti
 		var args_var: Variant = item.get("arguments", item.get("args", item.get("params", {})))
 		var norm_args: Variant = normalize_json_numbers(args_var) if args_var is Dictionary else {}
 		var args: Dictionary = norm_args if norm_args is Dictionary else {}
+		var extract_var: Variant = item.get("extract", item.get("filter", item.get("query", {})))
+		var norm_extract: Variant = normalize_json_numbers(extract_var) if extract_var is Dictionary else {}
+		var extract_dict: Dictionary = norm_extract if norm_extract is Dictionary else {}
 		calls.append({
 			"serverId": sid,
 			"tool": t_name,
-			"arguments": args
+			"arguments": args,
+			"extract": extract_dict
 		})
 
 func _find_unfenced_call_ranges(text: String) -> Array[Dictionary]:
@@ -632,7 +637,7 @@ func _send_rpc(tree: SceneTree, url_str: String, token: String, session_id: Stri
 	var headers: PackedStringArray = PackedStringArray([
 		"Content-Type: application/json",
 		"Accept: application/json, text/event-stream",
-		"User-Agent: mwai-playground-mcp/0.5.3"
+		"User-Agent: mwai-playground-mcp/0.5.4"
 	])
 	var clean_tok: String = token.strip_edges()
 	if clean_tok != "":
@@ -724,7 +729,7 @@ func _initialize_session(tree: SceneTree, url_str: String, token: String) -> Dic
 			"capabilities": {},
 			"clientInfo": {
 				"name": "mwar's AI Playground",
-				"version": "0.5.3"
+				"version": "0.5.4"
 			}
 		}
 	})

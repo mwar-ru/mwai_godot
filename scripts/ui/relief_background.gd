@@ -19,6 +19,12 @@ func set_genre(new_genre: String) -> void:
 		queue_redraw()
 
 func refresh_theme() -> void:
+	_cached_pat = ""
+	queue_redraw()
+
+func apply_style(new_genre: String, _is_dark_flag: bool = true, _pat: String = "") -> void:
+	genre = new_genre
+	_cached_pat = ""
 	queue_redraw()
 
 func _is_tg_pattern(pat: String) -> bool:
@@ -90,11 +96,11 @@ func _draw() -> void:
 	if pat == "none":
 		return
 
-	var line_a: float = 0.21 if dark else 0.16
-	var sub_a: float = 0.12 if dark else 0.09
+	var line_a: float = 0.24 if dark else 0.19
+	var sub_a: float = 0.14 if dark else 0.11
 	var c_prim: Color = Color(pal["primary"].r, pal["primary"].g, pal["primary"].b, line_a)
 	var c_sec: Color = Color(pal["secondary"].r, pal["secondary"].g, pal["secondary"].b, sub_a)
-	var c_acc: Color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, line_a * 1.15)
+	var c_acc: Color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, line_a * 1.18)
 
 	match pat:
 		"topo":
@@ -119,10 +125,10 @@ func _draw_thematic_dual_gradient(sz: Vector2, pat: String, dark: bool) -> void:
 	_draw_gradient_quad(sz, pal["bg_tl"], pal["bg_tr"], pal["bg_mid"], pal["bg_bl"], pal["bg_br"])
 	_ensure_tile_cache(pat)
 
-	var stroke_a: float = 0.29 if dark else 0.25
-	var fill_a: float = 0.11 if dark else 0.095
+	var stroke_a: float = 0.34 if dark else 0.29
+	var fill_a: float = 0.13 if dark else 0.11
 	var dot_base: Color = pal["dot"]
-	var dot_c: Color = Color(dot_base.r, dot_base.g, dot_base.b, stroke_a * 1.1)
+	var dot_c: Color = Color(dot_base.r, dot_base.g, dot_base.b, stroke_a * 1.15)
 
 	var ts: float = WallpaperMotifs.TILE_SIZE
 	var tiles_x: int = int(ceilf(sz.x / ts)) + 1
@@ -135,10 +141,10 @@ func _draw_thematic_dual_gradient(sz: Vector2, pat: String, dark: bool) -> void:
 			var oy: float = float(ty) * ts
 			for item in _cached_items:
 				var pos: Vector2 = Vector2(ox + float(item["x"]), oy + float(item["y"]))
-				if pos.x < -30.0 or pos.y < -30.0 or pos.x > sz.x + 30.0 or pos.y > sz.y + 30.0:
+				if pos.x < -56.0 or pos.y < -56.0 or pos.x > sz.x + 56.0 or pos.y > sz.y + 56.0:
 					continue
-				# Плавный диагональный градиент самого слоя узоров (отличный от градиента фона)
-				var grad_t: float = clampf((pos.x + pos.y) * inv_diag, 0.0, 1.0)
+				# Усиленный диагональный градиент слоя узоров (контрастный парный переход к фону)
+				var grad_t: float = clampf((pos.x * 0.85 + pos.y * 1.15) * inv_diag, 0.0, 1.0)
 				var base_m: Color = WallpaperMotifs.sample_motif_gradient(pal, grad_t)
 				var sc_col: Color = Color(base_m.r, base_m.g, base_m.b, stroke_a)
 				var fl_col: Color = Color(base_m.r, base_m.g, base_m.b, fill_a)
@@ -155,14 +161,14 @@ func _draw_thematic_dual_gradient(sz: Vector2, pat: String, dark: bool) -> void:
 
 func _draw_hex_gradient(sz: Vector2, dark: bool) -> void:
 	if dark:
-		_draw_gradient_quad(sz, Color("#0a1322"), Color("#0d1c27"), Color("#0f1826"), Color("#0c1321"), Color("#13152c"))
+		_draw_gradient_quad(sz, Color("#081934"), Color("#0b2b3a"), Color("#101e34"), Color("#0c162b"), Color("#201542"))
 	else:
-		_draw_gradient_quad(sz, Color("#e8f2fc"), Color("#eaf6f4"), Color("#f2f6fa"), Color("#edf2f9"), Color("#eeeffa"))
+		_draw_gradient_quad(sz, Color("#cfe5fb"), Color("#cdf0ea"), Color("#e8f0f9"), Color("#dde9f8"), Color("#e2defa"))
 
 	var g1: Color = Color("#38bdf8") if dark else Color("#2563eb")
 	var g2: Color = Color("#34d399") if dark else Color("#0d9488")
-	var g3: Color = Color("#818cf8") if dark else Color("#6366f1")
-	var stroke_a: float = 0.22 if dark else 0.18
+	var g3: Color = Color("#a78bfa") if dark else Color("#6366f1")
+	var stroke_a: float = 0.27 if dark else 0.22
 	var r: float = 28.0
 	var dx: float = r * 1.5
 	var dy: float = r * sqrt(3.0)

@@ -17,6 +17,7 @@ var custom_api_manager: CustomApiManager
 var web_search_manager: WebSearchManager
 
 var scroll_assist: ScrollAssist
+var find_bar: FindInPageBar
 var mcp_agent: McpAgentController
 
 var ui: Dictionary = {}
@@ -31,6 +32,9 @@ var _current_genre: String = "scifi"
 var _pending_update_info: Dictionary = {}
 var _is_update_downloading: bool = false
 var _pending_user_timestamp: String = ""
+var _resize_timer: Timer = null
+var _last_win_size: Vector2i = Vector2i.ZERO
+var _pending_resize_force: bool = false
 
 func _log_step(msg: String) -> void:
 	var logger: Node = get_node_or_null("/root/AppLogger")
@@ -104,14 +108,29 @@ func _ready() -> void:
 	session_manager.sandbox_game_loaded.connect(_on_sandbox_game_loaded)
 	session_manager.toast_requested.connect(show_toast)
 
+	_resize_timer = Timer.new()
+	_resize_timer.one_shot = true
+	_resize_timer.wait_time = 0.08
+	_resize_timer.timeout.connect(_apply_debounced_resize)
+	add_child(_resize_timer)
+
 	settings_drawer = SettingsDrawer.new()
 	add_child(settings_drawer)
 	settings_drawer.setup(api, vendor_manager)
+	settings_drawer.set_mcp_managers(mcp_manager, custom_api_manager)
 	web_search_manager.enabled = settings_drawer.web_search_enabled
 	settings_drawer.open_vendors_requested.connect(_on_open_vendors_pressed)
 	settings_drawer.open_mcp_requested.connect(_on_open_mcp_pressed)
 	settings_drawer.ui_scale_changed.connect(_on_ui_scale_changed)
 	settings_drawer.bg_pattern_changed.connect(_on_bg_pattern_changed)
+	if settings_drawer.has_signal("theme_mode_changed"):
+		settings_drawer.theme_mode_changed.connect(_on_theme_mode_selected)
+	if settings_drawer.has_signal("fast_mode_toggled"):
+		settings_drawer.fast_mode_toggled.connect(_on_fast_mode_toggled)
+	if settings_drawer.has_signal("web_search_toggled"):
+		settings_drawer.web_search_toggled.connect(_on_web_search_toggled)
+	if settings_drawer.has_signal("top_inset_changed"):
+		settings_drawer.top_inset_changed.connect(_on_top_inset_changed)
 	if settings_drawer.has_signal("install_update_requested"):
 		settings_drawer.install_update_requested.connect(_on_update_now_pressed)
 	if settings_drawer.has_signal("open_last_sandbox_requested"):
@@ -140,6 +159,11 @@ func _ready() -> void:
 	add_child(scroll_assist)
 	scroll_assist.setup(self, ui)
 
+	find_bar = FindInPageBar.new()
+	add_child(find_bar)
+	find_bar.setup(self, ui, func(): return sandbox_manager)
+	_setup_find_in_page_button()
+
 	mcp_agent = McpAgentController.new()
 	add_child(mcp_agent)
 	mcp_agent.setup(
@@ -161,10 +185,15 @@ func _ready() -> void:
 
 	_bind_events()
 	_bind_updater()
-	_inject_web_search_btn()
+	if ui.has("fast_mode_btn"):
+		ui["fast_mode_btn"].visible = false
+	if ui.has("live_status_label"):
+		ui["live_status_label"].autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		ui["live_status_label"].clip_text = false
+		ui["live_status_label"].max_lines_visible = 3
+		ui["live_status_label"].size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_apply_theme_to_ui()
-	_update_fast_mode_btn_ui()
-	_update_web_search_btn_ui()
+	_update_mcp_status_dot()
 
 	var initial_mode = "chat"
 	var pending_to_resume = {}
@@ -177,7 +206,7 @@ func _ready() -> void:
 			pending_to_resume = saved_data["pending_generation"].duplicate()
 
 	set_mode(initial_mode)
-	_on_viewport_resized()
+	_apply_viewport_resize_now(true)
 	_log_step("Main._ready: инициализация успешно завершена (mode=%s)" % initial_mode)
 
 	if pending_to_resume.size() > 0:
@@ -189,7 +218,7 @@ func _bind_events() -> void:
 	api.stream_status_changed.connect(_on_stream_status_changed)
 	api.stream_finished.connect(_on_stream_finished)
 	api.stream_error.connect(_on_stream_error)
-	get_viewport().size_changed.connect(_on_viewport_resized)
+	get_viewport().size_changed.connect(_schedule_viewport_resize.bind(false))
 
 	story.ui_update_requested.connect(func(): update_smartbar_ui(); rebuild_narrative(); _trigger_auto_save())
 	story.story_entry_added.connect(func(): rebuild_narrative(); _trigger_auto_save())
@@ -257,6 +286,48 @@ func _bind_events() -> void:
 
 	_apply_preset_to_ui(quest.presets["prison"])
 
+func _setup_find_in_page_button() -> void:
+	if not ui.has("copy_all_button"):
+		return
+	var cp_btn: Button = ui["copy_all_button"]
+	var parent_box: Node = cp_btn.get_parent()
+	if parent_box == null:
+		return
+	var f_btn: Button = Button.new()
+	f_btn.text = "🔍"
+	f_btn.tooltip_text = "Поиск по текущему окну (Ctrl+F)"
+	f_btn.focus_mode = Control.FOCUS_NONE
+	f_btn.custom_minimum_size = Vector2(34, maxf(30.0, cp_btn.custom_minimum_size.y))
+	f_btn.pressed.connect(open_find_in_page)
+	parent_box.add_child(f_btn)
+	parent_box.move_child(f_btn, cp_btn.get_index() + 1)
+	ui["find_in_page_btn"] = f_btn
+
+func open_find_in_page() -> void:
+	if find_bar != null:
+		find_bar.open_find()
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var ke: InputEventKey = event as InputEventKey
+		if ke.pressed and not ke.echo:
+			if ke.keycode == KEY_F and (ke.ctrl_pressed or ke.meta_pressed):
+				open_find_in_page()
+				get_viewport().set_input_as_handled()
+				return
+			if find_bar != null and find_bar.visible:
+				if ke.keycode == KEY_ESCAPE:
+					find_bar.close_find()
+					get_viewport().set_input_as_handled()
+					return
+				if ke.keycode == KEY_F3:
+					if ke.shift_pressed:
+						find_bar.find_prev()
+					else:
+						find_bar.find_next()
+					get_viewport().set_input_as_handled()
+					return
+
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
 		_trigger_auto_save()
@@ -264,15 +335,15 @@ func _notification(what: int) -> void:
 		if scroll_assist != null:
 			scroll_assist.stop_mmb_scroll()
 	elif what == NOTIFICATION_WM_SIZE_CHANGED:
-		call_deferred("_on_viewport_resized")
+		_schedule_viewport_resize(false)
 
 func _process(_delta: float) -> void:
-	# Вызываем только если платформа реально поддерживает экранную клавиатуру (Android/iOS)
+	# На мобильных обновляем ТОЛЬКО нижний отступ под экранную клавиатуру (с делением на content_scale_factor) без полного перестроения макета
 	if _has_virtual_keyboard:
-		var kb_h = DisplayServer.virtual_keyboard_get_height()
+		var kb_h: int = DisplayServer.virtual_keyboard_get_height()
 		if kb_h != _last_kb_height:
 			_last_kb_height = kb_h
-			_on_viewport_resized()
+			_update_root_margins()
 
 	if is_generating or is_bg_expanding:
 		var pulse = 0.45 + 0.55 * (0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.006))
@@ -540,7 +611,8 @@ func _on_input_text_changed() -> void:
 func _on_input_gui_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_ENTER or event.keycode == KEY_KP_ENTER:
-			if not (event.shift_pressed or event.ctrl_pressed):
+			# Enter всегда переносит строку (чинит вставку многострочного текста на мобильных); на ПК отправка по Ctrl+Enter / Cmd+Enter
+			if not _has_virtual_keyboard and (event.ctrl_pressed or event.meta_pressed):
 				accept_event()
 				_submit_input()
 
@@ -779,30 +851,78 @@ func update_smartbar_ui() -> void:
 	else:
 		ui["smart_bar_button"].text = "%s%s%s · %d tok · %d/32k ▾" % [prefix, api.model_name, vendor_part, mode_tok, ctx_tok]
 	ui["smart_bar_button"].tooltip_text = "%s%s%s | %d tok | контекст %d/32k (клик — выбор модели)" % [prefix, api.model_name, vendor_part, mode_tok, ctx_tok]
-	if ui.has("mcp_btn"):
-		var mcp_cnt: int = (mcp_manager.get_active_count() if mcp_manager != null else 0) + (custom_api_manager.get_active_count() if custom_api_manager != null else 0)
-		if is_compact:
-			ui["mcp_btn"].text = "🧩"
-		elif mcp_cnt > 0:
-			ui["mcp_btn"].text = "🧩 MCP (%d)" % mcp_cnt
-		else:
-			ui["mcp_btn"].text = "🧩 MCP"
+	_update_mcp_status_dot()
 	_update_fast_mode_btn_ui()
 	_update_web_search_btn_ui()
+	if settings_drawer != null and settings_drawer.is_open:
+		settings_drawer.build_ui()
 	if not _is_update_downloading and not _pending_update_info.is_empty():
 		_refresh_update_status_label()
 
-func _on_viewport_resized() -> void:
-	if _has_virtual_keyboard:
-		var kb_height: int = DisplayServer.virtual_keyboard_get_height()
-		if kb_height > 0:
-			ui["root_margin"].add_theme_constant_override("margin_bottom", kb_height + 8)
-		else:
-			ui["root_margin"].add_theme_constant_override("margin_bottom", 8)
+func _update_mcp_status_dot() -> void:
+	if not ui.has("mcp_status_dot"):
+		return
+	var dot: Panel = ui["mcp_status_dot"]
+	var configured_total: int = (mcp_manager.servers.size() if mcp_manager != null else 0) + (custom_api_manager.apis.size() if custom_api_manager != null else 0)
+	var connected_total: int = (mcp_manager.get_active_count() if mcp_manager != null else 0) + (custom_api_manager.get_active_count() if custom_api_manager != null else 0)
+	if connected_total > 0:
+		dot.visible = true
+		var sb_ok: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color("#22c55e"), ThemeManager.get_palette()["bg_panel"], 1, 5, 0, 0)
+		dot.add_theme_stylebox_override("panel", sb_ok)
+	elif configured_total > 0:
+		dot.visible = true
+		var sb_err: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color("#ef4444"), ThemeManager.get_palette()["bg_panel"], 1, 5, 0, 0)
+		dot.add_theme_stylebox_override("panel", sb_err)
 	else:
-		ui["root_margin"].add_theme_constant_override("margin_bottom", 8)
+		dot.visible = false
 
+func _update_root_margins() -> void:
+	if not ui.has("root_margin"):
+		return
+	var win: Window = get_window()
+	var scale_f: float = maxf(win.content_scale_factor if win != null else 1.0, 1.0)
+	var is_port: bool = layout.is_mobile_view if layout != null else (win.size.x < win.size.y)
+	var want_top_inset: bool = ThemeManager.top_inset_portrait if is_port else ThemeManager.top_inset_landscape
+	var top_m: int = 6
+	if want_top_inset:
+		var safe_r: Rect2i = DisplayServer.get_display_safe_area()
+		var safe_top_px: int = int(ceilf(float(safe_r.position.y) / scale_f))
+		top_m = clampi(safe_top_px, 28, 56) if safe_top_px > 6 else 30
+	var bot_m: int = 6
+	if _has_virtual_keyboard:
+		var kb_h: int = DisplayServer.virtual_keyboard_get_height()
+		if kb_h > 0:
+			bot_m = int(ceilf(float(kb_h) / scale_f)) + 4
+	ui["root_margin"].add_theme_constant_override("margin_left", 8)
+	ui["root_margin"].add_theme_constant_override("margin_right", 8)
+	ui["root_margin"].add_theme_constant_override("margin_top", top_m)
+	ui["root_margin"].add_theme_constant_override("margin_bottom", bot_m)
+
+func _schedule_viewport_resize(force: bool = false) -> void:
+	if force:
+		_pending_resize_force = true
+	if _resize_timer != null:
+		_resize_timer.start()
+	else:
+		_apply_viewport_resize_now(force)
+
+func _apply_debounced_resize() -> void:
+	var force: bool = _pending_resize_force
+	_pending_resize_force = false
+	_apply_viewport_resize_now(force)
+
+func _on_viewport_resized() -> void:
+	_schedule_viewport_resize(true)
+
+func _apply_viewport_resize_now(force: bool = false) -> void:
+	var win: Window = get_window()
+	var cur_sz: Vector2i = win.size if win != null else Vector2i.ZERO
+	if not force and cur_sz == _last_win_size and cur_sz != Vector2i.ZERO:
+		_update_root_margins()
+		return
+	_last_win_size = cur_sz
 	layout.update_layout(story.current_mode, quest.is_game_active, is_generating, quest, settings_drawer, rebuild_narrative)
+	_update_root_margins()
 	update_smartbar_ui()
 	if vendors_modal != null and vendors_modal.visible:
 		vendors_modal.resize_modal()
@@ -812,12 +932,23 @@ func _on_viewport_resized() -> void:
 		model_switcher.resize_popup()
 	if settings_drawer != null and settings_drawer.is_open:
 		settings_drawer.call_deferred("_position_drawer")
+	if find_bar != null and find_bar.visible:
+		find_bar.reposition()
 
 func _on_ui_scale_changed() -> void:
-	_on_viewport_resized()
+	_apply_viewport_resize_now(true)
 	if settings_drawer != null and settings_drawer.is_open:
 		settings_drawer.build_ui()
 		settings_drawer.call_deferred("_position_drawer")
+
+func _on_top_inset_changed() -> void:
+	_update_root_margins()
+	show_toast("Верхний отступ обновлён")
+
+func _on_theme_mode_selected(mode: int) -> void:
+	ThemeManager.set_mode(mode)
+	_apply_theme_to_ui()
+	show_toast("Тема: " + ThemeManager.get_mode_label())
 
 func _set_live_status_color(is_accent: bool) -> void:
 	if not ui.has("live_status_label"):
@@ -828,7 +959,11 @@ func _set_live_status_color(is_accent: bool) -> void:
 	lbl.add_theme_color_override("font_color", pal["accent"] if is_accent else pal["text_muted"])
 
 func _update_fast_mode_btn_ui() -> void:
+	if not ui.has("fast_mode_btn"):
+		return
 	var btn: Button = ui["fast_mode_btn"]
+	btn.visible = false
+	return
 	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
 	btn.autowrap_mode = TextServer.AUTOWRAP_OFF
 	btn.custom_minimum_size.x = 0.0
@@ -871,8 +1006,8 @@ func _update_web_search_btn_ui() -> void:
 	if not ui.has("web_search_btn") or web_search_manager == null:
 		return
 	var btn: Button = ui["web_search_btn"]
-	var is_chat: bool = story == null or story.current_mode == "chat"
-	btn.visible = is_chat
+	btn.visible = false
+	return
 	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
 	btn.autowrap_mode = TextServer.AUTOWRAP_OFF
 	btn.custom_minimum_size.x = 0.0
@@ -1070,6 +1205,7 @@ func _apply_theme_to_ui() -> void:
 		ui["sb_bg_status"].add_theme_color_override("font_color", pal["accent"])
 	if ui.has("sb_update_status"):
 		ui["sb_update_status"].add_theme_color_override("font_color", pal["accent"])
+	_update_mcp_status_dot()
 	if mcp_agent != null:
 		mcp_agent.style_banner()
 	if ui.has("welcome_title_lbl"):
@@ -1097,6 +1233,8 @@ func _apply_theme_to_ui() -> void:
 		model_switcher.refresh_list()
 	if sandbox_manager != null:
 		sandbox_manager.apply_theme()
+	if find_bar != null:
+		find_bar.apply_theme()
 	if quest != null and quest.is_game_active:
 		update_character_ui()
 		refresh_choices()

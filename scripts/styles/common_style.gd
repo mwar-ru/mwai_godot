@@ -410,6 +410,38 @@ static func highlight_code_bbcode(code: String, lang: String = "") -> String:
 static func create_base_theme(font_size: int = 16) -> Theme:
 	return ThemeManager.create_theme(font_size)
 
+static func make_flat_stylebox(bg: Color, border: Color, border_w: int = 1, radius: int = 10, pad_h: int = 10, pad_v: int = 4, shadow_sz: int = 0, shadow_alpha: float = 0.0) -> StyleBoxFlat:
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(border_w)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = pad_h
+	sb.content_margin_right = pad_h
+	sb.content_margin_top = pad_v
+	sb.content_margin_bottom = pad_v
+	if shadow_sz > 0 and shadow_alpha > 0.0:
+		sb.shadow_color = Color(0, 0, 0, shadow_alpha)
+		sb.shadow_size = shadow_sz
+	return sb
+
+static func apply_accent_button_style(btn: Button, active: bool, radius: int = 8, pad_h: int = 10, pad_v: int = 4) -> void:
+	if btn == null:
+		return
+	var p: Dictionary = ThemeManager.get_palette()
+	var accent: Color = p["accent"]
+	if active:
+		var sb: StyleBoxFlat = make_flat_stylebox(Color(accent.r, accent.g, accent.b, 0.22), accent, 1, radius, pad_h, pad_v)
+		btn.add_theme_stylebox_override("normal", sb)
+		btn.add_theme_stylebox_override("hover", make_flat_stylebox(Color(accent.r, accent.g, accent.b, 0.30), accent, 1, radius, pad_h, pad_v))
+		btn.add_theme_color_override("font_color", accent)
+		btn.add_theme_color_override("font_hover_color", accent)
+	else:
+		btn.remove_theme_stylebox_override("normal")
+		btn.remove_theme_stylebox_override("hover")
+		btn.remove_theme_color_override("font_color")
+		btn.remove_theme_color_override("font_hover_color")
+
 static func _on_touch_gui_input(event: InputEvent, node: Variant) -> void:
 	if event.get_class() == "InputEventScreenDrag":
 		var rel: Variant = event.get("relative")
