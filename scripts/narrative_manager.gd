@@ -172,23 +172,26 @@ static func _create_copy_icon_button(text_to_copy: String, on_copy_text: Callabl
 static func _create_context_status_button(in_ctx: bool, font_size: int, entry_idx: int, is_user_msg: bool, on_toggle_context: Callable) -> Button:
 	var dark: bool = ThemeManager.is_dark()
 	var btn: Button = Button.new()
-	btn.text = "✓ Контекст" if in_ctx else "⊘ Вне конт."
-	btn.custom_minimum_size = Vector2(0, 28)
+	btn.text = "✓" if in_ctx else "✕"
+	btn.custom_minimum_size = Vector2(30, 28)
 	btn.size_flags_horizontal = Control.SIZE_SHRINK_END
 	btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.tooltip_text = "Включено в контекст ИИ — нажмите, чтобы исключить из контекста" if in_ctx else "Исключено из контекста ИИ — нажмите, чтобы включить в контекст"
-	btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.82))))
-	var fg: Color = (Color("#34d399") if dark else Color("#15803d")) if in_ctx else (Color("#f59e0b") if dark else Color("#b45309"))
-	var bg_a: float = (0.14 if dark else 0.10) if in_ctx else (0.12 if dark else 0.09)
-	var norm_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, bg_a), Color(fg.r, fg.g, fg.b, 0.45), 1, 7, 8, 3, 8, 3)
-	var hov_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, bg_a + 0.10), fg, 1, 7, 8, 3, 8, 3)
+	btn.add_theme_font_size_override("font_size", maxi(14, int(roundf(float(font_size) * 0.92))))
+	var fg: Color = (Color("#22c55e") if dark else Color("#15803d")) if in_ctx else (Color("#f87171") if dark else Color("#dc2626"))
+	var bg_a: float = (0.16 if dark else 0.13) if in_ctx else (0.16 if dark else 0.12)
+	var bd_a: float = 0.52 if dark else 0.48
+	var norm_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, bg_a), Color(fg.r, fg.g, fg.b, bd_a), 1, 7, 6, 2)
+	var hov_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, bg_a + 0.10), fg, 1, 7, 6, 2)
 	btn.add_theme_stylebox_override("normal", norm_sb)
 	btn.add_theme_stylebox_override("hover", hov_sb)
 	btn.add_theme_stylebox_override("pressed", hov_sb)
+	btn.add_theme_stylebox_override("focus", norm_sb)
 	btn.add_theme_color_override("font_color", fg)
 	btn.add_theme_color_override("font_hover_color", fg)
 	btn.add_theme_color_override("font_pressed_color", fg)
+	btn.add_theme_color_override("font_focus_color", fg)
 	btn.pressed.connect(func():
 		if on_toggle_context.is_valid():
 			on_toggle_context.call(entry_idx, is_user_msg)

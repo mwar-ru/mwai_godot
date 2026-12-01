@@ -9,6 +9,8 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	welcome_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	welcome_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	welcome_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	welcome_scroll.clip_contents = true
+	welcome_scroll.custom_minimum_size = Vector2(0, 0)
 	welcome_scroll.visible = false
 	parent_vbox.add_child(welcome_scroll)
 	r["welcome_scroll"] = welcome_scroll
@@ -17,7 +19,8 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	var welcome_panel: VBoxContainer = VBoxContainer.new()
 	welcome_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	welcome_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	welcome_panel.add_theme_constant_override("separation", 12)
+	welcome_panel.custom_minimum_size = Vector2(0, 0)
+	welcome_panel.add_theme_constant_override("separation", 10)
 	welcome_scroll.add_child(welcome_panel)
 	r["welcome_panel"] = welcome_panel
 
@@ -29,7 +32,8 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	welcome_panel.add_child(welcome_title_lbl)
 	r["welcome_title_lbl"] = welcome_title_lbl
 
-	var quest_preset_buttons_box: HFlowContainer = HFlowContainer.new()
+	var quest_preset_buttons_box: GridContainer = GridContainer.new()
+	quest_preset_buttons_box.columns = 1
 	quest_preset_buttons_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	quest_preset_buttons_box.add_theme_constant_override("h_separation", 8)
 	quest_preset_buttons_box.add_theme_constant_override("v_separation", 8)
@@ -47,7 +51,9 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	# Панель параметров наследует адаптивный PanelContainer из ThemeManager (без жёсткого тёмного фона)
 	var params_panel: PanelContainer = PanelContainer.new()
 	params_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	params_panel.clip_contents = true
 	var params_vbox: VBoxContainer = VBoxContainer.new()
+	params_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	params_vbox.add_theme_constant_override("separation", 10)
 	params_panel.add_child(params_vbox)
 
@@ -56,13 +62,16 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	diff_row.add_theme_constant_override("separation", 10)
 	var welcome_diff_lbl: Label = Label.new()
 	welcome_diff_lbl.text = "Сложность:"
-	welcome_diff_lbl.custom_minimum_size = Vector2(96, 0)
+	welcome_diff_lbl.custom_minimum_size = Vector2(0, 0)
 	welcome_diff_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	diff_row.add_child(welcome_diff_lbl)
 	r["welcome_diff_lbl"] = welcome_diff_lbl
 
 	var param_diff_opt: OptionButton = OptionButton.new()
 	param_diff_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	param_diff_opt.fit_to_longest_item = false
+	param_diff_opt.clip_text = true
+	param_diff_opt.custom_minimum_size = Vector2(80, 32)
 	param_diff_opt.add_item("Лёгкая")
 	param_diff_opt.add_item("Средняя")
 	param_diff_opt.add_item("Сложная")
@@ -76,8 +85,9 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	var acts_row: HBoxContainer = HBoxContainer.new()
 	acts_row.add_theme_constant_override("separation", 10)
 	var welcome_acts_lbl: Label = Label.new()
-	welcome_acts_lbl.text = "Акты (1–5):"
-	welcome_acts_lbl.custom_minimum_size = Vector2(96, 0)
+	welcome_acts_lbl.text = "Акты:"
+	welcome_acts_lbl.tooltip_text = "Количество актов (1–5)"
+	welcome_acts_lbl.custom_minimum_size = Vector2(0, 0)
 	welcome_acts_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	acts_row.add_child(welcome_acts_lbl)
 	r["welcome_acts_lbl"] = welcome_acts_lbl
@@ -87,6 +97,7 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	param_acts_slider.max_value = 5
 	param_acts_slider.step = 1
 	param_acts_slider.value = 3
+	param_acts_slider.custom_minimum_size = Vector2(40, 0)
 	param_acts_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	param_acts_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	acts_row.add_child(param_acts_slider)
@@ -94,7 +105,7 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 
 	var param_acts_input: LineEdit = LineEdit.new()
 	param_acts_input.text = "3"
-	param_acts_input.custom_minimum_size = Vector2(54, 34)
+	param_acts_input.custom_minimum_size = Vector2(44, 32)
 	param_acts_input.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	acts_row.add_child(param_acts_input)
 	r["param_acts_input"] = param_acts_input
@@ -114,8 +125,9 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	var loc_row: HBoxContainer = HBoxContainer.new()
 	loc_row.add_theme_constant_override("separation", 10)
 	var welcome_loc_lbl: Label = Label.new()
-	welcome_loc_lbl.text = "Локации (3–8):"
-	welcome_loc_lbl.custom_minimum_size = Vector2(96, 0)
+	welcome_loc_lbl.text = "Локации:"
+	welcome_loc_lbl.tooltip_text = "Количество локаций (3–8)"
+	welcome_loc_lbl.custom_minimum_size = Vector2(0, 0)
 	welcome_loc_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	loc_row.add_child(welcome_loc_lbl)
 	r["welcome_loc_lbl"] = welcome_loc_lbl
@@ -125,6 +137,7 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	param_loc_slider.max_value = 8
 	param_loc_slider.step = 1
 	param_loc_slider.value = 5
+	param_loc_slider.custom_minimum_size = Vector2(40, 0)
 	param_loc_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	param_loc_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	loc_row.add_child(param_loc_slider)
@@ -132,7 +145,7 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 
 	var param_loc_input: LineEdit = LineEdit.new()
 	param_loc_input.text = "5"
-	param_loc_input.custom_minimum_size = Vector2(54, 34)
+	param_loc_input.custom_minimum_size = Vector2(44, 32)
 	param_loc_input.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	loc_row.add_child(param_loc_input)
 	r["param_loc_input"] = param_loc_input
@@ -167,38 +180,43 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 
 	welcome_panel.add_child(params_panel)
 
-	# Кнопки запуска квеста
-	var actions_flow: HFlowContainer = HFlowContainer.new()
-	actions_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	actions_flow.add_theme_constant_override("h_separation", 10)
-	actions_flow.add_theme_constant_override("v_separation", 8)
+	# Кнопки запуска квеста (адаптивная сетка: 1 колонка на мобильном, 3 на ПК — без переполнения)
+	var actions_grid: GridContainer = GridContainer.new()
+	actions_grid.columns = 1
+	actions_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	actions_grid.add_theme_constant_override("h_separation", 8)
+	actions_grid.add_theme_constant_override("v_separation", 8)
+	r["welcome_actions_grid"] = actions_grid
 
 	var start_gen_btn: Button = Button.new()
 	start_gen_btn.text = "✨ Сгенерировать квест"
-	start_gen_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
-	start_gen_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	start_gen_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	start_gen_btn.clip_text = false
+	start_gen_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	start_gen_btn.custom_minimum_size = Vector2(0, 42)
-	actions_flow.add_child(start_gen_btn)
+	actions_grid.add_child(start_gen_btn)
 	r["start_gen_btn"] = start_gen_btn
 
 	var demo_prison_btn: Button = Button.new()
 	demo_prison_btn.text = "⛓️ Демо-квест: Тюрьма (офлайн)"
-	demo_prison_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
-	demo_prison_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	demo_prison_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	demo_prison_btn.clip_text = false
+	demo_prison_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	demo_prison_btn.custom_minimum_size = Vector2(0, 42)
 	demo_prison_btn.tooltip_text = "Пройти эталонный квест «Тюрьма: Колония Мацион» без генерации ИИ"
-	actions_flow.add_child(demo_prison_btn)
+	actions_grid.add_child(demo_prison_btn)
 	r["demo_prison_btn"] = demo_prison_btn
 
 	var load_file_btn: Button = Button.new()
 	load_file_btn.text = "📂 Загрузить квест"
-	load_file_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
-	load_file_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	load_file_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	load_file_btn.clip_text = false
+	load_file_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	load_file_btn.custom_minimum_size = Vector2(0, 42)
-	actions_flow.add_child(load_file_btn)
+	actions_grid.add_child(load_file_btn)
 	r["load_file_btn"] = load_file_btn
 
-	welcome_panel.add_child(actions_flow)
+	welcome_panel.add_child(actions_grid)
 
 	# 2. Лента сообщений чата и нарратива квеста
 	var messages_scroll: ScrollContainer = ScrollContainer.new()

@@ -68,7 +68,9 @@ static func build(target: Control) -> Dictionary:
 	r["root_vbox"] = root_vbox
 
 	var mobile_top_row: HBoxContainer = HBoxContainer.new()
-	mobile_top_row.add_theme_constant_override("separation", 8)
+	mobile_top_row.add_theme_constant_override("separation", 6)
+	mobile_top_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mobile_top_row.clip_contents = true
 	mobile_top_row.visible = false
 	root_vbox.add_child(mobile_top_row)
 	r["mobile_top_row"] = mobile_top_row
@@ -76,6 +78,7 @@ static func build(target: Control) -> Dictionary:
 	var desktop_split: HSplitContainer = HSplitContainer.new()
 	desktop_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	desktop_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	desktop_split.clip_contents = true
 	root_vbox.add_child(desktop_split)
 	r["desktop_split"] = desktop_split
 
@@ -109,7 +112,12 @@ static func build(target: Control) -> Dictionary:
 	InputStatusBuilder.build(left_vbox, r)
 	RightPanelBuilder.build(desktop_split, r)
 
-	# Оборачиваем choices_container в ScrollContainer с ограничением высоты <= 40% окна
+	# Защита правой игровой панели и карточки героя/карты от горизонтального распирания на мобильных
+	for p_key in ["desktop_right_vbox", "map_panel", "char_panel"]:
+		if r.has(p_key) and r[p_key] is Node:
+			_make_panel_mobile_safe(r[p_key] as Node)
+
+	# Оборачиваем choices_container в ScrollContainer с ограничением высоты <= 25% окна
 	if r.has("choices_container") and r["choices_container"] is Control:
 		var cc: Control = r["choices_container"]
 		var cc_parent: Node = cc.get_parent()
@@ -148,6 +156,7 @@ static func build(target: Control) -> Dictionary:
 		pass_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		pass_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		pass_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		pass_box.clip_contents = true
 		pass_box.add_theme_constant_override("separation", 0)
 		left_vbox.add_child(pass_box)
 		left_vbox.move_child(pass_box, mini(old_idx, left_vbox.get_child_count() - 1))
@@ -205,7 +214,7 @@ static func build(target: Control) -> Dictionary:
 	left_vbox.add_child(bot_edge_spacer)
 	r["bottom_edge_spacer"] = bot_edge_spacer
 
-	# 3) Перестраиваем строку ввода: [TextEdit 3..10 строк] | [3 кнопки друг над другом: Мысли / Сеть / Без контекста] | [Большая ✈]
+	# 3) Перестраиваем строку ввода: [TextEdit 3..10 строк] | [3 кнопки друг над другом: Мысли / Сеть / Контекст] | [Большая ✈]
 	# Все 4 кнопки прилипают к верхнему краю (SIZE_SHRINK_BEGIN) и не растягиваются при росте поля ввода!
 	if r.has("input_text_edit") and r["input_text_edit"] is TextEdit:
 		var te: TextEdit = r["input_text_edit"]
@@ -242,13 +251,13 @@ static func build(target: Control) -> Dictionary:
 			ws_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 
 			var nc_btn: Button = Button.new()
-			nc_btn.text = "Б/К"
+			nc_btn.text = "✓"
 			nc_btn.visible = true
 			nc_btn.focus_mode = Control.FOCUS_NONE
 			nc_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
 			nc_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			nc_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-			nc_btn.tooltip_text = "Без контекста: следующее сообщение и ответ не используют и не пополняют общий контекст"
+			nc_btn.tooltip_text = "Контекст: ВКЛ — нажмите, чтобы отправить сообщение без контекста"
 			r["no_context_btn"] = nc_btn
 
 			var toggles_col: VBoxContainer = VBoxContainer.new()
@@ -276,3 +285,42 @@ static func build(target: Control) -> Dictionary:
 	else:
 		CommonStyle.enable_touch_scroll(r["narrative_box"])
 	return r
+
+static func _make_panel_mobile_safe(node: Node) -> void:
+	if node == null:
+		return
+	if node is Control:
+		var c: Control = node as Control
+		if c is PanelContainer or c is ScrollContainer:
+			c.clip_contents = true
+			c.custom_minimum_size.x = 0.0
+		if c is ScrollContainer:
+			var sc: ScrollContainer = c as ScrollContainer
+			sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+			CommonStyle.enable_touch_scroll(sc)
+		elif c is RichTextLabel:
+			var rtl: RichTextLabel = c as RichTextLabel
+			rtl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			rtl.custom_minimum_size.x = 0.0
+			rtl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		elif c is Label:
+			var lbl: Label = c as Label
+			lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			lbl.custom_minimum_size.x = 0.0
+			lbl.clip_text = false
+			if lbl.get_parent() is VBoxContainer or lbl.get_parent() is HBoxContainer:
+				lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		elif c is Button:
+			var btn: Button = c as Button
+			if btn.text.length() <= 3:
+				btn.custom_minimum_size.x = minf(btn.custom_minimum_size.x, 34.0)
+			else:
+				btn.custom_minimum_size.x = 0.0
+				btn.clip_text = true
+		elif c is ProgressBar:
+			c.custom_minimum_size.x = 0.0
+			c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		elif c is BoxContainer:
+			c.custom_minimum_size.x = 0.0
+	for ch in node.get_children():
+		_make_panel_mobile_safe(ch)

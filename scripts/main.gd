@@ -31,6 +31,7 @@ var _current_genre: String = "scifi"
 
 var _pending_update_info: Dictionary = {}
 var _is_update_downloading: bool = false
+var _update_status_text: String = ""
 var _pending_user_timestamp: String = ""
 var _resize_timer: Timer = null
 var _last_win_size: Vector2i = Vector2i.ZERO
@@ -299,8 +300,10 @@ func _bind_events() -> void:
 		var b = Button.new()
 		var p_data = quest.presets[p_key]
 		b.text = "📜 " + p_data["name"]
-		b.autowrap_mode = TextServer.AUTOWRAP_OFF
-		b.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		b.clip_text = false
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.custom_minimum_size = Vector2(0, 38)
 		b.pressed.connect(func(): _apply_preset_to_ui(p_data))
 		ui["quest_preset_buttons_box"].add_child(b)
@@ -677,8 +680,22 @@ func _on_input_text_changed() -> void:
 		var font: Font = te.get_theme_font("font")
 		var font_sz: int = te.get_theme_font_size("font_size")
 		lh = font.get_height(font_sz) if font != null else 22.0
-	var stack_h: float = layout.get_input_stack_height() if layout != null else 92.0
-	var min_h: float = maxf(stack_h, 3.0 * lh + 18.0)
+	var stack_h: float = layout.get_input_stack_height() if layout != null else 96.0
+	var real_3_h: float = roundf(3.0 * lh + 18.0)
+	var target_stack_h: float = maxf(stack_h, real_3_h)
+	var sep_v: float = 4.0
+	var btn_h: float = ceilf((target_stack_h - sep_v * 2.0) / 3.0)
+	var exact_stack_h: float = btn_h * 3.0 + sep_v * 2.0
+	for tk in ["fast_mode_btn", "web_search_btn", "no_context_btn"]:
+		if ui.has(tk) and ui[tk] is Button:
+			var tb: Button = ui[tk] as Button
+			if absf(tb.custom_minimum_size.y - btn_h) > 0.5:
+				tb.custom_minimum_size.y = btn_h
+	if ui.has("send_button") and ui["send_button"] is Button:
+		var sb_btn: Button = ui["send_button"] as Button
+		if absf(sb_btn.custom_minimum_size.y - exact_stack_h) > 0.5:
+			sb_btn.custom_minimum_size.y = exact_stack_h
+	var min_h: float = exact_stack_h
 	var max_h: float = maxf(min_h, 10.0 * lh + 18.0)
 	var new_h: float = roundf(clampf(float(target_lines) * lh + 18.0, min_h, max_h))
 	if absf(te.custom_minimum_size.y - new_h) > 0.5:
@@ -1187,14 +1204,22 @@ func _update_cutout_status_bar() -> void:
 	if not bar.visible:
 		return
 	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var outline_c: Color = Color(0.92, 0.96, 1.0, 0.45) if dark else Color(0.06, 0.10, 0.16, 0.55)
 	var dt: Dictionary = Time.get_datetime_dict_from_system(false)
-	var time_str: String = "%02d.%02d · %02d:%02d" % [
+	var weekdays_ru: Array[String] = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"]
+	var wd_idx: int = clampi(int(dt.get("weekday", 0)), 0, 6)
+	var time_str: String = "%s, %02d.%02d · %02d:%02d" % [
+		weekdays_ru[wd_idx],
 		int(dt.get("day", 1)), int(dt.get("month", 1)),
 		int(dt.get("hour", 0)), int(dt.get("minute", 0))
 	]
 	if ui.has("cutout_time_lbl"):
-		ui["cutout_time_lbl"].text = time_str
-		ui["cutout_time_lbl"].add_theme_color_override("font_color", pal["text_muted"])
+		var tl: Label = ui["cutout_time_lbl"]
+		tl.text = time_str
+		tl.add_theme_color_override("font_color", pal["text"])
+		tl.add_theme_color_override("font_outline_color", outline_c)
+		tl.add_theme_constant_override("outline_size", 2)
 	var mode_tok: int = story.game_tokens if story.current_mode == "game" else story.chat_tokens
 	var ctx_tok: int = story.game_context_tokens if story.current_mode == "game" else story.chat_context_tokens
 	var tok_str: String = _format_tokens_summary(mode_tok, ctx_tok)
@@ -1205,8 +1230,11 @@ func _update_cutout_status_bar() -> void:
 		var bat_icon: String = "⚡" if bool(bat_info.get("charging", false)) else "🔋"
 		right_str = "%s %d%% · %s" % [bat_icon, bat_pct, tok_str]
 	if ui.has("cutout_right_lbl"):
-		ui["cutout_right_lbl"].text = right_str
-		ui["cutout_right_lbl"].add_theme_color_override("font_color", pal["text_muted"])
+		var rl: Label = ui["cutout_right_lbl"]
+		rl.text = right_str
+		rl.add_theme_color_override("font_color", pal["text"])
+		rl.add_theme_color_override("font_outline_color", outline_c)
+		rl.add_theme_constant_override("outline_size", 2)
 
 func update_smartbar_ui() -> void:
 	var mode_tok: int = story.game_tokens if story.current_mode == "game" else story.chat_tokens
@@ -1217,25 +1245,30 @@ func update_smartbar_ui() -> void:
 	var prefix: String = "★ " if is_fav else "🤖 "
 	var vendor_part: String = (" · " + v_short) if v_short != "" else ""
 	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
-	if is_compact:
-		ui["smart_bar_button"].text = "%s%s ▾" % [prefix, api.model_name]
-	else:
-		ui["smart_bar_button"].text = "%s%s%s ▾" % [prefix, api.model_name, vendor_part]
-	ui["smart_bar_button"].tooltip_text = "%s%s%s | %d tok | контекст %d/32k (клик — выбор модели)" % [prefix, api.model_name, vendor_part, mode_tok, ctx_tok]
 	var tok_summary: String = _format_tokens_summary(mode_tok, ctx_tok)
+	var model_head: String = ("%s%s ▾" % [prefix, api.model_name]) if is_compact else ("%s%s%s ▾" % [prefix, api.model_name, vendor_part])
+	var btn_parts: Array[String] = [model_head, tok_summary]
+	if _update_status_text != "":
+		btn_parts.append(_update_status_text)
+	ui["smart_bar_button"].text = " · ".join(btn_parts)
+	ui["smart_bar_button"].tooltip_text = "%s%s%s | %d tok | контекст %d/32k%s (клик — выбор модели)" % [
+		prefix, api.model_name, vendor_part, mode_tok, ctx_tok,
+		(" | " + _update_status_text) if _update_status_text != "" else ""
+	]
 	if ui.has("sb_tokens_label"):
-		ui["sb_tokens_label"].text = tok_summary
-		ui["sb_tokens_label"].add_theme_color_override("font_color", ThemeManager.get_palette()["text_muted"])
+		ui["sb_tokens_label"].visible = false
+	if ui.has("sb_update_status"):
+		ui["sb_update_status"].visible = false
 	_update_cutout_status_bar()
 	_update_mcp_status_dot()
 	_update_fast_mode_btn_ui()
 	_update_web_search_btn_ui()
 	_update_no_context_btn_ui()
+	call_deferred("_on_input_text_changed")
 	_sync_compress_button_state()
 	if settings_drawer != null and settings_drawer.is_open:
 		settings_drawer.refresh_dynamic_labels()
-	if not _is_update_downloading and not _pending_update_info.is_empty():
-		_refresh_update_status_label()
+	call_deferred("_sync_feed_spacers")
 
 func _update_mcp_status_dot() -> void:
 	if not ui.has("mcp_status_dot"):
@@ -1289,7 +1322,7 @@ func _update_root_margins() -> void:
 			bar.offset_bottom = maxi(26, top_m)
 			_update_cutout_status_bar()
 	if ui.has("sb_tokens_label"):
-		ui["sb_tokens_label"].visible = not want_top_inset
+		ui["sb_tokens_label"].visible = false
 	call_deferred("_sync_feed_spacers")
 
 func _sync_feed_spacers() -> void:
@@ -1362,6 +1395,7 @@ func _apply_viewport_resize_now(force: bool = false) -> void:
 	_last_win_size = cur_sz
 	layout.update_layout(story.current_mode, quest.is_game_active, is_generating, quest, settings_drawer, _request_rebuild_narrative)
 	_on_input_text_changed()
+	call_deferred("_on_input_text_changed")
 	_update_root_margins()
 	update_smartbar_ui()
 	_reposition_open_overlays()
@@ -1437,28 +1471,44 @@ func _update_no_context_btn_ui() -> void:
 	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
 	btn.autowrap_mode = TextServer.AUTOWRAP_OFF
 	btn.custom_minimum_size.x = 40.0 if is_compact else 112.0
+	var ctx_on: bool = not no_context_mode
 	if is_compact:
-		btn.text = "Б/К"
+		btn.text = "✓" if ctx_on else "✕"
 	else:
-		btn.text = "⊘ Без конт." if no_context_mode else "Контекст"
+		btn.text = "✓ Контекст" if ctx_on else "✕ Без конт."
 	if is_quest_only:
 		btn.tooltip_text = "В текстовом квесте контекст управляется движком квеста"
 	elif no_context_mode:
-		btn.tooltip_text = "Без контекста: ВКЛ — следующее сообщение и ответ не используют и не пополняют общий контекст"
+		btn.tooltip_text = "Без контекста (✕) — следующее сообщение и ответ не используют и не пополняют общий контекст"
 	else:
-		btn.tooltip_text = "Без контекста: ВЫКЛ — нажмите, чтобы отправить сообщение без истории диалога"
+		btn.tooltip_text = "Контекст включён (✓) — нажмите, чтобы отправить сообщение без истории диалога"
 	var dark: bool = ThemeManager.is_dark()
-	if no_context_mode and not is_quest_only:
-		var warn_c: Color = Color("#f59e0b") if dark else Color("#b45309")
-		var sb_on: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(warn_c.r, warn_c.g, warn_c.b, 0.22 if dark else 0.14), warn_c, 1, 7, 6, 2, 6, 2)
-		btn.add_theme_stylebox_override("normal", sb_on)
-		btn.add_theme_stylebox_override("hover", sb_on)
-		btn.add_theme_stylebox_override("pressed", sb_on)
-		btn.add_theme_color_override("font_color", warn_c)
-		btn.add_theme_color_override("font_hover_color", warn_c)
-		btn.add_theme_color_override("font_pressed_color", warn_c)
+	var pal: Dictionary = ThemeManager.get_palette()
+	if is_quest_only:
+		var dis_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 7, 6, 2)
+		btn.add_theme_stylebox_override("normal", dis_sb)
+		btn.add_theme_stylebox_override("hover", dis_sb)
+		btn.add_theme_stylebox_override("pressed", dis_sb)
+		btn.add_theme_stylebox_override("disabled", dis_sb)
+		btn.add_theme_stylebox_override("focus", dis_sb)
+		btn.add_theme_color_override("font_color", pal["text_muted"])
+		btn.add_theme_color_override("font_disabled_color", pal["text_muted"])
 	else:
-		CommonStyle.apply_accent_button_style(btn, false, 7, 6, 2)
+		var fg: Color = (Color("#22c55e") if dark else Color("#15803d")) if ctx_on else (Color("#f87171") if dark else Color("#dc2626"))
+		var bg_a: float = (0.16 if dark else 0.13) if ctx_on else (0.18 if dark else 0.13)
+		var bd_a: float = 0.52 if dark else 0.48
+		var sb_norm: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, bg_a), Color(fg.r, fg.g, fg.b, bd_a), 1, 7, 6, 2)
+		var sb_hov: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, bg_a + 0.10), fg, 1, 7, 6, 2)
+		btn.add_theme_stylebox_override("normal", sb_norm)
+		btn.add_theme_stylebox_override("hover", sb_hov)
+		btn.add_theme_stylebox_override("pressed", sb_hov)
+		btn.add_theme_stylebox_override("disabled", sb_norm)
+		btn.add_theme_stylebox_override("focus", sb_norm)
+		btn.add_theme_color_override("font_color", fg)
+		btn.add_theme_color_override("font_hover_color", fg)
+		btn.add_theme_color_override("font_pressed_color", fg)
+		btn.add_theme_color_override("font_focus_color", fg)
+		btn.add_theme_color_override("font_disabled_color", Color(fg.r, fg.g, fg.b, 0.55))
 
 func _on_no_context_toggled() -> void:
 	no_context_mode = not no_context_mode
@@ -1751,8 +1801,8 @@ func _bind_updater() -> void:
 		updater.connect("up_to_date", func(ver: String):
 			_pending_update_info.clear()
 			_is_update_downloading = false
-			if ui.has("sb_update_status"):
-				ui["sb_update_status"].visible = false
+			_update_status_text = ""
+			update_smartbar_ui()
 			show_toast("Установлена актуальная версия v" + ver)
 		)
 	if updater.has_signal("check_failed"):
@@ -1762,9 +1812,8 @@ func _bind_updater() -> void:
 	if updater.has_signal("update_install_started"):
 		updater.connect("update_install_started", func(msg: String):
 			_is_update_downloading = false
-			if ui.has("sb_update_status"):
-				ui["sb_update_status"].text = "✅ Установка обновления..."
-				ui["sb_update_status"].visible = true
+			_update_status_text = "✅ Установка обновления..."
+			update_smartbar_ui()
 			show_toast(msg)
 		)
 	if updater.has_signal("update_install_failed"):
@@ -1778,18 +1827,12 @@ func _bind_updater() -> void:
 		_on_update_available(cached_rel as Dictionary)
 
 func _refresh_update_status_label() -> void:
-	if not ui.has("sb_update_status"):
-		return
-	var lbl: Label = ui["sb_update_status"]
 	if _pending_update_info.is_empty():
-		lbl.visible = false
-		return
-	var ver: String = str(_pending_update_info.get("tag", _pending_update_info.get("version", "")))
-	var is_compact: bool = layout != null and layout.is_mobile_view
-	lbl.text = ("🆕 %s (⚙️)" % ver) if is_compact else ("🆕 Обновление %s (установка в ⚙️)" % ver)
-	lbl.tooltip_text = "Доступно обновление %s — откройте ⚙️ Настройки для установки" % ver
-	lbl.add_theme_color_override("font_color", ThemeManager.get_palette()["accent"])
-	lbl.visible = true
+		_update_status_text = ""
+	else:
+		var ver: String = str(_pending_update_info.get("tag", _pending_update_info.get("version", "")))
+		_update_status_text = "🆕 %s (⚙️)" % ver
+	update_smartbar_ui()
 
 func _on_update_available(info: Dictionary) -> void:
 	_pending_update_info = info
@@ -1815,9 +1858,8 @@ func _on_update_now_pressed() -> void:
 	_pending_update_info = info
 	_is_update_downloading = true
 	var ver: String = str(info.get("tag", info.get("version", "")))
-	if ui.has("sb_update_status"):
-		ui["sb_update_status"].text = "⬇️ %s: 0%%" % ver
-		ui["sb_update_status"].visible = true
+	_update_status_text = "⬇️ %s: 0%%" % ver
+	update_smartbar_ui()
 	if updater.has_method("download_and_apply_update"):
 		updater.call("download_and_apply_update", info)
 
@@ -1828,18 +1870,16 @@ func _on_update_skip_pressed() -> void:
 		updater.call("skip_version", ver)
 	_pending_update_info.clear()
 	_is_update_downloading = false
-	if ui.has("sb_update_status"):
-		ui["sb_update_status"].visible = false
+	_update_status_text = ""
+	update_smartbar_ui()
 	show_toast("Версия v%s пропущена до следующего релиза" % ver)
 
 func _on_update_download_progress(received: int, total: int) -> void:
-	if not ui.has("sb_update_status"):
-		return
 	var ver: String = str(_pending_update_info.get("tag", _pending_update_info.get("version", "")))
 	if total > 0:
 		var pct: int = clampi(int(round(float(received) * 100.0 / float(total))), 0, 100)
-		ui["sb_update_status"].text = "⬇️ %s: %d%%" % [ver, pct]
+		_update_status_text = "⬇️ %s: %d%%" % [ver, pct]
 	else:
 		var kb: int = maxi(1, int(received / 1024))
-		ui["sb_update_status"].text = "⬇️ %s: %d КБ" % [ver, kb]
-	ui["sb_update_status"].visible = true
+		_update_status_text = "⬇️ %s: %d КБ" % [ver, kb]
+	update_smartbar_ui()

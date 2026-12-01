@@ -161,15 +161,16 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["mode_game_btn"].custom_minimum_size.y = base_btn_h
 		if ui.has("settings_btn"):
 			ui["settings_btn"].custom_minimum_size.y = base_btn_h
-		var small_btn_h: float = roundf(maxf(26.0, float(compact_font) + 12.0) * (1.08 if is_touch_os else 1.0))
-		var stack_h: float = small_btn_h * 3.0 + 8.0
+		var m: Dictionary = get_input_button_metrics()
+		var small_btn_h: float = float(m["small_btn_h"])
+		var stack_h: float = float(m["stack_h"])
 		for tk in ["fast_mode_btn", "web_search_btn", "no_context_btn"]:
 			if ui.has(tk) and ui[tk] is Button:
 				var tb: Button = ui[tk] as Button
 				tb.custom_minimum_size.y = small_btn_h
 				tb.add_theme_font_size_override("font_size", compact_font)
 				tb.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-		ui["send_button"].custom_minimum_size = Vector2(roundf((54.0 if is_touch_os else 52.0) * ui_pixel_mult), stack_h)
+		ui["send_button"].custom_minimum_size = Vector2(roundf((54.0 if is_touch_os else 54.0) * ui_pixel_mult), stack_h)
 		ui["send_button"].size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 		ui["send_button"].add_theme_font_size_override("font_size", CommonStyle.ui_font_size(5, 20))
 
@@ -204,10 +205,10 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 	var icon_w: float = roundf(32.0 * ui_pixel_mult)
 	ui["mode_chat_btn"].custom_minimum_size.x = 0.0
 	ui["mode_game_btn"].custom_minimum_size.x = 0.0
-	ui["smart_bar_button"].custom_minimum_size.x = minf(roundf((96.0 if is_compact_bar else 130.0) * ui_pixel_mult), maxf(80.0, vp.x * 0.42))
+	ui["smart_bar_button"].custom_minimum_size.x = 48.0
 	if ui.has("settings_btn"):
 		ui["settings_btn"].custom_minimum_size.x = icon_w
-	for hidden_key in ["vendors_btn", "mcp_btn", "theme_btn"]:
+	for hidden_key in ["vendors_btn", "mcp_btn", "theme_btn", "sb_update_status", "sb_tokens_label"]:
 		if ui.has(hidden_key):
 			ui[hidden_key].visible = false
 	for vis_key in ["fast_mode_btn", "web_search_btn", "no_context_btn"]:
@@ -225,20 +226,22 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 	# 4. ПОЗИЦИОНИРОВАНИЕ
 	var is_sandbox_on: bool = ui.has("sandbox_panel") and ui["sandbox_panel"].visible
 	var is_game: bool = (current_mode == "game") and not is_sandbox_on
+	if ui.has("quest_preset_buttons_box") and ui["quest_preset_buttons_box"] is GridContainer:
+		(ui["quest_preset_buttons_box"] as GridContainer).columns = 1 if (is_mobile_view or logical_vp_x < 680.0) else 2
+	if ui.has("welcome_actions_grid") and ui["welcome_actions_grid"] is GridContainer:
+		(ui["welcome_actions_grid"] as GridContainer).columns = 1 if (is_mobile_view or logical_vp_x < 680.0) else 3
 	if is_mobile_view:
 		ui["desktop_right_vbox"].visible = false
 		ui["mobile_top_row"].visible = is_game
-		var margin_w: float = 16.0
-		var sep_w: float = 8.0
-		var max_half: float = maxf(100.0, (vp.x - margin_w - sep_w) * 0.5)
-		var half_w: int = int(clampf(max_half, 96.0, max_half))
-		var top_h: float = clampf(float(half_w), 130.0, maxf(150.0, vp.y * 0.34))
+		var top_h: float = clampf(vp.y * 0.28, 128.0, maxf(150.0, vp.y * 0.32))
 		ui["mobile_top_row"].custom_minimum_size = Vector2(0, top_h)
-		ui["map_panel"].custom_minimum_size = Vector2(half_w, top_h)
+		ui["map_panel"].custom_minimum_size = Vector2(0, top_h)
 		ui["map_panel"].size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ui["map_panel"].size_flags_stretch_ratio = 1.0
 		ui["map_panel"].size_flags_vertical = Control.SIZE_EXPAND_FILL
-		ui["char_panel"].custom_minimum_size = Vector2(half_w, top_h)
+		ui["char_panel"].custom_minimum_size = Vector2(0, top_h)
 		ui["char_panel"].size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ui["char_panel"].size_flags_stretch_ratio = 1.0
 		ui["char_panel"].size_flags_vertical = Control.SIZE_EXPAND_FILL
 	else:
 		var max_right_w: float = maxf(190.0, minf(380.0 * ui_pixel_mult, vp.x * 0.36))
@@ -264,7 +267,7 @@ func update_choices_scroll_height() -> void:
 	var vp_h: float = host.get_viewport_rect().size.y
 	if vp_h < 120.0:
 		return
-	var max_h: float = maxf(96.0, floorf(vp_h * 0.40))
+	var max_h: float = maxf(72.0, floorf(vp_h * 0.25))
 	var content_h: float = cc.get_combined_minimum_size().y
 	if content_h <= 1.0:
 		sc.custom_minimum_size.y = 0.0
@@ -317,11 +320,19 @@ func _style_mode_btn(btn: Button, active: bool) -> void:
 	btn.add_theme_stylebox_override("hover", hv)
 	btn.add_theme_stylebox_override("pressed", hv)
 
-func get_input_stack_height() -> float:
+func get_input_button_metrics() -> Dictionary:
 	var compact_font: int = CommonStyle.caption_font_size()
 	var is_touch_os: bool = OS.has_feature("android") or OS.has_feature("ios")
-	var small_btn_h: float = roundf(maxf(26.0, float(compact_font) + 12.0) * (1.08 if is_touch_os else 1.0))
-	return small_btn_h * 3.0 + 8.0
+	var sep_v: float = 4.0
+	var est_line_h: float = ceilf(float(current_font_size) * 1.48)
+	var min_3_lines_h: float = roundf(3.0 * est_line_h + 18.0)
+	var base_small_h: float = roundf(maxf(28.0, float(compact_font) + 12.0) * (1.08 if is_touch_os else 1.05))
+	var small_btn_h: float = ceilf(maxf(base_small_h, (min_3_lines_h - sep_v * 2.0) / 3.0))
+	var stack_h: float = small_btn_h * 3.0 + sep_v * 2.0
+	return {"small_btn_h": small_btn_h, "stack_h": stack_h}
+
+func get_input_stack_height() -> float:
+	return float(get_input_button_metrics()["stack_h"])
 
 func apply_floating_bar_styles() -> void:
 	var pal: Dictionary = ThemeManager.get_palette()
@@ -330,13 +341,13 @@ func apply_floating_bar_styles() -> void:
 	var float_bg: Color = Color(bg_c.r, bg_c.g, bg_c.b, 0.94 if dark else 0.96)
 	var border_c: Color = pal["border"]
 	if ui.has("smart_bar_panel") and ui["smart_bar_panel"] is PanelContainer:
-		var top_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(float_bg, border_c, 1, 12, 8, 6, 8, 6)
+		var top_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(float_bg, border_c, 1, 12, 8, 6)
 		top_sb.shadow_color = Color(0.0, 0.0, 0.0, 0.24 if dark else 0.10)
 		top_sb.shadow_size = 8
 		top_sb.shadow_offset = Vector2(0, 2)
 		(ui["smart_bar_panel"] as PanelContainer).add_theme_stylebox_override("panel", top_sb)
 	if ui.has("bottom_dock_panel") and ui["bottom_dock_panel"] is PanelContainer:
-		var bot_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(float_bg, border_c, 1, 14, 8, 6, 8, 6)
+		var bot_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(float_bg, border_c, 1, 14, 8, 6)
 		bot_sb.shadow_color = Color(0.0, 0.0, 0.0, 0.28 if dark else 0.12)
 		bot_sb.shadow_size = 10
 		bot_sb.shadow_offset = Vector2(0, -2)

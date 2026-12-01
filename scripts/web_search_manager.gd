@@ -3,7 +3,7 @@ extends RefCounted
 
 const SERVER_ID: String = "__builtin_web__"
 const SERVER_NAME: String = "Веб-поиск"
-const USER_AGENT: String = "Mozilla/5.0 (compatible; mwai-playground/0.5.5; +https://github.com/mwar-ru/mwai_godot)"
+const USER_AGENT: String = "Mozilla/5.0 (compatible; mwai-playground/0.5.6; +https://github.com/mwar-ru/mwai_godot)"
 
 var enabled: bool = false
 

@@ -452,7 +452,7 @@ func build_ui() -> void:
 		)
 		drawer_flow.add_child(sb_btn)
 
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.5"))
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.6"))
 	var check_upd_btn: Button = Button.new()
 	check_upd_btn.text = "🔄 Обновления (v%s)" % ver_str
 	check_upd_btn.custom_minimum_size = Vector2(0, 32)
