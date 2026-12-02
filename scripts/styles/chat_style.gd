@@ -64,4 +64,4 @@ static func format_user_message(text: String, font_size: int) -> String:
 
 static func format_assistant_header(font_size: int) -> String:
 	var col: String = ASSISTANT_NAME_DARK if ThemeManager.is_dark() else ASSISTANT_NAME_LIGHT
-	return "[color=%s][font_size=%d][b]🤖 ИИ:[/b][/font_size][/color]\n" % [col, font_size]
+	return "[color=%s][font_size=%d]🤖%s[b]ИИ:[/b][/font_size][/color]\n" % [col, font_size, CommonStyle.emoji_gap()]

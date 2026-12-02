@@ -347,12 +347,11 @@ func _style_mode_btn(btn: Button, active: bool) -> void:
 
 func get_input_button_metrics() -> Dictionary:
 	var compact_font: int = CommonStyle.caption_font_size()
-	var is_touch_os: bool = OS.has_feature("android") or OS.has_feature("ios")
-	var sep_v: float = 4.0
-	var est_line_h: float = ceilf(float(current_font_size) * 1.48)
-	var min_3_lines_h: float = roundf(3.0 * est_line_h + 18.0)
-	var base_stack_h: float = maxf(min_3_lines_h, roundf((maxf(28.0, float(compact_font) + 12.0) * (1.08 if is_touch_os else 1.05)) * 3.0 + 8.0))
-	# Сетка 2x2: те же высота TextEdit и кнопки отправки, но 2 ряда вместо 3 — каждая кнопка крупнее и удобнее!
+	var sep_v: float = 2.0
+	var est_line_h: float = ceilf(float(current_font_size) * 1.30)
+	var min_3_lines_h: float = roundf(3.0 * est_line_h + 8.0)
+	var min_2_rows_h: float = roundf(maxf(24.0, float(compact_font) + 8.0) * 2.0 + sep_v)
+	var base_stack_h: float = maxf(min_3_lines_h, min_2_rows_h)
 	var row_btn_h: float = floorf((base_stack_h - sep_v) / 2.0)
 	var stack_h: float = row_btn_h * 2.0 + sep_v
 	return {"small_btn_h": row_btn_h, "stack_h": stack_h}
@@ -365,6 +364,10 @@ func apply_floating_bar_styles() -> void:
 		(ui["smart_bar_panel"] as PanelContainer).add_theme_stylebox_override("panel", LayoutStyle.create_floating_top_bar_style())
 	if ui.has("bottom_dock_panel") and ui["bottom_dock_panel"] is PanelContainer:
 		(ui["bottom_dock_panel"] as PanelContainer).add_theme_stylebox_override("panel", LayoutStyle.create_floating_bottom_dock_style())
+	if ui.has("input_text_edit") and ui["input_text_edit"] is TextEdit:
+		var te_s: TextEdit = ui["input_text_edit"] as TextEdit
+		te_s.add_theme_stylebox_override("normal", LayoutStyle.create_compact_input_style(false))
+		te_s.add_theme_stylebox_override("focus", LayoutStyle.create_compact_input_style(true))
 	if ui.has("char_panel") and ui["char_panel"] is Control:
 		GameStyle.style_character_panel(ui["char_panel"], is_mobile_view)
 

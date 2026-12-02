@@ -110,6 +110,9 @@ static func strip_entity_tags(text: String) -> String:
 	res = _re_multi_space.sub(res, " ", true)
 	return res.strip_edges()
 
+static func emoji_gap() -> String:
+	return "  " if OS.has_feature("android") else " "
+
 static func format_bbcode(text: String) -> String:
 	_ensure_regexes()
 	var dark: bool = ThemeManager.is_dark()
@@ -117,11 +120,12 @@ static func format_bbcode(text: String) -> String:
 	var c_loc: String = "#38bdf8" if dark else "#1d5d9b"
 	var c_char: String = "#c084fc" if dark else "#7e22ce"
 	var c_danger: String = "#f87171" if dark else "#b91c1c"
+	var gap: String = emoji_gap()
 	var res: String = text
-	res = _re_item.sub(res, "[color=" + c_item + "][b]📦 $1[/b][/color]", true)
-	res = _re_loc.sub(res, "[color=" + c_loc + "][b]📍 $1[/b][/color]", true)
-	res = _re_char.sub(res, "[color=" + c_char + "][b]👤 $1[/b][/color]", true)
-	res = _re_danger.sub(res, "[color=" + c_danger + "][b]⚠️ $1[/b][/color]", true)
+	res = _re_item.sub(res, "[color=" + c_item + "]📦" + gap + "[b]$1[/b][/color]", true)
+	res = _re_loc.sub(res, "[color=" + c_loc + "]📍" + gap + "[b]$1[/b][/color]", true)
+	res = _re_char.sub(res, "[color=" + c_char + "]👤" + gap + "[b]$1[/b][/color]", true)
+	res = _re_danger.sub(res, "[color=" + c_danger + "]⚠️" + gap + "[b]$1[/b][/color]", true)
 	res = _re_bold_md.sub(res, "[b]$1[/b]", true)
 	return res
 

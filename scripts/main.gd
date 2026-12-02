@@ -33,6 +33,7 @@ var _pending_update_info: Dictionary = {}
 var _is_update_downloading: bool = false
 var _update_status_text: String = ""
 var _pending_user_timestamp: String = ""
+var _syncing_feed_vbar: bool = false
 var _resize_timer: Timer = null
 var _autosave_timer: Timer = null
 var _cutout_fade_dark_cache: int = -1
@@ -318,9 +319,26 @@ func _bind_events() -> void:
 	ui["input_text_edit"].gui_input.connect(_on_input_gui_input)
 	ui["input_text_edit"].text_changed.connect(_on_input_text_changed)
 	ui["input_text_edit"].resized.connect(_on_input_text_changed)
-	for sp_key in ["smart_bar_panel", "bottom_dock_panel", "choices_scroll", "top_safe_spacer"]:
+	for sp_key in ["smart_bar_panel", "bottom_dock_panel", "choices_scroll", "top_safe_spacer", "left_stage"]:
 		if ui.has(sp_key) and ui[sp_key] is Control:
 			(ui[sp_key] as Control).resized.connect(_sync_feed_spacers)
+	if ui.has("messages_scroll") and ui["messages_scroll"] is ScrollContainer and ui.has("feed_vscrollbar") and ui["feed_vscrollbar"] is VScrollBar:
+		var m_sc_w: ScrollContainer = ui["messages_scroll"] as ScrollContainer
+		var f_vb_w: VScrollBar = ui["feed_vscrollbar"] as VScrollBar
+		if f_vb_w.get_parent() != null:
+			f_vb_w.get_parent().move_child(f_vb_w, f_vb_w.get_parent().get_child_count() - 1)
+		var nat_vb: VScrollBar = m_sc_w.get_v_scroll_bar()
+		if nat_vb != null:
+			nat_vb.value_changed.connect(func(_v: float): _sync_feed_vscrollbar_values())
+			nat_vb.changed.connect(_sync_feed_vscrollbar_values)
+		m_sc_w.visibility_changed.connect(_sync_feed_vscrollbar_values)
+		f_vb_w.value_changed.connect(func(v: float):
+			if _syncing_feed_vbar:
+				return
+			_syncing_feed_vbar = true
+			m_sc_w.scroll_vertical = int(roundf(v))
+			_syncing_feed_vbar = false
+		)
 	ui["narrative_box"].meta_clicked.connect(_on_meta_clicked)
 	ui["live_thinking_toggle_btn"].pressed.connect(func(): CommonStyle.animate_collapsible(ui["live_thinking_box"], not ui["live_thinking_box"].visible))
 
@@ -778,14 +796,15 @@ func _on_input_text_changed() -> void:
 		var font: Font = te.get_theme_font("font")
 		var font_sz: int = te.get_theme_font_size("font_size")
 		lh = font.get_height(font_sz) if font != null else 22.0
-	var stack_h: float = layout.get_input_stack_height() if layout != null else 96.0
-	var real_3_h: float = roundf(3.0 * lh + 18.0)
+	var stack_h: float = layout.get_input_stack_height() if layout != null else 72.0
+	var pad_v: float = float(LayoutStyle.INPUT_PAD_Y * 2 + 2)
+	var real_3_h: float = roundf(3.0 * lh + pad_v)
 	var target_stack_h: float = maxf(stack_h, real_3_h)
-	var sep_v: float = 4.0
+	var sep_v: float = 2.0
 	var btn_h: float = ceilf((target_stack_h - sep_v) / 2.0)
 	var exact_stack_h: float = btn_h * 2.0 + sep_v
 	var is_compact_in: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
-	var btn_w: float = 38.0 if is_compact_in else 94.0
+	var btn_w: float = 36.0 if is_compact_in else 92.0
 	for tk in ["fast_mode_btn", "web_search_btn", "no_context_btn", "temp_context_btn"]:
 		if ui.has(tk) and ui[tk] is Button:
 			var tb: Button = ui[tk] as Button
@@ -796,8 +815,8 @@ func _on_input_text_changed() -> void:
 		if absf(sb_btn.custom_minimum_size.y - exact_stack_h) > 0.5:
 			sb_btn.custom_minimum_size.y = exact_stack_h
 	var min_h: float = exact_stack_h
-	var max_h: float = maxf(min_h, 10.0 * lh + 18.0)
-	var new_h: float = roundf(clampf(float(target_lines) * lh + 18.0, min_h, max_h))
+	var max_h: float = maxf(min_h, 10.0 * lh + pad_v)
+	var new_h: float = roundf(clampf(float(target_lines) * lh + pad_v, min_h, max_h))
 	if absf(te.custom_minimum_size.y - new_h) > 0.5:
 		te.custom_minimum_size.y = new_h
 		call_deferred("_sync_feed_spacers")
@@ -947,7 +966,7 @@ func handle_choice(choice_text: String) -> void:
 
 func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictionary) -> void:
 	active_pending_task.clear()
-	if api != null and api.detect_provider() == "ollama":
+	if api != null and (api.detect_provider() == "ollama" or ApiClient.is_local_host(str(api._parse_url(api.base_url).get("host", "")))):
 		api.fetch_active_model_context_limit(get_tree())
 
 	# Если ответ предназначался для генератора мини-игр песочницы
@@ -1395,19 +1414,15 @@ func _apply_map_center_button_icon() -> void:
 	btn.tooltip_text = "Центрировать карту"
 
 func _update_cutout_status_bar() -> void:
+	var dark: bool = ThemeManager.is_dark()
+	_update_cutout_fade_texture(dark)
 	if not ui.has("cutout_status_bar"):
 		return
 	var bar: Control = ui["cutout_status_bar"]
 	if not bar.visible:
-		if ui.has("cutout_fade_bg") and ui["cutout_fade_bg"] is Control:
-			(ui["cutout_fade_bg"] as Control).visible = false
 		return
 	var pal: Dictionary = ThemeManager.get_palette()
-	var dark: bool = ThemeManager.is_dark()
 	var mobile_bar_vis: bool = ui.has("mobile_top_row") and ui["mobile_top_row"] is Control and (ui["mobile_top_row"] as Control).visible
-	_update_cutout_fade_texture(dark)
-	if ui.has("cutout_fade_bg") and ui["cutout_fade_bg"] is Control:
-		(ui["cutout_fade_bg"] as Control).visible = not mobile_bar_vis
 	if ui.has("cutout_bg_panel") and ui["cutout_bg_panel"] is PanelContainer:
 		if mobile_bar_vis:
 			var bg_sb: StyleBoxFlat = StyleBoxFlat.new()
@@ -1569,105 +1584,121 @@ func _apply_pending_kb_scroll() -> void:
 	var next_v: int = clampi(int(roundf(float(sc.scroll_vertical) + delta_px)), 0, max_v)
 	sc.scroll_vertical = next_v
 
-func _sync_feed_spacers() -> void:
-	if ui.has("feed_top_spacer") and ui["feed_top_spacer"] is Control:
-		var top_h: float = 0.0
-		if ui.has("top_safe_spacer") and ui["top_safe_spacer"] is Control:
-			top_h += maxf((ui["top_safe_spacer"] as Control).size.y, (ui["top_safe_spacer"] as Control).custom_minimum_size.y)
-		if ui.has("smart_bar_panel") and ui["smart_bar_panel"] is Control and (ui["smart_bar_panel"] as Control).visible:
-			top_h += maxf((ui["smart_bar_panel"] as Control).size.y, (ui["smart_bar_panel"] as Control).get_combined_minimum_size().y)
-		(ui["feed_top_spacer"] as Control).custom_minimum_size.y = roundf(top_h + 12.0)
+func _sync_feed_vscrollbar_values() -> void:
+	if not ui.has("messages_scroll") or not ui.has("feed_vscrollbar"):
+		return
+	var m_sc: ScrollContainer = ui["messages_scroll"] as ScrollContainer
+	var f_vb: VScrollBar = ui["feed_vscrollbar"] as VScrollBar
+	if m_sc == null or f_vb == null:
+		return
+	var nat_vb: VScrollBar = m_sc.get_v_scroll_bar()
+	if nat_vb == null or not m_sc.visible:
+		f_vb.visible = false
+		return
+	var max_v: float = nat_vb.max_value
+	var page_v: float = nat_vb.page
+	var has_scroll: bool = (max_v > page_v + 1.5)
+	f_vb.visible = has_scroll
+	if not has_scroll:
+		return
+	_syncing_feed_vbar = true
+	f_vb.min_value = nat_vb.min_value
+	f_vb.max_value = max_v
+	f_vb.page = page_v
+	f_vb.step = nat_vb.step
+	f_vb.value = nat_vb.value
+	_syncing_feed_vbar = false
 
-	# Синхронизируем высоту градиентного затенения до точного нижнего края панели статуса модели
+func _sync_feed_spacers() -> void:
+	var ls_c: Control = ui.get("left_stage", null) as Control
+	var top_open_y: float = 0.0
+	var sb_vis: bool = ui.has("smart_bar_panel") and ui["smart_bar_panel"] is Control and (ui["smart_bar_panel"] as Control).visible
+	if sb_vis:
+		var sb_c: Control = ui["smart_bar_panel"] as Control
+		if ls_c != null and ls_c.size.y > 40.0 and sb_c.size.y > 4.0:
+			var sb_rel_bot: float = (sb_c.global_position.y + sb_c.size.y) - ls_c.global_position.y
+			if sb_rel_bot > 16.0:
+				top_open_y = sb_rel_bot
+		if top_open_y <= 16.0:
+			var top_sp_h: float = 0.0
+			if ui.has("top_safe_spacer") and ui["top_safe_spacer"] is Control:
+				top_sp_h = maxf((ui["top_safe_spacer"] as Control).size.y, (ui["top_safe_spacer"] as Control).custom_minimum_size.y)
+			top_open_y = top_sp_h + maxf(sb_c.size.y, sb_c.get_combined_minimum_size().y) + 4.0
+	if ui.has("feed_top_spacer") and ui["feed_top_spacer"] is Control:
+		(ui["feed_top_spacer"] as Control).custom_minimum_size.y = roundf(top_open_y + 10.0)
+
+	# Верхняя подложка с прогрессивным градиентом и блюром всегда плавно скрывает ленту под верхней панелью (и на ПК, и на Android)
 	if ui.has("cutout_fade_bg") and ui["cutout_fade_bg"] is Control:
+		_update_cutout_fade_texture(ThemeManager.is_dark())
 		var fade_bg: Control = ui["cutout_fade_bg"] as Control
-		var cutout_vis: bool = ui.has("cutout_status_bar") and (ui["cutout_status_bar"] as Control).visible
-		var mobile_bar_vis: bool = ui.has("mobile_top_row") and ui["mobile_top_row"] is Control and (ui["mobile_top_row"] as Control).visible
-		fade_bg.visible = cutout_vis and not mobile_bar_vis
+		fade_bg.visible = sb_vis and top_open_y > 8.0
 		if fade_bg.visible:
-			var fade_h: float = 44.0
-			if ui.has("smart_bar_panel") and ui["smart_bar_panel"] is Control and (ui["smart_bar_panel"] as Control).visible and ui.has("left_stage") and ui["left_stage"] is Control:
-				var sb_c: Control = ui["smart_bar_panel"] as Control
-				var ls_c: Control = ui["left_stage"] as Control
-				var sb_rel_bot: float = (sb_c.global_position.y + maxf(sb_c.size.y, sb_c.get_combined_minimum_size().y)) - ls_c.global_position.y
-				if sb_rel_bot > 24.0:
-					fade_h = sb_rel_bot
-				else:
-					var top_sp_h: float = 0.0
-					if ui.has("top_safe_spacer") and ui["top_safe_spacer"] is Control:
-						top_sp_h = maxf((ui["top_safe_spacer"] as Control).size.y, (ui["top_safe_spacer"] as Control).custom_minimum_size.y)
-					fade_h = top_sp_h + maxf(sb_c.size.y, sb_c.get_combined_minimum_size().y) + 6.0
 			fade_bg.offset_top = 0.0
-			fade_bg.offset_bottom = roundf(fade_h)
+			fade_bg.offset_bottom = roundf(top_open_y + LayoutStyle.TOP_FADE_FEATHER_PX)
 
 	var choices_vis: bool = ui.has("choices_scroll") and ui["choices_scroll"] is Control and (ui["choices_scroll"] as Control).visible
 	var dock_h: float = 0.0
 	if ui.has("bottom_dock_panel") and ui["bottom_dock_panel"] is Control and (ui["bottom_dock_panel"] as Control).visible:
 		dock_h = maxf((ui["bottom_dock_panel"] as Control).size.y, (ui["bottom_dock_panel"] as Control).get_combined_minimum_size().y)
 
-	# В режиме Игры с вариантами ограничиваем messages_scroll верхним краем choices_scroll, чтобы нативный скроллбар не тянулся за варианты
+	# Определяем верхнюю границу нижних блоков (варианты действий + док ввода) относительно left_stage
+	var lv_b: Control = ui.get("left_vbox", null) as Control
+	var pass_b: Control = ui.get("narrative_container", null) as Control
+	var edge_b: Control = ui.get("bottom_edge_spacer", null) as Control
+	var any_bot_vis: bool = false
+	var topmost_y: float = 1e9
+	if lv_b != null and ls_c != null:
+		var after_pass: bool = (pass_b == null)
+		for ch_n in lv_b.get_children():
+			if ch_n == pass_b:
+				after_pass = true
+				continue
+			if not after_pass or ch_n == edge_b:
+				continue
+			if ch_n is Control and (ch_n as Control).visible:
+				var ch_ctrl: Control = ch_n as Control
+				any_bot_vis = true
+				if ch_ctrl.size.y > 4.0 and ch_ctrl.global_position.y < topmost_y:
+					topmost_y = ch_ctrl.global_position.y
+
+	var bot_reserve_h: float = 0.0
+	if any_bot_vis:
+		var ls_bot_y: float = (ls_c.global_position.y + ls_c.size.y) if ls_c != null else 0.0
+		if ls_c != null and topmost_y < 1e8 and ls_c.size.y > 100.0 and ls_bot_y > topmost_y:
+			bot_reserve_h = ls_bot_y - topmost_y
+		else:
+			var ch_fb: float = 0.0
+			if choices_vis:
+				var ch_c2: Control = ui["choices_scroll"] as Control
+				ch_fb = maxf(ch_c2.size.y, ch_c2.custom_minimum_size.y) + 4.0
+			var edge_h: float = maxf(edge_b.size.y, edge_b.custom_minimum_size.y) if edge_b != null else 2.0
+			bot_reserve_h = dock_h + ch_fb + edge_h + 4.0
+
+	# Лента ВСЕГДА остаётся на всю высоту left_stage (фоновый слой без резкой обрезки!)
 	if ui.has("messages_scroll") and ui["messages_scroll"] is ScrollContainer:
 		var m_sc: ScrollContainer = ui["messages_scroll"] as ScrollContainer
-		if choices_vis and ui.has("left_stage") and ui["left_stage"] is Control:
-			var ls_c2: Control = ui["left_stage"] as Control
-			var ch_c: Control = ui["choices_scroll"] as Control
-			var ch_h: float = maxf(ch_c.size.y, ch_c.custom_minimum_size.y)
-			var edge_h: float = 6.0
-			if ui.has("bottom_edge_spacer") and ui["bottom_edge_spacer"] is Control:
-				edge_h = maxf((ui["bottom_edge_spacer"] as Control).size.y, (ui["bottom_edge_spacer"] as Control).custom_minimum_size.y)
-			var reserve_bot: float = dock_h + ch_h + edge_h + 14.0
-			var ls_bot_y: float = ls_c2.global_position.y + ls_c2.size.y
-			var ch_top_y: float = ch_c.global_position.y
-			if ls_c2.size.y > 120.0 and ch_c.size.y > 4.0 and ch_top_y > ls_c2.global_position.y + 40.0 and ls_bot_y > ch_top_y:
-				reserve_bot = ls_bot_y - ch_top_y + 4.0
-			m_sc.offset_bottom = -roundf(clampf(reserve_bot, 0.0, maxf(0.0, ls_c2.size.y - 80.0)))
-		else:
-			m_sc.offset_bottom = 0.0
-
+		m_sc.offset_top = 0.0
+		m_sc.offset_bottom = 0.0
 	if ui.has("feed_bottom_spacer") and ui["feed_bottom_spacer"] is Control:
-		if choices_vis:
-			(ui["feed_bottom_spacer"] as Control).custom_minimum_size.y = 10.0
-		else:
-			(ui["feed_bottom_spacer"] as Control).custom_minimum_size.y = roundf(dock_h + 22.0)
+		(ui["feed_bottom_spacer"] as Control).custom_minimum_size.y = roundf(bot_reserve_h + 14.0)
 
-	# Нижняя полупрозрачная подложка-градиент под полем ввода и всеми видимыми блоками над ним до нижней границы ленты
+	# Нижняя полупрозрачная подложка-градиент с блюром под всеми нижними блоками
 	if ui.has("bottom_fade_bg") and ui["bottom_fade_bg"] is Control:
 		_update_bottom_fade_texture(ThemeManager.is_dark())
 		var bot_fade: Control = ui["bottom_fade_bg"] as Control
-		var ls_b: Control = ui.get("left_stage", null) as Control
-		var lv_b: Control = ui.get("left_vbox", null) as Control
-		var pass_b: Control = ui.get("narrative_container", null) as Control
-		var edge_b: Control = ui.get("bottom_edge_spacer", null) as Control
-		var any_bot_vis: bool = false
-		var topmost_y: float = 1e9
-		if lv_b != null and ls_b != null:
-			var after_pass: bool = (pass_b == null)
-			for ch_n in lv_b.get_children():
-				if ch_n == pass_b:
-					after_pass = true
-					continue
-				if not after_pass or ch_n == edge_b:
-					continue
-				if ch_n is Control and (ch_n as Control).visible:
-					var ch_ctrl: Control = ch_n as Control
-					any_bot_vis = true
-					if ch_ctrl.size.y > 4.0 and ch_ctrl.global_position.y < topmost_y:
-						topmost_y = ch_ctrl.global_position.y
 		bot_fade.visible = any_bot_vis
-		if any_bot_vis and ls_b != null:
-			var ls_bot_y2: float = ls_b.global_position.y + ls_b.size.y
-			var bot_fade_h: float = 0.0
-			if topmost_y < 1e8 and ls_b.size.y > 100.0 and ls_bot_y2 > topmost_y:
-				bot_fade_h = (ls_bot_y2 - topmost_y) + LayoutStyle.BOTTOM_FADE_FEATHER_PX
-			else:
-				var ch_fallback: float = 0.0
-				if choices_vis:
-					var ch_c2: Control = ui["choices_scroll"] as Control
-					ch_fallback = maxf(ch_c2.size.y, ch_c2.custom_minimum_size.y) + 6.0
-				bot_fade_h = dock_h + ch_fallback + 32.0
-			var max_bf_h: float = maxf(80.0, ls_b.size.y * 0.65) if ls_b.size.y > 120.0 else 360.0
+		if any_bot_vis and ls_c != null:
+			var bot_fade_h: float = bot_reserve_h + LayoutStyle.BOTTOM_FADE_FEATHER_PX
+			var max_bf_h: float = maxf(80.0, ls_c.size.y * 0.65) if ls_c.size.y > 120.0 else 360.0
 			bot_fade.offset_top = -roundf(clampf(bot_fade_h, 0.0, max_bf_h))
 			bot_fade.offset_bottom = 0.0
+
+	# Выделенный скроллбар ленты строго в открытой рабочей зоне (не заходит на верхнюю панель и варианты действий)
+	if ui.has("feed_vscrollbar") and ui["feed_vscrollbar"] is VScrollBar:
+		var f_vb: VScrollBar = ui["feed_vscrollbar"] as VScrollBar
+		f_vb.offset_top = roundf(top_open_y + 4.0)
+		f_vb.offset_bottom = -roundf(bot_reserve_h + 4.0)
+		_sync_feed_vscrollbar_values()
 
 func _schedule_viewport_resize(force: bool = false) -> void:
 	if force:

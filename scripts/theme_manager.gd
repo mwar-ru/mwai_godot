@@ -201,12 +201,14 @@ static func _make_crisp_system_font(names: PackedStringArray, weight: int, itali
 	sf.font_names = names
 	sf.font_weight = weight
 	sf.font_italic = italic
-	sf.antialiasing = TextServer.FONT_ANTIALIASING_LCD
-	sf.hinting = TextServer.HINTING_NORMAL
-	sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+	# В gl_compatibility (OpenGL) LCD-сглаживание инвертирует цветные эмодзи/пиктограммы и портит Segoe UI — используем GRAY + LIGHT + AUTO
+	sf.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+	sf.hinting = TextServer.HINTING_LIGHT
+	sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
 	sf.allow_system_fallback = true
 	sf.multichannel_signed_distance_field = false
 	sf.generate_mipmaps = false
+	sf.oversampling = 0.0
 	return sf
 
 static func create_theme(font_size: int = 16) -> Theme:
@@ -252,7 +254,9 @@ static func create_theme(font_size: int = 16) -> Theme:
 	th.set_color("font_readonly_color", "CodeEdit", p["text"])
 	th.set_color("title_color", "Window", p["text"])
 
-	var sb_panel: StyleBoxFlat = CommonStyle.make_flat_stylebox(p["bg_panel"], p["border"], 1, 11, 10, 7, 2, 0.08)
+	var sb_panel: StyleBoxFlat = CommonStyle.make_flat_stylebox(p["bg_panel"], p["border"], 1, 11, 10, 7, 0, 0.0)
+	sb_panel.anti_aliasing = true
+	sb_panel.anti_aliasing_size = 1.0
 	th.set_stylebox("panel", "PanelContainer", sb_panel)
 	th.set_stylebox("embedded_border", "Window", sb_panel)
 

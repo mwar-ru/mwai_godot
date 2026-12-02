@@ -71,7 +71,7 @@ func record_model_context_limit(p_url: String, p_model: String, limit_tokens: in
 		_save_ctx_cache()
 
 static func _extract_ctx_limit_from_dict(m: Dictionary) -> int:
-	for k in ["context_length", "context_window", "max_model_len", "max_context_length", "inputTokenLimit", "input_token_limit", "num_ctx", "n_ctx", "max_input_tokens"]:
+	for k in ["loaded_context_length", "context_length", "context_window", "max_model_len", "max_context_length", "inputTokenLimit", "input_token_limit", "num_ctx", "n_ctx", "max_input_tokens"]:
 		if m.has(k):
 			var v: int = int(m[k])
 			if v >= 1024:
@@ -156,19 +156,23 @@ func fetch_active_model_context_limit(tree: SceneTree) -> int:
 		return cached_before
 	var prov: String = detect_provider()
 	var u: Dictionary = _parse_url(base_url)
-	var scheme: String = "https" if bool(u.get("use_tls", false)) else "http"
+	var scheme: String = "https" if bool(u.get("is_ssl", false)) else "http"
 	var host_s: String = str(u.get("host", "localhost"))
 	var port_i: int = int(u.get("port", 443 if scheme == "https" else 80))
 	var port_part: String = "" if ((scheme == "https" and port_i == 443) or (scheme == "http" and port_i == 80)) else (":" + str(port_i))
 	var origin: String = "%s://%s%s" % [scheme, host_s, port_part]
 	var path_prefix: String = str(u.get("path_prefix", ""))
+	var is_local_srv: bool = is_local_host(host_s)
 
-	if prov == "ollama":
+	# Для Ollama и ЛЮБОГО локального сервера (включая OpenAI-compatible URL /v1) сначала проверяем живой /api/ps и LM Studio /api/v0/models
+	if prov == "ollama" or is_local_srv:
 		var op: String = path_prefix.trim_suffix("/v1")
 		var found_ctx: int = 0
-		# 1) Сначала опрашиваем /api/ps — именно там Ollama отдаёт фактический загруженный context_length (напр. 65536 = 64k)!
-		var ps_parsed: Variant = await _http_json_get(tree, origin + op + "/api/ps", _get_headers(prov), 5.0)
-		if ps_parsed is Dictionary:
+		var is_ollama_alive: bool = false
+		# 1) Опрашиваем /api/ps — именно там Ollama отдаёт фактический загруженный context_length (напр. 65536 = 64k)!
+		var ps_parsed: Variant = await _http_json_get(tree, origin + op + "/api/ps", _get_headers(prov), 4.0)
+		if ps_parsed is Dictionary and (ps_parsed as Dictionary).has("models"):
+			is_ollama_alive = true
 			var ps_models: Variant = (ps_parsed as Dictionary).get("models", [])
 			if ps_models is Array:
 				for pm_var in (ps_models as Array):
@@ -180,8 +184,28 @@ func fetch_active_model_context_limit(tree: SceneTree) -> int:
 							if ps_ctx >= 1024:
 								found_ctx = ps_ctx
 								break
+		# 1б) Если сервер не Ollama, но локальный (например LM Studio) — пробуем /api/v0/models (loaded_context_length)
+		if found_ctx < 1024 and not is_ollama_alive and is_local_srv:
+			var lms_parsed: Variant = await _http_json_get(tree, origin + "/api/v0/models", _get_headers(prov), 3.0)
+			if lms_parsed is Dictionary and (lms_parsed as Dictionary).get("data") is Array:
+				for lms_var in ((lms_parsed as Dictionary)["data"] as Array):
+					if lms_var is Dictionary:
+						var lms_m: Dictionary = lms_var as Dictionary
+						var lms_id: String = str(lms_m.get("id", ""))
+						if _ollama_model_matches(lms_id, model_name):
+							var lms_ctx: int = _extract_ctx_limit_from_dict(lms_m)
+							if lms_ctx >= 1024:
+								found_ctx = lms_ctx
+								break
+		# 1в) Если Ollama запущена на этом же ПК, а модель ещё не загружена в VRAM — проверяем OLLAMA_CONTEXT_LENGTH
+		if found_ctx < 1024 and is_ollama_alive:
+			var hl_env: String = host_s.strip_edges().to_lower()
+			if hl_env == "localhost" or hl_env == "127.0.0.1" or hl_env == "::1":
+				var env_ctx_s: String = OS.get_environment("OLLAMA_CONTEXT_LENGTH").strip_edges()
+				if env_ctx_s.is_valid_int() and int(env_ctx_s) >= 1024:
+					found_ctx = int(env_ctx_s)
 		# 2) Если модель ещё не загружена в /api/ps — проверяем /api/show (сначала parameters num_ctx, затем model_info)
-		if found_ctx < 1024:
+		if found_ctx < 1024 and (prov == "ollama" or is_ollama_alive):
 			var url_show: String = origin + op + "/api/show"
 			var req: HTTPRequest = HTTPRequest.new()
 			req.timeout = 6.0
@@ -219,7 +243,8 @@ func fetch_active_model_context_limit(tree: SceneTree) -> int:
 			record_model_context_limit(base_url, model_name, found_ctx, true)
 			model_context_limit_updated.emit(found_ctx)
 			return found_ctx
-		return cached_before
+		if prov == "ollama" or is_ollama_alive:
+			return cached_before
 
 	if prov == "gemini":
 		var clean_m: String = model_name.strip_edges()
@@ -369,7 +394,7 @@ func _get_headers(active_provider: String) -> PackedStringArray:
 	var h: Array[String] = [
 		"Content-Type: application/json",
 		"Accept: application/json",
-		"User-Agent: Mozilla/5.0 mwar-AI-Playground/0.5.7"
+		"User-Agent: Mozilla/5.0 mwar-AI-Playground/0.5.9"
 	]
 	var tok: String = auth_token.strip_edges()
 	if tok != "":
@@ -701,7 +726,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 				"model": model_name,
 				"messages": effective_msgs,
 				"stream": true,
-				"options": {"temperature": 0.35 if is_game else 0.7, "num_ctx": 16384}
+				"options": {"temperature": 0.35 if is_game else 0.7}
 			}
 			if use_json_mode:
 				payload_dict["format"] = "json"
@@ -1016,7 +1041,7 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 				"model": model_name,
 				"messages": effective_msgs,
 				"stream": true,
-				"options": {"temperature": 0.4, "num_ctx": 16384}
+				"options": {"temperature": 0.4}
 			}
 			if expect_json:
 				payload["format"] = "json"

@@ -36,8 +36,8 @@ func _create_choice_card(icon_prefix: String, title_text: String, preview_text: 
 	var title_hex: String = (pal["text"] as Color).to_html(false)
 	var muted_hex: String = (pal["text_muted"] as Color).to_html(false)
 
-	var bb: String = "[font_size=%d][color=#%s]%s %s[/color][/font_size]" % [
-		title_sz, title_hex, icon_prefix, _escape_bb(title_text)
+	var bb: String = "[font_size=%d][color=#%s]%s%s%s[/color][/font_size]" % [
+		title_sz, title_hex, icon_prefix, CommonStyle.emoji_gap(), _escape_bb(title_text)
 	]
 	if preview_text.strip_edges() != "":
 		bb += "\n[font_size=%d][i][color=#%s]   %s[/color][/i][/font_size]" % [

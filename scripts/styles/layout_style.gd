@@ -30,14 +30,17 @@ const CHOICES_MIN_HEIGHT_PX: float = 56.0
 
 # --- Парящие верхняя панель и нижний док ввода ---
 const TOP_BAR_RADIUS: int = 12
-const BOTTOM_DOCK_RADIUS: int = 14
-const BAR_PAD_X: int = 8
-const BAR_PAD_Y: int = 6
-const FLOAT_PANEL_ALPHA_DARK: float = 0.94
-const FLOAT_PANEL_ALPHA_LIGHT: float = 0.96
+const BOTTOM_DOCK_RADIUS: int = 12
+const BAR_PAD_X: int = 6
+const BAR_PAD_Y: int = 3
+const INPUT_PAD_X: int = 8
+const INPUT_PAD_Y: int = 3
+const FLOAT_PANEL_ALPHA_DARK: float = 0.96
+const FLOAT_PANEL_ALPHA_LIGHT: float = 0.98
 
 # --- Верхняя и нижняя подложки (плавный градиент + ослабевающий блюр) ---
 const TOP_FADE_BLUR_PX: float = 7.5              # Сила блюра у верхнего края (0.0 = без блюра)
+const TOP_FADE_FEATHER_PX: float = 22.0          # Плавный заход верхнего блюра на край ленты (px)
 const BOTTOM_FADE_BLUR_PX: float = 7.5           # Сила блюра у нижнего края (0.0 = без блюра)
 const BOTTOM_FADE_FEATHER_PX: float = 28.0       # Плавный заход нижнего блюра на край ленты (px)
 const TOP_FADE_COLOR_DARK: Color = Color(0.03, 0.05, 0.09, 0.82)
@@ -66,10 +69,12 @@ static func create_floating_top_bar_style() -> StyleBoxFlat:
 	var dark: bool = ThemeManager.is_dark()
 	var bg_c: Color = pal["bg_panel"]
 	var float_bg: Color = Color(bg_c.r, bg_c.g, bg_c.b, FLOAT_PANEL_ALPHA_DARK if dark else FLOAT_PANEL_ALPHA_LIGHT)
-	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(float_bg, pal["border"], 1, TOP_BAR_RADIUS, BAR_PAD_X, BAR_PAD_Y)
-	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.24 if dark else 0.10)
-	sb.shadow_size = 8
-	sb.shadow_offset = Vector2(0, 2)
+	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(float_bg, pal["border"], 1, TOP_BAR_RADIUS, BAR_PAD_X, BAR_PAD_Y, 0, 0.0)
+	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.0)
+	sb.shadow_size = 0
+	sb.shadow_offset = Vector2.ZERO
+	sb.anti_aliasing = true
+	sb.anti_aliasing_size = 1.0
 	return sb
 
 static func create_floating_bottom_dock_style() -> StyleBoxFlat:
@@ -77,8 +82,18 @@ static func create_floating_bottom_dock_style() -> StyleBoxFlat:
 	var dark: bool = ThemeManager.is_dark()
 	var bg_c: Color = pal["bg_panel"]
 	var float_bg: Color = Color(bg_c.r, bg_c.g, bg_c.b, FLOAT_PANEL_ALPHA_DARK if dark else FLOAT_PANEL_ALPHA_LIGHT)
-	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(float_bg, pal["border"], 1, BOTTOM_DOCK_RADIUS, BAR_PAD_X, BAR_PAD_Y)
-	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.28 if dark else 0.12)
-	sb.shadow_size = 10
-	sb.shadow_offset = Vector2(0, -2)
+	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(float_bg, pal["border"], 1, BOTTOM_DOCK_RADIUS, BAR_PAD_X, BAR_PAD_Y, 0, 0.0)
+	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.0)
+	sb.shadow_size = 0
+	sb.shadow_offset = Vector2.ZERO
+	sb.anti_aliasing = true
+	sb.anti_aliasing_size = 1.0
+	return sb
+
+static func create_compact_input_style(focused: bool = false) -> StyleBoxFlat:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var border_c: Color = pal["accent"] if focused else pal["border"]
+	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_canvas"], border_c, 1, 9, INPUT_PAD_X, INPUT_PAD_Y, 0, 0.0)
+	sb.anti_aliasing = true
+	sb.anti_aliasing_size = 1.0
 	return sb

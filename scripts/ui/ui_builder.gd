@@ -99,7 +99,7 @@ static func build(target: Control) -> Dictionary:
 	left_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	left_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	left_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	left_vbox.add_theme_constant_override("separation", 6)
+	left_vbox.add_theme_constant_override("separation", 4)
 	r["left_vbox"] = left_vbox
 	left_stage.add_child(left_vbox)
 
@@ -151,8 +151,22 @@ static func build(target: Control) -> Dictionary:
 		m_sc.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		m_sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		m_sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		# Скрываем встроенный полноэкранный скроллбар — его заменяет feed_vscrollbar строго в свободной рабочей зоне
+		m_sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 		left_stage.add_child(m_sc)
 		left_stage.move_child(m_sc, 0)
+
+		# Выделенный скроллбар ленты строго между верхней панелью и нижними блоками (без обрезки самой ленты!)
+		var feed_vbar: VScrollBar = VScrollBar.new()
+		feed_vbar.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
+		feed_vbar.offset_left = -10.0
+		feed_vbar.offset_right = 0.0
+		feed_vbar.offset_top = 56.0
+		feed_vbar.offset_bottom = -120.0
+		feed_vbar.mouse_filter = Control.MOUSE_FILTER_STOP
+		feed_vbar.visible = false
+		left_stage.add_child(feed_vbar)
+		r["feed_vscrollbar"] = feed_vbar
 
 		# Плавный градиент + ослабевающий блюр в верхней зоне (от выреза до нижнего края панели статуса модели) поверх ленты, но под left_vbox
 		var cutout_fade_bg: ColorRect = ColorRect.new()
@@ -219,7 +233,7 @@ static func build(target: Control) -> Dictionary:
 	bottom_dock_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	var bottom_dock_vbox: VBoxContainer = VBoxContainer.new()
 	bottom_dock_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bottom_dock_vbox.add_theme_constant_override("separation", 5)
+	bottom_dock_vbox.add_theme_constant_override("separation", 2)
 	bottom_dock_panel.add_child(bottom_dock_vbox)
 
 	var dock_children: Array[Node] = []
@@ -238,9 +252,9 @@ static func build(target: Control) -> Dictionary:
 	r["bottom_dock_panel"] = bottom_dock_panel
 	r["bottom_dock_vbox"] = bottom_dock_vbox
 
-	# Небольшой нижний отступ под карточкой ввода (сама лента уходит под него до нижнего края)
+	# Минимальный нижний отступ под карточкой ввода (сама лента уходит под него до нижнего края)
 	var bot_edge_spacer: Control = Control.new()
-	bot_edge_spacer.custom_minimum_size = Vector2(0, 6)
+	bot_edge_spacer.custom_minimum_size = Vector2(0, 2)
 	bot_edge_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	left_vbox.add_child(bot_edge_spacer)
 	r["bottom_edge_spacer"] = bot_edge_spacer
@@ -256,7 +270,7 @@ static func build(target: Control) -> Dictionary:
 		var inp_row: Node = te.get_parent()
 		if inp_row != null:
 			if inp_row is BoxContainer:
-				(inp_row as BoxContainer).add_theme_constant_override("separation", 6)
+				(inp_row as BoxContainer).add_theme_constant_override("separation", 4)
 			var fast_btn: Button = r.get("fast_mode_btn", null) as Button
 			if fast_btn == null:
 				fast_btn = Button.new()
@@ -305,8 +319,8 @@ static func build(target: Control) -> Dictionary:
 			toggles_grid.columns = 2
 			toggles_grid.size_flags_horizontal = Control.SIZE_SHRINK_END
 			toggles_grid.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-			toggles_grid.add_theme_constant_override("h_separation", 4)
-			toggles_grid.add_theme_constant_override("v_separation", 4)
+			toggles_grid.add_theme_constant_override("h_separation", 3)
+			toggles_grid.add_theme_constant_override("v_separation", 2)
 			toggles_grid.add_child(fast_btn)
 			toggles_grid.add_child(ws_btn)
 			toggles_grid.add_child(nc_btn)
