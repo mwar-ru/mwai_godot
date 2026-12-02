@@ -150,7 +150,7 @@ func fetch_active_model_context_limit(tree: SceneTree) -> int:
 	var found_ctx: int = 0
 	var params_str: String = str(d.get("parameters", ""))
 	if params_str != "":
-		var re_ctx: RegEx = RegEx.create_from_string("(?im)^\s*num_ctx\s+(\d+)")
+		var re_ctx: RegEx = RegEx.create_from_string("(?im)^\\s*num_ctx\\s+(\\d+)")
 		var cm: RegExMatch = re_ctx.search(params_str)
 		if cm != null:
 			var nv: int = int(cm.get_string(1))

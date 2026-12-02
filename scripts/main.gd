@@ -210,7 +210,7 @@ func _ready() -> void:
 	if ui.has("temp_context_btn"):
 		ui["temp_context_btn"].visible = true
 	if api.has_signal("model_context_limit_updated"):
-		api.model_context_limit_updated.connect(func(_u: String, _m: String, _lim: int): update_smartbar_ui())
+		api.model_context_limit_updated.connect(func(_lim: int): update_smartbar_ui())
 	if api.has_method("fetch_active_model_context_limit"):
 		api.fetch_active_model_context_limit(get_tree())
 	if not (OS.has_feature("android") or OS.has_feature("ios")):
