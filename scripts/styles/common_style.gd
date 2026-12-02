@@ -8,6 +8,10 @@ const COLOR_BORDER       = Color("#2a2d4a")
 const COLOR_ACCENT       = Color("#4facfe")
 const COLOR_TEXT_PRIMARY = Color("#ffffff")
 const COLOR_TEXT_MUTED   = Color("#94a3b8")
+const UI_ANIM_DURATION: float = 0.22
+
+static var _center_map_icon_cache: Dictionary = {}
+static var _blur_fade_shader: Shader = null
 
 static var _re_item: RegEx
 static var _re_loc: RegEx
@@ -523,22 +527,26 @@ static func _kill_anim_tween(ctrl: Control) -> void:
 			(old_tw as Tween).kill()
 		ctrl.remove_meta("_mw_anim_tween")
 
-static func animate_popup_open(ctrl: Control, _slide_px: float = 0.0, duration: float = 0.13) -> void:
+static func animate_popup_open(ctrl: Control, _slide_px: float = 0.0, duration: float = UI_ANIM_DURATION) -> void:
 	if ctrl == null or not is_instance_valid(ctrl) or not ctrl.is_inside_tree():
 		return
 	_kill_anim_tween(ctrl)
 	ctrl.pivot_offset = Vector2(ctrl.size.x * 0.5, 0.0)
-	ctrl.scale = Vector2(1.0, 0.88)
+	ctrl.scale = Vector2(0.96, 0.84)
 	ctrl.modulate = Color(1.0, 1.0, 1.0, 0.0)
 	var tw: Tween = ctrl.create_tween()
-	tw.set_parallel(true)
 	tw.set_trans(Tween.TRANS_CUBIC)
 	tw.set_ease(Tween.EASE_OUT)
+	tw.tween_interval(0.016)
+	tw.tween_callback(func():
+		if is_instance_valid(ctrl):
+			ctrl.pivot_offset = Vector2(ctrl.size.x * 0.5, 0.0)
+	)
 	tw.tween_property(ctrl, "scale", Vector2.ONE, duration)
-	tw.tween_property(ctrl, "modulate:a", 1.0, duration)
+	tw.parallel().tween_property(ctrl, "modulate:a", 1.0, duration)
 	ctrl.set_meta("_mw_anim_tween", tw)
 
-static func animate_popup_close(ctrl: Control, on_done: Callable, _slide_px: float = 0.0, duration: float = 0.10) -> void:
+static func animate_popup_close(ctrl: Control, on_done: Callable, _slide_px: float = 0.0, duration: float = UI_ANIM_DURATION) -> void:
 	if ctrl == null or not is_instance_valid(ctrl) or not ctrl.is_inside_tree() or not ctrl.visible:
 		if on_done.is_valid():
 			on_done.call()
@@ -549,7 +557,7 @@ static func animate_popup_close(ctrl: Control, on_done: Callable, _slide_px: flo
 	tw.set_parallel(true)
 	tw.set_trans(Tween.TRANS_CUBIC)
 	tw.set_ease(Tween.EASE_IN)
-	tw.tween_property(ctrl, "scale", Vector2(1.0, 0.90), duration)
+	tw.tween_property(ctrl, "scale", Vector2(0.96, 0.84), duration)
 	tw.tween_property(ctrl, "modulate:a", 0.0, duration)
 	tw.finished.connect(func():
 		if is_instance_valid(ctrl):
@@ -560,7 +568,7 @@ static func animate_popup_close(ctrl: Control, on_done: Callable, _slide_px: flo
 	)
 	ctrl.set_meta("_mw_anim_tween", tw)
 
-static func animate_modal_open(backdrop: Control, card: Control, duration: float = 0.17) -> void:
+static func animate_modal_open(backdrop: Control, card: Control, duration: float = UI_ANIM_DURATION) -> void:
 	if card == null or not is_instance_valid(card) or not card.is_inside_tree():
 		return
 	_kill_anim_tween(card)
@@ -570,20 +578,28 @@ static func animate_modal_open(backdrop: Control, card: Control, duration: float
 		var btw: Tween = backdrop.create_tween()
 		btw.set_trans(Tween.TRANS_CUBIC)
 		btw.set_ease(Tween.EASE_OUT)
+		btw.tween_interval(0.016)
 		btw.tween_property(backdrop, "modulate:a", 1.0, duration)
 		backdrop.set_meta("_mw_anim_tween", btw)
 	var target_y: float = card.position.y
-	card.position.y = target_y + 14.0
+	card.pivot_offset = card.size * 0.5
+	card.scale = Vector2(0.93, 0.93)
+	card.position.y = target_y + 18.0
 	card.modulate.a = 0.0
 	var tw: Tween = card.create_tween()
-	tw.set_parallel(true)
 	tw.set_trans(Tween.TRANS_CUBIC)
 	tw.set_ease(Tween.EASE_OUT)
-	tw.tween_property(card, "position:y", target_y, duration)
-	tw.tween_property(card, "modulate:a", 1.0, duration)
+	tw.tween_interval(0.016)
+	tw.tween_callback(func():
+		if is_instance_valid(card):
+			card.pivot_offset = card.size * 0.5
+	)
+	tw.tween_property(card, "scale", Vector2.ONE, duration)
+	tw.parallel().tween_property(card, "position:y", target_y, duration)
+	tw.parallel().tween_property(card, "modulate:a", 1.0, duration)
 	card.set_meta("_mw_anim_tween", tw)
 
-static func animate_modal_close(backdrop: Control, card: Control, on_done: Callable, duration: float = 0.12) -> void:
+static func animate_modal_close(backdrop: Control, card: Control, on_done: Callable, duration: float = UI_ANIM_DURATION) -> void:
 	if card == null or not is_instance_valid(card) or not card.is_inside_tree():
 		if on_done.is_valid():
 			on_done.call()
@@ -596,14 +612,19 @@ static func animate_modal_close(backdrop: Control, card: Control, on_done: Calla
 		btw.set_ease(Tween.EASE_IN)
 		btw.tween_property(backdrop, "modulate:a", 0.0, duration)
 		backdrop.set_meta("_mw_anim_tween", btw)
+	var orig_y: float = card.position.y
+	card.pivot_offset = card.size * 0.5
 	var tw: Tween = card.create_tween()
 	tw.set_parallel(true)
 	tw.set_trans(Tween.TRANS_CUBIC)
 	tw.set_ease(Tween.EASE_IN)
-	tw.tween_property(card, "position:y", card.position.y + 12.0, duration)
+	tw.tween_property(card, "scale", Vector2(0.94, 0.94), duration)
+	tw.tween_property(card, "position:y", orig_y + 16.0, duration)
 	tw.tween_property(card, "modulate:a", 0.0, duration)
 	tw.finished.connect(func():
 		if is_instance_valid(card):
+			card.scale = Vector2.ONE
+			card.position.y = orig_y
 			card.modulate.a = 1.0
 		if backdrop != null and is_instance_valid(backdrop):
 			backdrop.modulate.a = 1.0
@@ -612,35 +633,81 @@ static func animate_modal_close(backdrop: Control, card: Control, on_done: Calla
 	)
 	card.set_meta("_mw_anim_tween", tw)
 
-static func animate_collapsible(ctrl: Control, show_it: bool, duration: float = 0.14) -> void:
+static func animate_collapsible(ctrl: Control, show_it: bool, duration: float = UI_ANIM_DURATION) -> void:
 	if ctrl == null or not is_instance_valid(ctrl):
 		return
 	_kill_anim_tween(ctrl)
 	if not ctrl.is_inside_tree():
 		ctrl.visible = show_it
+		ctrl.scale = Vector2.ONE
 		ctrl.modulate.a = 1.0
 		return
 	if show_it:
 		ctrl.visible = true
+		ctrl.pivot_offset = Vector2(ctrl.size.x * 0.5, 0.0)
+		ctrl.scale = Vector2(1.0, 0.82)
 		ctrl.modulate.a = 0.0
 		var tw: Tween = ctrl.create_tween()
 		tw.set_trans(Tween.TRANS_CUBIC)
 		tw.set_ease(Tween.EASE_OUT)
-		tw.tween_property(ctrl, "modulate:a", 1.0, duration)
+		tw.tween_interval(0.016)
+		tw.tween_callback(func():
+			if is_instance_valid(ctrl):
+				ctrl.pivot_offset = Vector2(ctrl.size.x * 0.5, 0.0)
+		)
+		tw.tween_property(ctrl, "scale", Vector2.ONE, duration)
+		tw.parallel().tween_property(ctrl, "modulate:a", 1.0, duration)
 		ctrl.set_meta("_mw_anim_tween", tw)
 	else:
 		if not ctrl.visible:
 			return
+		ctrl.pivot_offset = Vector2(ctrl.size.x * 0.5, 0.0)
 		var tw: Tween = ctrl.create_tween()
+		tw.set_parallel(true)
 		tw.set_trans(Tween.TRANS_CUBIC)
 		tw.set_ease(Tween.EASE_IN)
-		tw.tween_property(ctrl, "modulate:a", 0.0, duration * 0.85)
+		tw.tween_property(ctrl, "scale", Vector2(1.0, 0.82), duration)
+		tw.tween_property(ctrl, "modulate:a", 0.0, duration)
 		tw.finished.connect(func():
 			if is_instance_valid(ctrl):
 				ctrl.visible = false
+				ctrl.scale = Vector2.ONE
 				ctrl.modulate.a = 1.0
 		)
 		ctrl.set_meta("_mw_anim_tween", tw)
+
+static func create_center_map_icon(col: Color) -> ImageTexture:
+	var key: String = col.to_html(true)
+	if _center_map_icon_cache.has(key):
+		return _center_map_icon_cache[key] as ImageTexture
+	var sz: int = 16
+	var img: Image = Image.create_empty(sz, sz, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var cx: float = 7.5
+	var cy: float = 7.5
+	for y in range(sz):
+		for x in range(sz):
+			var dx: float = float(x) - cx
+			var dy: float = float(y) - cy
+			var d: float = sqrt(dx * dx + dy * dy)
+			var a: float = 0.0
+			# Внешнее кольцо прицела (радиус ~4.7)
+			var ring_d: float = absf(d - 4.7)
+			if ring_d < 1.15:
+				a = maxf(a, clampf(1.0 - maxf(0.0, ring_d - 0.35) / 0.80, 0.0, 1.0))
+			# Центральная точка (радиус ~1.7)
+			if d < 2.1:
+				a = maxf(a, clampf(1.0 - maxf(0.0, d - 1.25) / 0.85, 0.0, 1.0))
+			# 4 короткие засечки (север, юг, запад, восток)
+			if (x == 7 or x == 8) and (y <= 1 or y >= 14):
+				a = maxf(a, 0.92)
+			if (y == 7 or y == 8) and (x <= 1 or x >= 14):
+				a = maxf(a, 0.92)
+			if a > 0.01:
+				img.set_pixel(x, y, Color(col.r, col.g, col.b, col.a * a))
+	var tex: ImageTexture = ImageTexture.create_from_image(img)
+	_center_map_icon_cache[key] = tex
+	return tex
 
 static func apply_lime_icon_border(src: Image, limit_window_size: bool = false) -> Image:
 	if src == null or src.is_empty():
@@ -760,3 +827,109 @@ static func apply_lime_icon_border(src: Image, limit_window_size: bool = false) 
 				var blend: float = 0.92 if edge_d <= edge_solid else pow(clampf(1.0 - (edge_d - edge_solid) / maxf(0.5, edge_glow - edge_solid), 0.0, 1.0), 1.6) * 0.65
 				out.set_pixel(x, y, src_c.lerp(Color(lime_bright.r, lime_bright.g, lime_bright.b, src_c.a), blend))
 	return out
+
+static func _measure_text_px(text: String, font: Font, font_size: int) -> float:
+	if font != null:
+		return font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	return float(text.length()) * float(font_size) * 0.56
+
+static func wrap_tooltip_to_width(text: String, font: Font, font_size: int, max_width_px: float) -> String:
+	var raw: String = text.replace("\r\n", "\n").replace("\r", "\n")
+	if raw.strip_edges() == "":
+		return raw
+	var limit_w: float = maxf(140.0, max_width_px)
+	var out_lines: Array[String] = []
+	var paras: PackedStringArray = raw.split("\n", true)
+	for para in paras:
+		if para == "":
+			out_lines.append("")
+			continue
+		if _measure_text_px(para, font, font_size) <= limit_w:
+			out_lines.append(para)
+			continue
+		var words: PackedStringArray = para.split(" ", false)
+		var cur: String = ""
+		for w in words:
+			var candidate: String = w if cur == "" else (cur + " " + w)
+			if _measure_text_px(candidate, font, font_size) <= limit_w:
+				cur = candidate
+			else:
+				if cur != "":
+					out_lines.append(cur)
+					cur = ""
+				if _measure_text_px(w, font, font_size) <= limit_w:
+					cur = w
+				else:
+					# Принудительный перенос сверхдлинного URL/токена без пробелов
+					var chunk: String = ""
+					for ci in range(w.length()):
+						var ch: String = w.substr(ci, 1)
+						if chunk != "" and _measure_text_px(chunk + ch, font, font_size) > limit_w:
+							out_lines.append(chunk)
+							chunk = ch
+						else:
+							chunk += ch
+					cur = chunk
+		if cur != "":
+			out_lines.append(cur)
+	return "\n".join(out_lines)
+
+static func _get_progressive_blur_fade_shader() -> Shader:
+	if _blur_fade_shader != null:
+		return _blur_fade_shader
+	var sh: Shader = Shader.new()
+	sh.code = """shader_type canvas_item;
+
+uniform sampler2D screen_tex : hint_screen_texture, repeat_disable, filter_linear;
+uniform vec4 tint_color : source_color = vec4(0.03, 0.05, 0.09, 0.84);
+uniform float max_blur_px = 7.5;
+uniform float from_top = 1.0;
+
+void fragment() {
+	float t = mix(UV.y, 1.0 - UV.y, from_top);
+	float blur_w = smoothstep(0.0, 1.0, t);
+	float tint_w = pow(blur_w, 1.15);
+	float r = max_blur_px * blur_w;
+
+	vec2 px = SCREEN_PIXEL_SIZE;
+	vec2 uv = SCREEN_UV;
+	vec3 col = texture(screen_tex, uv).rgb * 0.20;
+	if (r > 0.25) {
+		float r1 = r * 0.55;
+		float d1 = r1 * 0.7071;
+		float d2 = r * 0.7071;
+		col += texture(screen_tex, clamp(uv + vec2(r1, 0.0) * px, vec2(0.001), vec2(0.999))).rgb * 0.08;
+		col += texture(screen_tex, clamp(uv + vec2(-r1, 0.0) * px, vec2(0.001), vec2(0.999))).rgb * 0.08;
+		col += texture(screen_tex, clamp(uv + vec2(0.0, r1) * px, vec2(0.001), vec2(0.999))).rgb * 0.08;
+		col += texture(screen_tex, clamp(uv + vec2(0.0, -r1) * px, vec2(0.001), vec2(0.999))).rgb * 0.08;
+		col += texture(screen_tex, clamp(uv + vec2(d1, d1) * px, vec2(0.001), vec2(0.999))).rgb * 0.06;
+		col += texture(screen_tex, clamp(uv + vec2(-d1, d1) * px, vec2(0.001), vec2(0.999))).rgb * 0.06;
+		col += texture(screen_tex, clamp(uv + vec2(d1, -d1) * px, vec2(0.001), vec2(0.999))).rgb * 0.06;
+		col += texture(screen_tex, clamp(uv + vec2(-d1, -d1) * px, vec2(0.001), vec2(0.999))).rgb * 0.06;
+		col += texture(screen_tex, clamp(uv + vec2(r, 0.0) * px, vec2(0.001), vec2(0.999))).rgb * 0.04;
+		col += texture(screen_tex, clamp(uv + vec2(-r, 0.0) * px, vec2(0.001), vec2(0.999))).rgb * 0.04;
+		col += texture(screen_tex, clamp(uv + vec2(0.0, r) * px, vec2(0.001), vec2(0.999))).rgb * 0.04;
+		col += texture(screen_tex, clamp(uv + vec2(0.0, -r) * px, vec2(0.001), vec2(0.999))).rgb * 0.04;
+		col += texture(screen_tex, clamp(uv + vec2(d2, d2) * px, vec2(0.001), vec2(0.999))).rgb * 0.02;
+		col += texture(screen_tex, clamp(uv + vec2(-d2, d2) * px, vec2(0.001), vec2(0.999))).rgb * 0.02;
+		col += texture(screen_tex, clamp(uv + vec2(d2, -d2) * px, vec2(0.001), vec2(0.999))).rgb * 0.02;
+		col += texture(screen_tex, clamp(uv + vec2(-d2, -d2) * px, vec2(0.001), vec2(0.999))).rgb * 0.02;
+	} else {
+		col = texture(screen_tex, uv).rgb;
+	}
+	float ta = clamp(tint_color.a * tint_w, 0.0, 1.0);
+	vec3 final_rgb = mix(col, tint_color.rgb, ta);
+	float seam_a = smoothstep(0.0, 0.14, t);
+	COLOR = vec4(final_rgb, seam_a);
+}
+"""
+	_blur_fade_shader = sh
+	return _blur_fade_shader
+
+static func create_progressive_blur_fade_material(tint: Color, blur_px: float, from_top: bool) -> ShaderMaterial:
+	var mat: ShaderMaterial = ShaderMaterial.new()
+	mat.shader = _get_progressive_blur_fade_shader()
+	mat.set_shader_parameter("tint_color", tint)
+	mat.set_shader_parameter("max_blur_px", maxf(0.0, blur_px))
+	mat.set_shader_parameter("from_top", 1.0 if from_top else 0.0)
+	return mat

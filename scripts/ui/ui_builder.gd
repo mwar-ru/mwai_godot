@@ -39,15 +39,11 @@ static func build(target: Control) -> Dictionary:
 	cutout_time_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	cutout_time_lbl.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	cutout_row.add_child(cutout_time_lbl)
-	var cutout_spacer: Control = Control.new()
-	cutout_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cutout_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cutout_row.add_child(cutout_spacer)
 	var cutout_right_lbl: Label = Label.new()
 	cutout_right_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cutout_right_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	cutout_right_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	cutout_right_lbl.size_flags_horizontal = Control.SIZE_SHRINK_END
+	cutout_right_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	cutout_right_lbl.clip_text = true
 	cutout_right_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	cutout_row.add_child(cutout_right_lbl)
@@ -157,6 +153,34 @@ static func build(target: Control) -> Dictionary:
 		m_sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		left_stage.add_child(m_sc)
 		left_stage.move_child(m_sc, 0)
+
+		# Плавный градиент + ослабевающий блюр в верхней зоне (от выреза до нижнего края панели статуса модели) поверх ленты, но под left_vbox
+		var cutout_fade_bg: ColorRect = ColorRect.new()
+		cutout_fade_bg.visible = false
+		cutout_fade_bg.color = Color.WHITE
+		cutout_fade_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cutout_fade_bg.set_anchors_preset(Control.PRESET_TOP_WIDE)
+		cutout_fade_bg.offset_left = 0.0
+		cutout_fade_bg.offset_right = 0.0
+		cutout_fade_bg.offset_top = 0.0
+		cutout_fade_bg.offset_bottom = 86.0
+		left_stage.add_child(cutout_fade_bg)
+		left_stage.move_child(cutout_fade_bg, 1)
+		r["cutout_fade_bg"] = cutout_fade_bg
+
+		# Плавный градиент + ослабевающий блюр в нижней зоне (под полем ввода и блоками над ним до нижней границы ленты) поверх ленты, но под left_vbox
+		var bottom_fade_bg: ColorRect = ColorRect.new()
+		bottom_fade_bg.visible = true
+		bottom_fade_bg.color = Color.WHITE
+		bottom_fade_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bottom_fade_bg.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+		bottom_fade_bg.offset_left = 0.0
+		bottom_fade_bg.offset_right = 0.0
+		bottom_fade_bg.offset_top = -140.0
+		bottom_fade_bg.offset_bottom = 0.0
+		left_stage.add_child(bottom_fade_bg)
+		left_stage.move_child(bottom_fade_bg, 2)
+		r["bottom_fade_bg"] = bottom_fade_bg
 
 		# Прозрачная прослойка в left_vbox пропускает клики/скролл к ленте и хранит welcome_scroll + sandbox_panel
 		var pass_box: VBoxContainer = VBoxContainer.new()
@@ -333,8 +357,8 @@ static func _make_panel_mobile_safe(node: Node) -> void:
 				lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		elif c is Button:
 			var btn: Button = c as Button
-			if btn.text.length() <= 3:
-				btn.custom_minimum_size.x = minf(btn.custom_minimum_size.x, 34.0)
+			if btn.icon != null or btn.text.length() <= 3:
+				btn.custom_minimum_size.x = minf(maxf(btn.custom_minimum_size.x, 30.0), 36.0)
 			else:
 				btn.custom_minimum_size.x = 0.0
 				btn.clip_text = true

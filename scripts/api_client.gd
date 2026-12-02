@@ -60,15 +60,18 @@ func record_model_context_limit(p_url: String, p_model: String, limit_tokens: in
 		return
 	_load_ctx_cache()
 	var k_full: String = _ctx_cache_key(p_url, p_model)
-	var k_model: String = "|" + p_model.strip_edges().to_lower()
-	var changed: bool = (int(_model_ctx_cache.get(k_full, 0)) != limit_tokens) or (int(_model_ctx_cache.get(k_model, 0)) != limit_tokens)
+	var changed: bool = (int(_model_ctx_cache.get(k_full, 0)) != limit_tokens)
 	_model_ctx_cache[k_full] = limit_tokens
-	_model_ctx_cache[k_model] = limit_tokens
+	if not is_local_host(str(_parse_url(p_url).get("host", ""))):
+		var k_model: String = "|" + p_model.strip_edges().to_lower()
+		if int(_model_ctx_cache.get(k_model, 0)) != limit_tokens:
+			changed = true
+		_model_ctx_cache[k_model] = limit_tokens
 	if changed and save_now:
 		_save_ctx_cache()
 
 static func _extract_ctx_limit_from_dict(m: Dictionary) -> int:
-	for k in ["context_length", "context_window", "max_model_len", "max_context_length", "inputTokenLimit", "input_token_limit", "num_ctx", "n_ctx"]:
+	for k in ["context_length", "context_window", "max_model_len", "max_context_length", "inputTokenLimit", "input_token_limit", "num_ctx", "n_ctx", "max_input_tokens"]:
 		if m.has(k):
 			var v: int = int(m[k])
 			if v >= 1024:
@@ -80,7 +83,7 @@ static func _extract_ctx_limit_from_dict(m: Dictionary) -> int:
 			return v2
 	var lim: Variant = m.get("limits", null)
 	if lim is Dictionary:
-		var v3: int = int((lim as Dictionary).get("context", (lim as Dictionary).get("context_length", 0)))
+		var v3: int = int((lim as Dictionary).get("context", (lim as Dictionary).get("context_length", (lim as Dictionary).get("input", 0))))
 		if v3 >= 1024:
 			return v3
 	return 0
@@ -89,15 +92,15 @@ static func _known_cloud_context_limit(p_model: String) -> int:
 	var m: String = p_model.strip_edges().to_lower()
 	if m == "":
 		return 0
-	if "gemini-2.5" in m or "gemini-2.0" in m or "gemini-1.5-pro" in m or "gemini-1.5-flash" in m:
+	if "gemini-3" in m or "gemini-2.5" in m or "gemini-2.0" in m or "gemini-1.5" in m or "gemini-flash" in m or "gemini-pro" in m:
 		return 1048576
 	if "gpt-4.1" in m:
 		return 1047576
-	if "claude-3" in m or "claude-4" in m or "claude-sonnet" in m or "claude-opus" in m or "claude-haiku" in m:
+	if "gpt-5" in m:
+		return 400000
+	if "claude-3" in m or "claude-4" in m or "claude-sonnet" in m or "claude-opus" in m or "claude-haiku" in m or "o3" in m or "o4" in m:
 		return 200000
-	if "gpt-5" in m or "gpt-4o" in m or "o1" in m or "o3" in m or "o4" in m:
-		return 128000
-	if "deepseek" in m or "qwen3" in m or "qwen2.5" in m or "llama-3.3" in m or "llama-3.1" in m or "mistral-large" in m:
+	if "gpt-4o" in m or "o1" in m or "deepseek" in m or "qwen3" in m or "qwen2.5" in m or "llama-3.3" in m or "llama-3.1" in m or "mistral-large" in m:
 		return 128000
 	return 0
 
@@ -108,67 +111,157 @@ func get_model_context_limit(p_url: String = "", p_model: String = "") -> int:
 	var k_full: String = _ctx_cache_key(use_url, use_model)
 	if _model_ctx_cache.has(k_full) and int(_model_ctx_cache[k_full]) >= 1024:
 		return int(_model_ctx_cache[k_full])
-	var k_model: String = "|" + use_model.strip_edges().to_lower()
-	if _model_ctx_cache.has(k_model) and int(_model_ctx_cache[k_model]) >= 1024:
-		return int(_model_ctx_cache[k_model])
+	var host_s: String = str(_parse_url(use_url).get("host", ""))
+	if not is_local_host(host_s):
+		var k_model: String = "|" + use_model.strip_edges().to_lower()
+		if _model_ctx_cache.has(k_model) and int(_model_ctx_cache[k_model]) >= 1024:
+			return int(_model_ctx_cache[k_model])
 	var known: int = _known_cloud_context_limit(use_model)
 	if known >= 1024:
 		return known
 	return DEFAULT_CONTEXT_WINDOW
+
+static func _ollama_model_matches(candidate: String, target: String) -> bool:
+	var c: String = candidate.strip_edges().to_lower()
+	var t: String = target.strip_edges().to_lower()
+	if c == "" or t == "":
+		return false
+	if c == t:
+		return true
+	if not (":" in t) and c == t + ":latest":
+		return true
+	if not (":" in c) and t == c + ":latest":
+		return true
+	return false
+
+func _http_json_get(tree: SceneTree, url_str: String, headers: PackedStringArray, timeout_sec: float = 6.0) -> Variant:
+	if tree == null or tree.root == null:
+		return null
+	var req: HTTPRequest = HTTPRequest.new()
+	req.timeout = timeout_sec
+	tree.root.add_child(req)
+	var err: int = req.request(url_str, headers, HTTPClient.METHOD_GET)
+	if err != OK:
+		req.queue_free()
+		return null
+	var res: Array = await req.request_completed
+	req.queue_free()
+	if int(res[0]) != HTTPRequest.RESULT_SUCCESS or int(res[1]) != 200:
+		return null
+	return JSON.parse_string((res[3] as PackedByteArray).get_string_from_utf8())
 
 func fetch_active_model_context_limit(tree: SceneTree) -> int:
 	var cached_before: int = get_model_context_limit(base_url, model_name)
 	if tree == null or tree.root == null or model_name.strip_edges() == "":
 		return cached_before
 	var prov: String = detect_provider()
-	if prov != "ollama":
-		return cached_before
 	var u: Dictionary = _parse_url(base_url)
-	var path_prefix: String = str(u.get("path_prefix", "")).trim_suffix("/v1")
 	var scheme: String = "https" if bool(u.get("use_tls", false)) else "http"
 	var host_s: String = str(u.get("host", "localhost"))
-	var port_i: int = int(u.get("port", 11434))
-	var url_show: String = "%s://%s:%d%s/api/show" % [scheme, host_s, port_i, path_prefix]
-	var req: HTTPRequest = HTTPRequest.new()
-	req.timeout = 6.0
-	tree.root.add_child(req)
-	var body_json: String = JSON.stringify({"name": model_name, "model": model_name})
-	var err: int = req.request(url_show, _get_headers(prov), HTTPClient.METHOD_POST, body_json)
-	if err != OK:
-		req.queue_free()
+	var port_i: int = int(u.get("port", 443 if scheme == "https" else 80))
+	var port_part: String = "" if ((scheme == "https" and port_i == 443) or (scheme == "http" and port_i == 80)) else (":" + str(port_i))
+	var origin: String = "%s://%s%s" % [scheme, host_s, port_part]
+	var path_prefix: String = str(u.get("path_prefix", ""))
+
+	if prov == "ollama":
+		var op: String = path_prefix.trim_suffix("/v1")
+		var found_ctx: int = 0
+		# 1) Сначала опрашиваем /api/ps — именно там Ollama отдаёт фактический загруженный context_length (напр. 65536 = 64k)!
+		var ps_parsed: Variant = await _http_json_get(tree, origin + op + "/api/ps", _get_headers(prov), 5.0)
+		if ps_parsed is Dictionary:
+			var ps_models: Variant = (ps_parsed as Dictionary).get("models", [])
+			if ps_models is Array:
+				for pm_var in (ps_models as Array):
+					if pm_var is Dictionary:
+						var pm: Dictionary = pm_var as Dictionary
+						var pm_name: String = str(pm.get("model", pm.get("name", "")))
+						if _ollama_model_matches(pm_name, model_name):
+							var ps_ctx: int = _extract_ctx_limit_from_dict(pm)
+							if ps_ctx >= 1024:
+								found_ctx = ps_ctx
+								break
+		# 2) Если модель ещё не загружена в /api/ps — проверяем /api/show (сначала parameters num_ctx, затем model_info)
+		if found_ctx < 1024:
+			var url_show: String = origin + op + "/api/show"
+			var req: HTTPRequest = HTTPRequest.new()
+			req.timeout = 6.0
+			tree.root.add_child(req)
+			var body_json: String = JSON.stringify({"name": model_name, "model": model_name})
+			var err: int = req.request(url_show, _get_headers(prov), HTTPClient.METHOD_POST, body_json)
+			if err == OK:
+				var res: Array = await req.request_completed
+				req.queue_free()
+				if int(res[0]) == HTTPRequest.RESULT_SUCCESS and int(res[1]) == 200:
+					var parsed: Variant = JSON.parse_string((res[3] as PackedByteArray).get_string_from_utf8())
+					if parsed is Dictionary:
+						var d: Dictionary = parsed as Dictionary
+						var params_str: String = str(d.get("parameters", ""))
+						if params_str != "":
+							var re_ctx: RegEx = RegEx.create_from_string("(?im)^\\s*num_ctx\\s+(\\d+)")
+							var cm: RegExMatch = re_ctx.search(params_str)
+							if cm != null:
+								var nv: int = int(cm.get_string(1))
+								if nv >= 1024:
+									found_ctx = nv
+						# Если в кэше уже сохранён меньший реальный лимит из /api/ps — не затираем его теоретическим максимумом весов!
+						if found_ctx < 1024 and not _model_ctx_cache.has(_ctx_cache_key(base_url, model_name)) and d.get("model_info") is Dictionary:
+							var mi: Dictionary = d["model_info"]
+							for mk in mi.keys():
+								var mks: String = str(mk).to_lower()
+								if mks.ends_with(".context_length") or mks == "context_length":
+									var mv: int = int(mi[mk])
+									if mv >= 1024:
+										found_ctx = mv
+										break
+			else:
+				req.queue_free()
+		if found_ctx >= 1024:
+			record_model_context_limit(base_url, model_name, found_ctx, true)
+			model_context_limit_updated.emit(found_ctx)
+			return found_ctx
 		return cached_before
-	var res: Array = await req.request_completed
-	req.queue_free()
-	var r_code: int = int(res[0])
-	var http_code: int = int(res[1])
-	if r_code != HTTPRequest.RESULT_SUCCESS or http_code != 200:
+
+	if prov == "gemini":
+		var clean_m: String = model_name.strip_edges()
+		if clean_m.begins_with("models/"):
+			clean_m = clean_m.substr(7)
+		var gp: String = path_prefix.trim_suffix("/v1beta").trim_suffix("/v1")
+		var g_url: String = origin + gp + "/v1beta/models/" + clean_m.uri_encode()
+		if auth_token.strip_edges() != "":
+			g_url += "?key=" + auth_token.strip_edges().uri_encode()
+		var g_parsed: Variant = await _http_json_get(tree, g_url, _get_headers(prov), 6.0)
+		if g_parsed is Dictionary:
+			var g_ctx: int = _extract_ctx_limit_from_dict(g_parsed as Dictionary)
+			if g_ctx >= 1024:
+				record_model_context_limit(base_url, model_name, g_ctx, true)
+				model_context_limit_updated.emit(g_ctx)
+				return g_ctx
 		return cached_before
-	var parsed: Variant = JSON.parse_string((res[3] as PackedByteArray).get_string_from_utf8())
-	if not (parsed is Dictionary):
-		return cached_before
-	var d: Dictionary = parsed
-	var found_ctx: int = 0
-	var params_str: String = str(d.get("parameters", ""))
-	if params_str != "":
-		var re_ctx: RegEx = RegEx.create_from_string("(?im)^\\s*num_ctx\\s+(\\d+)")
-		var cm: RegExMatch = re_ctx.search(params_str)
-		if cm != null:
-			var nv: int = int(cm.get_string(1))
-			if nv >= 1024:
-				found_ctx = nv
-	if found_ctx < 1024 and d.get("model_info") is Dictionary:
-		var mi: Dictionary = d["model_info"]
-		for mk in mi.keys():
-			var mks: String = str(mk).to_lower()
-			if mks.ends_with(".context_length") or mks == "context_length":
-				var mv: int = int(mi[mk])
-				if mv >= 1024:
-					found_ctx = mv
-					break
-	if found_ctx >= 1024:
-		record_model_context_limit(base_url, model_name, found_ctx, true)
-		model_context_limit_updated.emit(found_ctx)
-		return found_ctx
+
+	# OpenAI-compatible / OpenRouter / F5AI / vLLM / LM Studio: запрашиваем /models, если ещё нет в кэше
+	if not _model_ctx_cache.has(_ctx_cache_key(base_url, model_name)):
+		var m_url: String = origin + (path_prefix if path_prefix != "" else "/v1") + "/models"
+		var m_parsed: Variant = await _http_json_get(tree, m_url, _get_headers(prov), 6.0)
+		var m_arr: Array = []
+		if m_parsed is Array:
+			m_arr = m_parsed as Array
+		elif m_parsed is Dictionary:
+			var dm: Variant = (m_parsed as Dictionary).get("data", (m_parsed as Dictionary).get("models", []))
+			if dm is Array:
+				m_arr = dm as Array
+		var target_low: String = model_name.strip_edges().to_lower()
+		for item_var in m_arr:
+			if item_var is Dictionary:
+				var item: Dictionary = item_var as Dictionary
+				var item_id: String = str(item.get("code", item.get("id", item.get("model", item.get("name", ""))))).strip_edges().to_lower()
+				if item_id.begins_with("models/"):
+					item_id = item_id.substr(7)
+				if item_id == target_low or _ollama_model_matches(item_id, target_low):
+					var m_ctx: int = _extract_ctx_limit_from_dict(item)
+					if m_ctx >= 1024:
+						record_model_context_limit(base_url, model_name, m_ctx, true)
+						model_context_limit_updated.emit(m_ctx)
+						return m_ctx
 	return cached_before
 
 static func estimate_tokens(text: String) -> int:

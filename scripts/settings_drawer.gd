@@ -44,6 +44,7 @@ var _compress_btn: Button = null
 var compress_context_available: bool = true
 var compress_context_tooltip: String = "Сжать историю диалога в компактное резюме, сохранив ключевые факты"
 var _rebuild_scheduled: bool = false
+var _dirty_rebuild: bool = true
 
 const SETTINGS_FILE = "user://settings.json"
 
@@ -64,13 +65,18 @@ func setup(api_client: ApiClient, shared_vendor_manager: VendorManager = null) -
 			api.request_timeout_sec = float(int(cur_v.get("timeout_sec", VendorManager.default_timeout_for_url(api.base_url))))
 		else:
 			api.request_timeout_sec = api.get_effective_request_timeout()
-	build_ui()
+	_dirty_rebuild = true
+
+func mark_dirty() -> void:
+	_dirty_rebuild = true
 
 func set_mcp_managers(p_mcp: McpManager, p_capi: CustomApiManager) -> void:
 	mcp_manager = p_mcp
 	custom_api_manager = p_capi
 	if is_open:
 		build_ui()
+	else:
+		_dirty_rebuild = true
 
 func _is_current_portrait() -> bool:
 	var win: Window = get_window()
@@ -91,8 +97,11 @@ func set_sandbox_resume_info(available: bool, title: String = "") -> void:
 	var changed: bool = (has_last_sandbox_state != available) or (last_sandbox_title != title)
 	has_last_sandbox_state = available
 	last_sandbox_title = title
-	if changed and is_open:
-		build_ui()
+	if changed:
+		if is_open:
+			build_ui()
+		else:
+			_dirty_rebuild = true
 
 func _make_section_card(parent: VBoxContainer, title_text: String) -> VBoxContainer:
 	var pal: Dictionary = ThemeManager.get_palette()
@@ -132,6 +141,7 @@ func _get_mcp_status_counts() -> Dictionary:
 	return {"configured": conf, "connected": conn}
 
 func build_ui() -> void:
+	_dirty_rebuild = false
 	for child in get_children():
 		child.queue_free()
 
@@ -524,7 +534,10 @@ func toggle_below(anchor: Control, btn: Control) -> void:
 	if is_open:
 		close()
 	else:
-		build_ui()
+		if _dirty_rebuild or get_child_count() == 0:
+			build_ui()
+		else:
+			refresh_dynamic_labels()
 		is_open = true
 		_apply_drawer_width_and_pos()
 		modulate.a = 0.0
@@ -570,7 +583,7 @@ func _position_drawer(animate: bool = false) -> void:
 			target_h = minf(avail_h, content_h)
 	size = Vector2(drawer_w, target_h)
 	if animate:
-		CommonStyle.animate_popup_open(self, 0.0, 0.13)
+		CommonStyle.animate_popup_open(self)
 
 func close() -> void:
 	if not is_open:
@@ -580,7 +593,7 @@ func close() -> void:
 	CommonStyle.animate_popup_close(self, func():
 		if not is_open:
 			visible = false
-	, 0.0, 0.10)
+	)
 
 func _input(event: InputEvent) -> void:
 	if not is_open:

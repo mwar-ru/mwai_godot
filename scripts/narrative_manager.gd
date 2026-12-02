@@ -6,6 +6,12 @@ static var _copy_icon_dark: ImageTexture = null
 static var _check_icon: ImageTexture = null
 static var _re_bbcode: RegEx = null
 static var _re_entity: RegEx = null
+static var _re_web_num: RegEx = null
+static var _re_web_hdr: RegEx = null
+static var _re_web_url: RegEx = null
+static var _re_live_call: RegEx = null
+static var _re_live_learn: RegEx = null
+static var _re_live_think: RegEx = null
 
 static func _ensure_assets() -> void:
 	if _re_bbcode == null:
@@ -149,7 +155,7 @@ static func _create_copy_icon_button(text_to_copy: String, on_copy_text: Callabl
 	btn.text = ""
 	btn.icon = _copy_icon_dark if ThemeManager.is_dark() else _copy_icon_light
 	btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	btn.custom_minimum_size = Vector2(28, 28)
+	btn.custom_minimum_size = ChatStyle.ACTION_ICON_SIZE
 	btn.size_flags_horizontal = Control.SIZE_SHRINK_END
 	btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	btn.tooltip_text = "Копировать текст сообщения"
@@ -169,16 +175,12 @@ static func _create_copy_icon_button(text_to_copy: String, on_copy_text: Callabl
 	)
 	return btn
 
-static func _create_context_status_button(in_ctx: bool, font_size: int, entry_idx: int, is_user_msg: bool, on_toggle_context: Callable) -> Button:
+static func _style_context_status_button(btn: Button, in_ctx: bool) -> void:
+	if btn == null or not is_instance_valid(btn):
+		return
 	var dark: bool = ThemeManager.is_dark()
-	var btn: Button = Button.new()
 	btn.text = "✓" if in_ctx else "✕"
-	btn.custom_minimum_size = Vector2(30, 28)
-	btn.size_flags_horizontal = Control.SIZE_SHRINK_END
-	btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	btn.focus_mode = Control.FOCUS_NONE
 	btn.tooltip_text = "Включено в контекст ИИ — нажмите, чтобы исключить из контекста" if in_ctx else "Исключено из контекста ИИ — нажмите, чтобы включить в контекст"
-	btn.add_theme_font_size_override("font_size", maxi(14, int(roundf(float(font_size) * 0.92))))
 	var fg: Color = (Color("#22c55e") if dark else Color("#15803d")) if in_ctx else (Color("#f87171") if dark else Color("#dc2626"))
 	var bg_a: float = (0.16 if dark else 0.13) if in_ctx else (0.16 if dark else 0.12)
 	var bd_a: float = 0.52 if dark else 0.48
@@ -192,23 +194,28 @@ static func _create_context_status_button(in_ctx: bool, font_size: int, entry_id
 	btn.add_theme_color_override("font_hover_color", fg)
 	btn.add_theme_color_override("font_pressed_color", fg)
 	btn.add_theme_color_override("font_focus_color", fg)
+
+static func _create_context_status_button(in_ctx: bool, font_size: int, entry_idx: int, is_user_msg: bool, on_toggle_context: Callable) -> Button:
+	var btn: Button = Button.new()
+	btn.custom_minimum_size = Vector2(30, 28)
+	btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+	btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.add_theme_font_size_override("font_size", maxi(14, int(roundf(float(font_size) * 0.92))))
+	_style_context_status_button(btn, in_ctx)
 	btn.pressed.connect(func():
 		if on_toggle_context.is_valid():
 			on_toggle_context.call(entry_idx, is_user_msg)
 	)
 	return btn
 
-static func _create_temp_context_button(in_temp: bool, font_size: int, entry_idx: int, is_user_msg: bool, on_toggle_temp_context: Callable) -> Button:
+static func _style_temp_context_button(btn: Button, in_temp: bool) -> void:
+	if btn == null or not is_instance_valid(btn):
+		return
 	var dark: bool = ThemeManager.is_dark()
 	var pal: Dictionary = ThemeManager.get_palette()
-	var btn: Button = Button.new()
 	btn.text = "⏳" if in_temp else "⏱️"
-	btn.custom_minimum_size = Vector2(30, 28)
-	btn.size_flags_horizontal = Control.SIZE_SHRINK_END
-	btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	btn.focus_mode = Control.FOCUS_NONE
 	btn.tooltip_text = "Во временном контексте — нажмите, чтобы убрать из временного контекста" if in_temp else "Добавить сообщение во временный контекст"
-	btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.88))))
 	var fg: Color = (Color("#f59e0b") if dark else Color("#b45309")) if in_temp else pal["text_muted"]
 	var bg_c: Color = Color(fg.r, fg.g, fg.b, 0.18 if dark else 0.14) if in_temp else Color(pal["bg_subtle"].r, pal["bg_subtle"].g, pal["bg_subtle"].b, 0.55)
 	var bd_c: Color = Color(fg.r, fg.g, fg.b, 0.56 if dark else 0.50) if in_temp else Color(pal["border"].r, pal["border"].g, pal["border"].b, 0.65)
@@ -222,11 +229,68 @@ static func _create_temp_context_button(in_temp: bool, font_size: int, entry_idx
 	btn.add_theme_color_override("font_hover_color", fg)
 	btn.add_theme_color_override("font_pressed_color", fg)
 	btn.add_theme_color_override("font_focus_color", fg)
+
+static func _create_temp_context_button(in_temp: bool, font_size: int, entry_idx: int, is_user_msg: bool, on_toggle_temp_context: Callable) -> Button:
+	var btn: Button = Button.new()
+	btn.custom_minimum_size = Vector2(30, 28)
+	btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+	btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.88))))
+	_style_temp_context_button(btn, in_temp)
 	btn.pressed.connect(func():
 		if on_toggle_temp_context.is_valid():
 			on_toggle_temp_context.call(entry_idx, is_user_msg)
 	)
 	return btn
+
+static func _apply_card_context_border(panel: PanelContainer, is_user: bool, in_ctx: bool, in_temp: bool, is_summary: bool) -> void:
+	if panel == null or not is_instance_valid(panel):
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var muted_col: Color = pal["text_muted"]
+	var accent_col: Color = pal["accent"]
+	var sb: StyleBoxFlat = _make_message_card_style(is_user)
+	if is_summary and not is_user:
+		sb.border_color = Color(accent_col.r, accent_col.g, accent_col.b, 0.55)
+	elif in_temp:
+		var tmp_c: Color = Color("#f59e0b") if ThemeManager.is_dark() else Color("#d97706")
+		sb.border_color = Color(tmp_c.r, tmp_c.g, tmp_c.b, 0.62)
+	elif not in_ctx:
+		sb.border_color = Color(muted_col.r, muted_col.g, muted_col.b, 0.35 if is_user else 0.30)
+	panel.add_theme_stylebox_override("panel", sb)
+
+static func update_message_context_visuals(ui: Dictionary, entry_idx: int, e: Dictionary) -> void:
+	if not ui.has("msg_card_refs") or not (ui["msg_card_refs"] is Dictionary):
+		return
+	var refs_map: Dictionary = ui["msg_card_refs"]
+	if not refs_map.has(entry_idx) or not (refs_map[entry_idx] is Dictionary):
+		return
+	var ref: Dictionary = refs_map[entry_idx]
+	var u_in_ctx: bool = bool(e.get("user_in_context", true))
+	var u_in_tmp: bool = bool(e.get("user_temp_context", false))
+	var a_in_ctx: bool = bool(e.get("assistant_in_context", true))
+	var a_in_tmp: bool = bool(e.get("assistant_temp_context", false))
+	var is_summary: bool = bool(e.get("is_summary", false))
+	if ref.has("user_panel") and ref["user_panel"] is PanelContainer:
+		_apply_card_context_border(ref["user_panel"] as PanelContainer, true, u_in_ctx, u_in_tmp, false)
+	if ref.has("user_ctx_btn") and ref["user_ctx_btn"] is Button:
+		_style_context_status_button(ref["user_ctx_btn"] as Button, u_in_ctx)
+	if ref.has("user_tmp_btn") and ref["user_tmp_btn"] is Button:
+		_style_temp_context_button(ref["user_tmp_btn"] as Button, u_in_tmp)
+	if ref.has("asst_panel") and ref["asst_panel"] is PanelContainer:
+		_apply_card_context_border(ref["asst_panel"] as PanelContainer, false, a_in_ctx, a_in_tmp, is_summary)
+	if ref.has("asst_ctx_btn") and ref["asst_ctx_btn"] is Button:
+		_style_context_status_button(ref["asst_ctx_btn"] as Button, a_in_ctx)
+	if ref.has("asst_tmp_btn") and ref["asst_tmp_btn"] is Button:
+		_style_temp_context_button(ref["asst_tmp_btn"] as Button, a_in_tmp)
+
+static func update_all_context_visuals(ui: Dictionary, log_arr: Array) -> void:
+	if not ui.has("msg_card_refs") or not (ui["msg_card_refs"] is Dictionary):
+		return
+	for i in range(log_arr.size()):
+		if log_arr[i] is Dictionary:
+			update_message_context_visuals(ui, i, log_arr[i] as Dictionary)
 
 static func _create_copy_context_button(context_text: String, font_size: int, on_copy_text: Callable) -> Button:
 	var pal: Dictionary = ThemeManager.get_palette()
@@ -367,34 +431,43 @@ static func _make_rich_label(bbcode_text: String, font_size: int) -> RichTextLab
 	return rtl
 
 static func _make_message_card_style(is_user: bool) -> StyleBoxFlat:
-	var pal: Dictionary = ThemeManager.get_palette()
-	var sb: StyleBoxFlat = StyleBoxFlat.new()
-	if is_user:
-		sb.bg_color = pal.get("user_bubble", pal["bg_subtle"])
-		sb.border_color = pal.get("user_border", pal["border"])
-		sb.corner_radius_top_left = 14
-		sb.corner_radius_top_right = 14
-		sb.corner_radius_bottom_left = 14
-		sb.corner_radius_bottom_right = 4
-		sb.shadow_color = Color(0.0, 0.0, 0.0, 0.05)
-		sb.shadow_size = 2
-	else:
-		sb.bg_color = pal["bg_panel"]
-		sb.border_color = pal["border"]
-		sb.corner_radius_top_left = 14
-		sb.corner_radius_top_right = 14
-		sb.corner_radius_bottom_left = 4
-		sb.corner_radius_bottom_right = 14
-		sb.shadow_color = Color(0.0, 0.0, 0.0, 0.06)
-		sb.shadow_size = 2
-	sb.set_border_width_all(1)
-	sb.content_margin_left = 14
-	sb.content_margin_right = 12
-	sb.content_margin_top = 10
-	sb.content_margin_bottom = 10
-	return sb
+	return ChatStyle.create_message_card_style(is_user)
 
-static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String, current_font_size: int, on_toggle_think: Callable, on_copy_text: Callable, on_toggle_context: Callable = Callable(), on_toggle_temp_context: Callable = Callable()) -> void:
+static func _create_delete_icon_button(entry_idx: int, is_user_msg: bool, font_size: int, on_delete: Callable) -> Button:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var btn: Button = Button.new()
+	btn.text = "🗑"
+	btn.tooltip_text = "Удалить это сообщение из истории и контекста"
+	btn.custom_minimum_size = Vector2(28, 28)
+	btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+	btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.86))))
+	var err_col: Color = ChatStyle.DELETE_COLOR_DARK if dark else ChatStyle.DELETE_COLOR_LIGHT
+	var rest_sb: StyleBoxFlat = StyleBoxFlat.new()
+	rest_sb.bg_color = Color(0.0, 0.0, 0.0, 0.0)
+	rest_sb.border_color = Color(pal["border"].r, pal["border"].g, pal["border"].b, 0.45)
+	rest_sb.set_border_width_all(1)
+	rest_sb.set_corner_radius_all(6)
+	rest_sb.set_content_margin_all(2)
+	var hov_sb: StyleBoxFlat = rest_sb.duplicate()
+	hov_sb.bg_color = Color(err_col.r, err_col.g, err_col.b, 0.16 if dark else 0.12)
+	hov_sb.border_color = Color(err_col.r, err_col.g, err_col.b, 0.72)
+	btn.add_theme_stylebox_override("normal", rest_sb)
+	btn.add_theme_stylebox_override("hover", hov_sb)
+	btn.add_theme_stylebox_override("pressed", hov_sb)
+	btn.add_theme_color_override("font_color", pal["text_muted"])
+	btn.add_theme_color_override("font_hover_color", err_col)
+	btn.add_theme_color_override("font_pressed_color", err_col)
+	btn.pressed.connect(func():
+		if on_delete.is_valid():
+			on_delete.call(entry_idx, is_user_msg)
+	)
+	return btn
+
+static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String, current_font_size: int, on_toggle_think: Callable, on_copy_text: Callable, on_toggle_context: Callable = Callable(), on_toggle_temp_context: Callable = Callable(), on_delete_message: Callable = Callable()) -> void:
 	if not ui.has("messages_list"):
 		if ui.has("narrative_box"):
 			render_log(ui["narrative_box"], log_arr, current_mode, current_font_size)
@@ -419,12 +492,16 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 	var muted_col: Color = pal["text_muted"]
 	var accent_col: Color = pal["accent"]
 	var last_user_card: Control = null
+	var card_refs: Dictionary = {}
+	ui["msg_card_refs"] = card_refs
 
 	for i in range(log_arr.size()):
 		var entry_var: Variant = log_arr[i]
 		if not (entry_var is Dictionary):
 			continue
 		var e: Dictionary = entry_var
+		var entry_ref: Dictionary = {}
+		card_refs[i] = entry_ref
 
 		var action_text: String = str(e.get("action", "")).strip_edges()
 		if action_text != "":
@@ -482,10 +559,17 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 				u_ts_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.84))))
 				u_ts_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 				u_actions.add_child(u_ts_lbl)
+			entry_ref["user_panel"] = user_panel
 			if current_mode == "chat":
-				u_actions.add_child(_create_context_status_button(u_in_ctx, current_font_size, i, true, on_toggle_context))
-				u_actions.add_child(_create_temp_context_button(u_in_tmp, current_font_size, i, true, on_toggle_temp_context))
+				var u_ctx_b: Button = _create_context_status_button(u_in_ctx, current_font_size, i, true, on_toggle_context)
+				var u_tmp_b: Button = _create_temp_context_button(u_in_tmp, current_font_size, i, true, on_toggle_temp_context)
+				entry_ref["user_ctx_btn"] = u_ctx_b
+				entry_ref["user_tmp_btn"] = u_tmp_b
+				u_actions.add_child(u_ctx_b)
+				u_actions.add_child(u_tmp_b)
 			u_actions.add_child(_create_copy_icon_button(action_text, on_copy_text))
+			if on_delete_message.is_valid():
+				u_actions.add_child(_create_delete_icon_button(i, true, current_font_size, on_delete_message))
 			u_vbox.add_child(u_actions)
 
 			user_panel.add_child(u_vbox)
@@ -539,10 +623,17 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 				var hdr_rtl: RichTextLabel = _make_rich_label(hdr_bb, current_font_size)
 				hdr_rtl.autowrap_mode = TextServer.AUTOWRAP_OFF
 				hdr_row.add_child(hdr_rtl)
-				hdr_row.add_child(_create_context_status_button(a_in_ctx, current_font_size, i, false, on_toggle_context))
-				hdr_row.add_child(_create_temp_context_button(a_in_tmp, current_font_size, i, false, on_toggle_temp_context))
+				entry_ref["asst_panel"] = asst_panel
+				var a_ctx_b: Button = _create_context_status_button(a_in_ctx, current_font_size, i, false, on_toggle_context)
+				var a_tmp_b: Button = _create_temp_context_button(a_in_tmp, current_font_size, i, false, on_toggle_temp_context)
+				entry_ref["asst_ctx_btn"] = a_ctx_b
+				entry_ref["asst_tmp_btn"] = a_tmp_b
+				hdr_row.add_child(a_ctx_b)
+				hdr_row.add_child(a_tmp_b)
 				hdr_row.add_child(_create_copy_context_button(full_asst_ctx, current_font_size, on_copy_text))
 				hdr_row.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
+				if on_delete_message.is_valid():
+					hdr_row.add_child(_create_delete_icon_button(i, false, current_font_size, on_delete_message))
 				a_vbox.add_child(hdr_row)
 				var segments: Array[Dictionary] = _split_markdown_segments(raw_narrative)
 				for seg in segments:
@@ -553,14 +644,20 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 						if prose_txt != "":
 							a_vbox.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(prose_txt, current_font_size), current_font_size))
 			else:
-				var a_row: HBoxContainer = HBoxContainer.new()
-				a_row.add_theme_constant_override("separation", 6)
+				var g_hdr: HBoxContainer = HBoxContainer.new()
+				g_hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				g_hdr.add_theme_constant_override("separation", 6)
+				var g_sp: Control = Control.new()
+				g_sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				g_hdr.add_child(g_sp)
+				g_hdr.add_child(_create_copy_context_button(full_asst_ctx, current_font_size, on_copy_text))
+				g_hdr.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
+				if on_delete_message.is_valid():
+					g_hdr.add_child(_create_delete_icon_button(i, false, current_font_size, on_delete_message))
+				a_vbox.add_child(g_hdr)
 				var formatted_narrative: String = CommonStyle.format_bbcode(raw_narrative)
 				var a_rtl: RichTextLabel = _make_rich_label(formatted_narrative, current_font_size)
-				a_row.add_child(a_rtl)
-				a_row.add_child(_create_copy_context_button(full_asst_ctx, current_font_size, on_copy_text))
-				a_row.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
-				a_vbox.add_child(a_row)
+				a_vbox.add_child(a_rtl)
 
 			if mcp_calls_var is Array and (mcp_calls_var as Array).size() > 0:
 				var web_srcs: Array[Dictionary] = _extract_web_sources(mcp_calls_var as Array)
@@ -673,9 +770,15 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 static func _extract_web_sources(mcp_calls: Array) -> Array[Dictionary]:
 	var seen: Dictionary = {}
 	var out: Array[Dictionary] = []
-	var re_num: RegEx = RegEx.create_from_string("^\\d+\\.\\s+(.+)$")
-	var re_hdr: RegEx = RegEx.create_from_string("(?i)^Заголовок:\\s*(.+)$")
-	var re_url: RegEx = RegEx.create_from_string("(?i)^URL:\\s*(https?://\\S+)$")
+	if _re_web_num == null:
+		_re_web_num = RegEx.create_from_string("^\\d+\\.\\s+(.+)$")
+	if _re_web_hdr == null:
+		_re_web_hdr = RegEx.create_from_string("(?i)^Заголовок:\\s*(.+)$")
+	if _re_web_url == null:
+		_re_web_url = RegEx.create_from_string("(?i)^URL:\\s*(https?://\\S+)$")
+	var re_num: RegEx = _re_web_num
+	var re_hdr: RegEx = _re_web_hdr
+	var re_url: RegEx = _re_web_url
 	for mc_var in mcp_calls:
 		if not (mc_var is Dictionary):
 			continue
@@ -884,15 +987,15 @@ static func scroll_to_bottom(ui: Dictionary) -> void:
 
 static func _clean_live_stream_preview(raw_text: String) -> String:
 	var cleaned: String = raw_text
-	var re_call: RegEx = RegEx.new()
-	re_call.compile("(?s)<mcp_call>.*?</mcp_call>")
-	cleaned = re_call.sub(cleaned, "", true)
-	var re_learn: RegEx = RegEx.new()
-	re_learn.compile("(?s)<mcp_learn>.*?</mcp_learn>")
-	cleaned = re_learn.sub(cleaned, "", true)
-	var re_think: RegEx = RegEx.new()
-	re_think.compile("(?s)<think>.*?</think>")
-	cleaned = re_think.sub(cleaned, "", true)
+	if _re_live_call == null:
+		_re_live_call = RegEx.create_from_string("(?s)<mcp_call>.*?</mcp_call>")
+	if _re_live_learn == null:
+		_re_live_learn = RegEx.create_from_string("(?s)<mcp_learn>.*?</mcp_learn>")
+	if _re_live_think == null:
+		_re_live_think = RegEx.create_from_string("(?s)<think>.*?</think>")
+	cleaned = _re_live_call.sub(cleaned, "", true)
+	cleaned = _re_live_learn.sub(cleaned, "", true)
+	cleaned = _re_live_think.sub(cleaned, "", true)
 	var open_call: int = cleaned.find("<mcp_call")
 	if open_call != -1:
 		cleaned = cleaned.substr(0, open_call)

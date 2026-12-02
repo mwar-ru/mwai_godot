@@ -19,6 +19,12 @@ static var bg_pattern: String = "hex"
 static var bg_random_seed: int = 1
 static var _resolved_dark: bool = true
 static var _theme_initialized: bool = false
+static var _desktop_fonts_ready: bool = false
+static var _ui_font: Font = null
+static var _ui_font_bold: Font = null
+static var _ui_font_italic: Font = null
+static var _ui_font_bold_italic: Font = null
+static var _ui_font_mono: Font = null
 
 const _DARK_PALETTE := {
 	"bg_canvas": Color("#0D121A"),
@@ -174,12 +180,54 @@ static func is_dark() -> bool:
 static func get_palette() -> Dictionary:
 	return _DARK_PALETTE if is_dark() else _LIGHT_PALETTE
 
+static func _ensure_desktop_fonts() -> void:
+	if _desktop_fonts_ready:
+		return
+	_desktop_fonts_ready = true
+	if DisplayServer.get_name() == "headless":
+		return
+	if OS.has_feature("android") or OS.has_feature("ios"):
+		return
+	var ui_names: PackedStringArray = PackedStringArray(["Segoe UI", "Inter", "SF Pro Text", "Ubuntu", "Noto Sans", "DejaVu Sans"])
+	var mono_names: PackedStringArray = PackedStringArray(["Cascadia Mono", "Cascadia Code", "Consolas", "JetBrains Mono", "SF Mono", "DejaVu Sans Mono", "Noto Sans Mono"])
+	_ui_font = _make_crisp_system_font(ui_names, 400, false)
+	_ui_font_bold = _make_crisp_system_font(ui_names, 700, false)
+	_ui_font_italic = _make_crisp_system_font(ui_names, 400, true)
+	_ui_font_bold_italic = _make_crisp_system_font(ui_names, 700, true)
+	_ui_font_mono = _make_crisp_system_font(mono_names, 400, false)
+
+static func _make_crisp_system_font(names: PackedStringArray, weight: int, italic: bool) -> SystemFont:
+	var sf: SystemFont = SystemFont.new()
+	sf.font_names = names
+	sf.font_weight = weight
+	sf.font_italic = italic
+	sf.antialiasing = TextServer.FONT_ANTIALIASING_LCD
+	sf.hinting = TextServer.HINTING_NORMAL
+	sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+	sf.allow_system_fallback = true
+	sf.multichannel_signed_distance_field = false
+	sf.generate_mipmaps = false
+	return sf
+
 static func create_theme(font_size: int = 16) -> Theme:
 	refresh_system_theme()
+	_ensure_desktop_fonts()
 	last_font_size = font_size
 	var p: Dictionary = get_palette()
 	var th: Theme = Theme.new()
 	th.default_font_size = font_size
+	if _ui_font != null:
+		th.default_font = _ui_font
+		th.set_font("normal_font", "RichTextLabel", _ui_font)
+		if _ui_font_bold != null:
+			th.set_font("bold_font", "RichTextLabel", _ui_font_bold)
+		if _ui_font_italic != null:
+			th.set_font("italics_font", "RichTextLabel", _ui_font_italic)
+		if _ui_font_bold_italic != null:
+			th.set_font("bold_italics_font", "RichTextLabel", _ui_font_bold_italic)
+		if _ui_font_mono != null:
+			th.set_font("mono_font", "RichTextLabel", _ui_font_mono)
+			th.set_font("font", "CodeEdit", _ui_font_mono)
 	var accent_col: Color = p["accent"]
 	var sel_col: Color = Color(accent_col.r, accent_col.g, accent_col.b, 0.28)
 
@@ -281,6 +329,14 @@ static func create_theme(font_size: int = 16) -> Theme:
 		th.set_stylebox("grabber", sb_ctrl, sb_grabber)
 		th.set_stylebox("grabber_highlight", sb_ctrl, sb_grabber_hl)
 		th.set_stylebox("grabber_pressed", sb_ctrl, sb_grabber_hl)
+
+	var sb_tip: StyleBoxFlat = CommonStyle.make_flat_stylebox(p["bg_panel"], accent_col, 1, 8, 10, 6, 4, 0.24 if is_dark() else 0.12)
+	th.set_stylebox("panel", "TooltipPanel", sb_tip)
+	th.set_color("font_color", "TooltipLabel", p["text"])
+	th.set_color("font_shadow_color", "TooltipLabel", Color(0, 0, 0, 0))
+	th.set_font_size("font_size", "TooltipLabel", CommonStyle.caption_font_size())
+	if _ui_font != null:
+		th.set_font("font", "TooltipLabel", _ui_font)
 
 	if DisplayServer.get_name() != "headless":
 		RenderingServer.set_default_clear_color(p["bg_canvas"])

@@ -1454,7 +1454,7 @@ func _build_pause_and_fullscreen_controls() -> void:
 	_pause_overlay.add_child(center)
 
 	_pause_card = PanelContainer.new()
-	_pause_card.custom_minimum_size = Vector2(240, 0)
+	_pause_card.custom_minimum_size = Vector2(SandboxStyle.PAUSE_CARD_WIDTH, 0)
 	_pause_card.mouse_filter = Control.MOUSE_FILTER_STOP
 	center.add_child(_pause_card)
 
@@ -1523,7 +1523,7 @@ func set_pause_menu_open(open: bool) -> void:
 	if open:
 		_style_pause_controls()
 		if _pause_card != null:
-			CommonStyle.animate_popup_open(_pause_card, 0.0, 0.13)
+			CommonStyle.animate_popup_open(_pause_card)
 
 func set_fullscreen(enabled: bool) -> void:
 	if is_fullscreen == enabled:

@@ -85,7 +85,7 @@ func open_modal() -> void:
 	visible = true
 	resize_modal()
 	_rebuild_ui()
-	CommonStyle.animate_modal_open(_dim, _card, 0.17)
+	CommonStyle.animate_modal_open(_dim, _card)
 
 func close_modal() -> void:
 	if _is_closing:
@@ -94,7 +94,7 @@ func close_modal() -> void:
 	CommonStyle.animate_modal_close(_dim, _card, func():
 		_is_closing = false
 		visible = false
-	, 0.12)
+	)
 
 func _input(event: InputEvent) -> void:
 	if not visible or _is_closing:
@@ -117,8 +117,8 @@ func resize_modal() -> void:
 	var pad_x: float = 12.0 if is_narrow else 32.0
 	var usable_h: float = maxf(180.0, vp.y - kb_h - top_safe)
 	var pad_y: float = 12.0 if (is_narrow or kb_h > 0.0) else 28.0
-	var w: float = minf(maxf(200.0, vp.x - pad_x), 980.0)
-	var h: float = minf(maxf(160.0, usable_h - pad_y), 780.0)
+	var w: float = minf(maxf(200.0, vp.x - pad_x), ModalsStyle.MODAL_MAX_W)
+	var h: float = minf(maxf(160.0, usable_h - pad_y), ModalsStyle.MODAL_MAX_H)
 	if _margin != null:
 		var m: int = 8 if is_narrow else 16
 		_margin.add_theme_constant_override("margin_left", m)
@@ -277,18 +277,24 @@ func _rebuild_ui() -> void:
 		_build_vars_section(pal, is_narrow, ok_col, err_col)
 
 func _build_mcp_section(pal: Dictionary, is_narrow: bool, _ok_col: Color, err_col: Color) -> void:
+	# Единая область прокрутки для списка MCP и настроек выбранного сервиса
+	var main_scroll: ScrollContainer = ScrollContainer.new()
+	main_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	main_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	main_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	CommonStyle.enable_touch_scroll(main_scroll)
+	_root_vbox.add_child(main_scroll)
+
 	var body_box: BoxContainer = VBoxContainer.new() if is_narrow else HBoxContainer.new()
 	body_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	body_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	body_box.clip_contents = true
-	body_box.add_theme_constant_override("separation", 8 if is_narrow else 12)
-	_root_vbox.add_child(body_box)
+	body_box.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	body_box.add_theme_constant_override("separation", 10 if is_narrow else 14)
+	main_scroll.add_child(body_box)
 
 	var left_col: VBoxContainer = VBoxContainer.new()
-	left_col.custom_minimum_size = Vector2(0 if is_narrow else 230, 108 if is_narrow else 0)
+	left_col.custom_minimum_size = Vector2(0 if is_narrow else 230, 0)
 	left_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL if is_narrow else Control.SIZE_SHRINK_BEGIN
-	left_col.size_flags_vertical = Control.SIZE_SHRINK_BEGIN if is_narrow else Control.SIZE_EXPAND_FILL
-	left_col.clip_contents = true
+	left_col.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	left_col.add_theme_constant_override("separation", 6)
 	body_box.add_child(left_col)
 
@@ -325,18 +331,10 @@ func _build_mcp_section(pal: Dictionary, is_narrow: bool, _ok_col: Color, err_co
 	add_row.add_child(tasky_btn)
 	left_col.add_child(add_row)
 
-	var srv_scroll: ScrollContainer = ScrollContainer.new()
-	srv_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	srv_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	srv_scroll.custom_minimum_size = Vector2(0, 68 if is_narrow else 0)
-	srv_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	CommonStyle.enable_touch_scroll(srv_scroll)
-	left_col.add_child(srv_scroll)
-
 	var srv_list: VBoxContainer = VBoxContainer.new()
 	srv_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	srv_list.add_theme_constant_override("separation", 5)
-	srv_scroll.add_child(srv_list)
+	left_col.add_child(srv_list)
 
 	if web_search_manager != null:
 		var ws_sel: bool = (_selected_id == WebSearchManager.SERVER_ID)
@@ -435,25 +433,19 @@ func _build_mcp_section(pal: Dictionary, is_narrow: bool, _ok_col: Color, err_co
 			row_panel.add_child(row_h)
 			srv_list.add_child(row_panel)
 
+	if is_narrow:
+		var sep_h: HSeparator = HSeparator.new()
+		sep_h.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		body_box.add_child(sep_h)
+
 	var right_col: VBoxContainer = VBoxContainer.new()
 	right_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	right_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	right_col.clip_contents = true
+	right_col.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	right_col.add_theme_constant_override("separation", 8)
 	body_box.add_child(right_col)
 
 	if _selected_id == WebSearchManager.SERVER_ID and web_search_manager != null:
-		var ws_scroll: ScrollContainer = ScrollContainer.new()
-		ws_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		ws_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		ws_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-		CommonStyle.enable_touch_scroll(ws_scroll)
-		right_col.add_child(ws_scroll)
-		var ws_box: VBoxContainer = VBoxContainer.new()
-		ws_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		ws_box.add_theme_constant_override("separation", 8)
-		ws_scroll.add_child(ws_box)
-		_build_builtin_web_search_tab(ws_box, pal, is_narrow)
+		_build_builtin_web_search_tab(right_col, pal, is_narrow)
 		return
 
 	var cur: Dictionary = _get_selected_server()
@@ -507,17 +499,10 @@ func _build_mcp_section(pal: Dictionary, is_narrow: bool, _ok_col: Color, err_co
 	tab_flow.add_child(del_btn)
 	right_col.add_child(tab_flow)
 
-	var content_scroll: ScrollContainer = ScrollContainer.new()
-	content_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	content_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	content_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	CommonStyle.enable_touch_scroll(content_scroll)
-	right_col.add_child(content_scroll)
-
 	var content_vbox: VBoxContainer = VBoxContainer.new()
 	content_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	content_vbox.add_theme_constant_override("separation", 8)
-	content_scroll.add_child(content_vbox)
+	right_col.add_child(content_vbox)
 
 	if _active_tab == "config":
 		_build_config_tab(content_vbox, cur, pal, is_narrow)

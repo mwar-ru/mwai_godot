@@ -49,7 +49,9 @@ var _thumb_dragging: bool = false
 var _thumb_touch_index: int = -1
 var _thumb_drag_offset_y: float = 0.0
 var _hooked_scrollbars: Dictionary = {}
-var _last_hook_scan: float = 0.0
+var _tree_hooked: bool = false
+var _last_tooltip_ctrl: Control = null
+var _last_tooltip_vp_w: float = 0.0
 
 const TOUCH_DEADZONE_PX: float = 10.0
 const INERTIA_FRICTION: float = 6.5
@@ -67,6 +69,9 @@ func setup(p_host: Control, p_ui: Dictionary) -> void:
 	_setup_thumb_handle()
 	_setup_selection_menu()
 	_hook_known_scroll_containers()
+	if not _tree_hooked and host != null and host.get_tree() != null:
+		_tree_hooked = true
+		host.get_tree().node_added.connect(_on_tree_node_added)
 
 func _setup_mmb_indicator() -> void:
 	if host == null or _mmb_indicator != null:
@@ -507,8 +512,16 @@ func _hook_known_scroll_containers() -> void:
 			_hook_scroll_container(ui[k] as ScrollContainer)
 	_hook_tree_scroll_containers(host)
 
+func _on_tree_node_added(node: Node) -> void:
+	if node is ScrollContainer:
+		_hook_scroll_container(node as ScrollContainer)
+	elif node is TextEdit:
+		_hook_text_edit(node as TextEdit)
+
 func _hook_tree_scroll_containers(node: Node) -> void:
 	if node == null or not is_instance_valid(node):
+		return
+	if ui.has("messages_list") and node == ui["messages_list"]:
 		return
 	if node is ScrollContainer:
 		_hook_scroll_container(node as ScrollContainer)
@@ -516,6 +529,39 @@ func _hook_tree_scroll_containers(node: Node) -> void:
 		_hook_text_edit(node as TextEdit)
 	for child in node.get_children():
 		_hook_tree_scroll_containers(child)
+
+func _update_hovered_tooltip_wrapping() -> void:
+	if host == null or not is_instance_valid(host):
+		return
+	var vp: Viewport = host.get_viewport()
+	if vp == null:
+		return
+	var hov: Control = vp.gui_get_hovered_control()
+	var vp_w: float = vp.get_visible_rect().size.x
+	if hov == null or not is_instance_valid(hov):
+		_last_tooltip_ctrl = null
+		return
+	if is_instance_valid(_last_tooltip_ctrl) and hov == _last_tooltip_ctrl and absf(vp_w - _last_tooltip_vp_w) < 8.0 and (hov.tooltip_text == "" or str(hov.get_meta("_wrapped_tooltip", "")) == hov.tooltip_text):
+		return
+	_last_tooltip_ctrl = hov
+	_last_tooltip_vp_w = vp_w
+	var cur_tip: String = hov.tooltip_text
+	if cur_tip == "":
+		return
+	var raw_tip: String = cur_tip
+	if hov.has_meta("_raw_tooltip") and hov.has_meta("_wrapped_tooltip") and str(hov.get_meta("_wrapped_tooltip")) == cur_tip:
+		raw_tip = str(hov.get_meta("_raw_tooltip"))
+	else:
+		hov.set_meta("_raw_tooltip", raw_tip)
+	var max_w: float = clampf(minf(vp_w - 32.0, maxf(260.0, vp_w * 0.72)), 180.0, 520.0)
+	var f_sz: int = CommonStyle.caption_font_size()
+	var fnt: Font = host.get_theme_font("font", "TooltipLabel")
+	if fnt == null:
+		fnt = host.get_theme_default_font()
+	var wrapped: String = CommonStyle.wrap_tooltip_to_width(raw_tip, fnt, f_sz, max_w)
+	hov.set_meta("_wrapped_tooltip", wrapped)
+	if hov.tooltip_text != wrapped:
+		hov.tooltip_text = wrapped
 
 func _hook_scroll_container(sc: ScrollContainer) -> void:
 	if sc == null or not is_instance_valid(sc):
@@ -919,11 +965,8 @@ func _input(event: InputEvent) -> void:
 				host.get_viewport().set_input_as_handled()
 
 func _process(delta: float) -> void:
-	# Периодически подписываемся на новые ScrollContainer (например, открытые модалки/шторки)
-	_last_hook_scan += delta
-	if _last_hook_scan >= 1.2:
-		_last_hook_scan = 0.0
-		_hook_known_scroll_containers()
+	# Автоматический перенос длинных всплывающих подсказок по ширине текущего окна
+	_update_hovered_tooltip_wrapping()
 
 	# Отслеживание долгого нажатия (лонгтап -> режим выделения текста на телефоне)
 	if _long_press_tracking and not _touch_dragging:

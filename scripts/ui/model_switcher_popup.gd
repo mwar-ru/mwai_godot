@@ -302,7 +302,7 @@ func open_popup() -> void:
 	is_open = true
 	_position_popup(false)
 	visible = true
-	CommonStyle.animate_popup_open(self, 0.0, 0.13)
+	CommonStyle.animate_popup_open(self)
 	if _search_edit != null and not (OS.has_feature("android") or OS.has_feature("ios")):
 		_search_edit.grab_focus()
 
@@ -324,11 +324,11 @@ func _position_popup(animate: bool = false) -> void:
 		var br: Rect2 = toggle_button.get_global_rect()
 		left_x = clampf(br.position.x, 8.0, maxf(8.0, vp.x - pop_w - 8.0))
 	var max_h: float = maxf(140.0, vp.y - kb_h - top_y - 12.0)
-	var pop_h: float = minf(max_h, 520.0)
+	var pop_h: float = minf(max_h, ModalsStyle.MODEL_POPUP_MAX_H)
 	global_position = Vector2(left_x, top_y)
 	size = Vector2(pop_w, pop_h)
 	if animate:
-		CommonStyle.animate_popup_open(self, 0.0, 0.13)
+		CommonStyle.animate_popup_open(self)
 
 func resize_popup() -> void:
 	if is_open:
@@ -342,7 +342,7 @@ func close() -> void:
 	CommonStyle.animate_popup_close(self, func():
 		if not is_open:
 			visible = false
-	, 0.0, 0.10)
+	)
 
 func _input(event: InputEvent) -> void:
 	if not is_open:

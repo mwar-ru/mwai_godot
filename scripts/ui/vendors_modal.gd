@@ -152,7 +152,7 @@ func open_modal() -> void:
 	visible = true
 	resize_modal()
 	refresh_list()
-	CommonStyle.animate_modal_open(_backdrop, _panel, 0.17)
+	CommonStyle.animate_modal_open(_backdrop, _panel)
 
 func close_modal() -> void:
 	if _is_closing:
@@ -162,7 +162,7 @@ func close_modal() -> void:
 	CommonStyle.animate_modal_close(_backdrop, _panel, func():
 		_is_closing = false
 		visible = false
-	, 0.12)
+	)
 
 func _is_narrow_layout() -> bool:
 	var vp: Vector2 = get_viewport_rect().size
@@ -180,8 +180,8 @@ func resize_modal() -> void:
 	var pad_x: float = 12.0 if is_narrow else 32.0
 	var usable_h: float = maxf(180.0, vp.y - kb_h - top_safe)
 	var pad_y: float = 12.0 if (is_narrow or kb_h > 0.0) else 28.0
-	var w: float = minf(maxf(200.0, vp.x - pad_x), 900.0)
-	var h: float = minf(maxf(160.0, usable_h - pad_y), 760.0)
+	var w: float = minf(maxf(200.0, vp.x - pad_x), ModalsStyle.MODAL_MAX_W)
+	var h: float = minf(maxf(160.0, usable_h - pad_y), ModalsStyle.MODAL_MAX_H)
 	_apply_panel_style(_panel, is_narrow)
 	_panel.custom_minimum_size = Vector2.ZERO
 	_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)

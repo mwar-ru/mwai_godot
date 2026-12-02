@@ -118,7 +118,7 @@ func open_find() -> void:
 	visible = true
 	reposition()
 	if not was_vis:
-		CommonStyle.animate_popup_open(self, 8.0, 0.14)
+		CommonStyle.animate_popup_open(self, 8.0)
 	search_input.grab_focus()
 	search_input.select_all()
 	_rebuild_matches(search_input.text)
@@ -131,7 +131,7 @@ func close_find() -> void:
 	_update_counter()
 	CommonStyle.animate_popup_close(self, func():
 		visible = false
-	, 8.0, 0.11)
+	, 8.0)
 
 func reposition() -> void:
 	if not visible or host == null:
@@ -140,7 +140,7 @@ func reposition() -> void:
 	var kb_h: float = CommonStyle.get_virtual_keyboard_height_ui(self)
 	var top_safe: float = float(CommonStyle.get_top_safe_inset_ui(self))
 	var usable_h: float = maxf(120.0, vp.y - kb_h)
-	var bar_w: float = clampf(vp.x - 16.0, 200.0, 390.0)
+	var bar_w: float = clampf(vp.x - 16.0, 200.0, ModalsStyle.FIND_BAR_MAX_W)
 	var bar_h: float = maxf(44.0, float(ThemeManager.last_font_size) + 28.0)
 	var top_y: float = maxf(top_safe + 4.0, 8.0)
 	if ui.has("smart_bar_panel") and ui["smart_bar_panel"] is Control:

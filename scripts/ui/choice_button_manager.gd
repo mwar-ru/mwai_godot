@@ -16,22 +16,99 @@ func _init(container: VBoxContainer, p_quest: QuestEngine, p_story: StoryControl
 	on_save_quest_clicked = on_save
 	on_reset_menu_clicked = on_reset
 
-func _create_choice_button(btn_text: String, callback: Callable) -> Button:
-	var btn: Button = Button.new()
-	btn.text = btn_text
-	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	btn.clip_text = false
-	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn.custom_minimum_size = Vector2(0, 34)
-	btn.mouse_filter = Control.MOUSE_FILTER_PASS
-	btn.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-1, 13))
-	btn.add_theme_stylebox_override("normal", GameStyle.create_choice_button_style())
-	btn.add_theme_stylebox_override("hover", GameStyle.create_choice_button_hover_style())
-	btn.pressed.connect(callback)
-	return btn
+static func _escape_bb(s: String) -> String:
+	return s.replace("[", "[lb]")
+
+func _create_choice_card(icon_prefix: String, title_text: String, preview_text: String, callback: Callable) -> PanelContainer:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var norm_sb: StyleBoxFlat = GameStyle.create_choice_button_style()
+	var hov_sb: StyleBoxFlat = GameStyle.create_choice_button_hover_style()
+
+	var card: PanelContainer = PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.custom_minimum_size = Vector2(0, GameStyle.CHOICE_MIN_H)
+	card.mouse_filter = Control.MOUSE_FILTER_PASS
+	card.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	card.add_theme_stylebox_override("panel", norm_sb)
+
+	var title_sz: int = CommonStyle.ui_font_size(GameStyle.CHOICE_TITLE_FONT_DELTA, 12)
+	var prev_sz: int = CommonStyle.ui_font_size(GameStyle.CHOICE_PREVIEW_FONT_DELTA, 11)
+	var title_hex: String = (pal["text"] as Color).to_html(false)
+	var muted_hex: String = (pal["text_muted"] as Color).to_html(false)
+
+	var bb: String = "[font_size=%d][color=#%s]%s %s[/color][/font_size]" % [
+		title_sz, title_hex, icon_prefix, _escape_bb(title_text)
+	]
+	if preview_text.strip_edges() != "":
+		bb += "\n[font_size=%d][i][color=#%s]   %s[/color][/i][/font_size]" % [
+			prev_sz, muted_hex, _escape_bb(preview_text.strip_edges())
+		]
+
+	var rtl: RichTextLabel = RichTextLabel.new()
+	rtl.bbcode_enabled = true
+	rtl.fit_content = true
+	rtl.scroll_active = false
+	rtl.selection_enabled = false
+	rtl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rtl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rtl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rtl.add_theme_font_size_override("normal_font_size", title_sz)
+	rtl.add_theme_font_size_override("bold_font_size", title_sz)
+	rtl.add_theme_font_size_override("italics_font_size", prev_sz)
+	rtl.text = bb
+	card.add_child(rtl)
+
+	card.mouse_entered.connect(func():
+		if is_instance_valid(card):
+			card.add_theme_stylebox_override("panel", hov_sb)
+	)
+	card.mouse_exited.connect(func():
+		if is_instance_valid(card):
+			card.add_theme_stylebox_override("panel", norm_sb)
+	)
+
+	var press_state: Dictionary = {"down": false, "pos": Vector2.ZERO, "fired_ms": 0}
+	card.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton:
+			var mb: InputEventMouseButton = ev as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				if mb.pressed:
+					press_state["down"] = true
+					press_state["pos"] = mb.global_position
+					card.add_theme_stylebox_override("panel", hov_sb)
+				else:
+					var was_down: bool = bool(press_state.get("down", false))
+					var p0: Vector2 = press_state.get("pos", mb.global_position)
+					press_state["down"] = false
+					card.add_theme_stylebox_override("panel", norm_sb)
+					if was_down and p0.distance_to(mb.global_position) <= 10.0 and card.get_global_rect().has_point(mb.global_position):
+						var now_ms: int = Time.get_ticks_msec()
+						if now_ms - int(press_state.get("fired_ms", 0)) >= 260:
+							press_state["fired_ms"] = now_ms
+							if callback.is_valid():
+								callback.call()
+		elif ev is InputEventScreenTouch:
+			var st: InputEventScreenTouch = ev as InputEventScreenTouch
+			if st.pressed:
+				press_state["down"] = true
+				press_state["pos"] = st.position
+				card.add_theme_stylebox_override("panel", hov_sb)
+			else:
+				var was_down_t: bool = bool(press_state.get("down", false))
+				var pt0: Vector2 = press_state.get("pos", st.position)
+				press_state["down"] = false
+				card.add_theme_stylebox_override("panel", norm_sb)
+				if was_down_t and pt0.distance_to(st.position) <= 12.0:
+					var now_ms_t: int = Time.get_ticks_msec()
+					if now_ms_t - int(press_state.get("fired_ms", 0)) >= 260:
+						press_state["fired_ms"] = now_ms_t
+						if callback.is_valid():
+							callback.call()
+	)
+	return card
 
 func refresh(is_generating: bool) -> void:
+	choices_container.add_theme_constant_override("separation", 4)
 	for child in choices_container.get_children():
 		child.queue_free()
 
@@ -42,10 +119,8 @@ func refresh(is_generating: bool) -> void:
 	choices_container.visible = true
 
 	if quest.is_game_over:
-		var save_b: Button = _create_choice_button("💾 Сохранить сценарий в Downloads", on_save_quest_clicked)
-		choices_container.add_child(save_b)
-		var reset_b: Button = _create_choice_button("🔄 В главное меню квестов", on_reset_menu_clicked)
-		choices_container.add_child(reset_b)
+		choices_container.add_child(_create_choice_card("💾", "Сохранить сценарий в Downloads", "", on_save_quest_clicked))
+		choices_container.add_child(_create_choice_card("🔄", "В главное меню квестов", "", on_reset_menu_clicked))
 		return
 
 	var seen_labels: Array[String] = []
@@ -57,11 +132,9 @@ func refresh(is_generating: bool) -> void:
 			if txt == "":
 				continue
 			var prev: String = CommonStyle.strip_entity_tags(str(c.get("preview", "")))
-			var label: String = "➤ " + txt + ("\n   " + prev if prev != "" else "")
 			if not seen_labels.has(txt.to_lower()):
 				seen_labels.append(txt.to_lower())
-				var btn: Button = _create_choice_button(label, func(): on_choice_selected.call(txt))
-				choices_container.add_child(btn)
+				choices_container.add_child(_create_choice_card("➤", txt, prev, func(): on_choice_selected.call(txt)))
 
 	for act in quest.get_scripted_actions():
 		var raw_act_txt: String = str(act.get("text", "")).strip_edges()
@@ -70,9 +143,7 @@ func refresh(is_generating: bool) -> void:
 			continue
 		seen_labels.append(act_txt.to_lower())
 		var prev: String = CommonStyle.strip_entity_tags(str(act.get("preview", "")))
-		var label: String = "🔍 " + act_txt + ("\n   " + prev if prev != "" else "")
-		var btn: Button = _create_choice_button(label, func(): on_choice_selected.call(raw_act_txt))
-		choices_container.add_child(btn)
+		choices_container.add_child(_create_choice_card("🔍", act_txt, prev, func(): on_choice_selected.call(raw_act_txt)))
 
 	for conn in quest.get_connections():
 		var conn_name: String = CommonStyle.strip_entity_tags(str(conn))
@@ -80,6 +151,4 @@ func refresh(is_generating: bool) -> void:
 		if seen_labels.has(move_txt.to_lower()):
 			continue
 		seen_labels.append(move_txt.to_lower())
-		var label: String = "🚪 " + move_txt
-		var btn: Button = _create_choice_button(label, func(): on_choice_selected.call(move_txt))
-		choices_container.add_child(btn)
+		choices_container.add_child(_create_choice_card("🚪", move_txt, "", func(): on_choice_selected.call(move_txt)))

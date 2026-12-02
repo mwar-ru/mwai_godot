@@ -148,7 +148,14 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		host.theme.set_font_size("font_size", "Label", current_font_size)
 		host.theme.set_font_size("font_size", "LineEdit", current_font_size)
 		host.theme.set_font_size("font_size", "TextEdit", current_font_size)
+		host.theme.set_font_size("font_size", "CodeEdit", current_font_size)
 		host.theme.set_font_size("font_size", "OptionButton", current_font_size)
+		host.theme.set_font_size("font_size", "PopupMenu", current_font_size)
+		host.theme.set_font_size("font_size", "CheckButton", current_font_size)
+		host.theme.set_font_size("font_size", "SpinBox", current_font_size)
+		host.theme.set_font_size("font_size", "TabBar", current_font_size)
+		host.theme.set_font_size("font_size", "MenuButton", current_font_size)
+		host.theme.set_font_size("font_size", "TooltipLabel", CommonStyle.caption_font_size())
 		ui["narrative_box"].add_theme_font_size_override("normal_font_size", current_font_size)
 		ui["narrative_box"].add_theme_font_size_override("bold_font_size", current_font_size)
 		ui["narrative_box"].add_theme_font_size_override("italics_font_size", current_font_size)
@@ -227,6 +234,14 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 	else:
 		ui["mode_chat_btn"].text = "💬 Чат"
 		ui["mode_game_btn"].text = "🎮 Игра"
+	if ui.has("copy_all_button") and ui["copy_all_button"] is Button:
+		var cp_b: Button = ui["copy_all_button"] as Button
+		if is_mobile_view or is_compact_bar:
+			cp_b.text = "📋"
+			cp_b.custom_minimum_size.x = maxf(34.0, icon_w)
+		else:
+			cp_b.text = "📋 Копировать"
+			cp_b.custom_minimum_size.x = 0.0
 
 	# Перестроение settings_drawer планируется отложенно из Main без синхронного подвисания
 
@@ -240,7 +255,7 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 	if is_mobile_view:
 		ui["desktop_right_vbox"].visible = false
 		ui["mobile_top_row"].visible = is_game
-		var top_h: float = clampf(vp.y * 0.28, 128.0, maxf(150.0, vp.y * 0.32))
+		var top_h: float = LayoutStyle.get_mobile_top_panel_height(vp.y)
 		ui["mobile_top_row"].custom_minimum_size = Vector2(0, top_h)
 		ui["map_panel"].custom_minimum_size = Vector2(0, top_h)
 		ui["map_panel"].size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -251,9 +266,9 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["char_panel"].size_flags_stretch_ratio = 1.0
 		ui["char_panel"].size_flags_vertical = Control.SIZE_EXPAND_FILL
 	else:
-		var max_right_w: float = maxf(190.0, minf(380.0 * ui_pixel_mult, vp.x * 0.36))
-		var right_w: int = int(clampf(vp.x * 0.27, 190.0, max_right_w))
-		var map_h: int = int(clampf(vp.y * 0.34, 150.0, minf(320.0 * ui_pixel_mult, vp.y * 0.42)))
+		var max_right_w: float = maxf(LayoutStyle.DESKTOP_RIGHT_MIN_W, minf(LayoutStyle.DESKTOP_RIGHT_MAX_W * ui_pixel_mult, vp.x * 0.36))
+		var right_w: int = int(clampf(vp.x * LayoutStyle.DESKTOP_RIGHT_PANEL_RATIO, LayoutStyle.DESKTOP_RIGHT_MIN_W, max_right_w))
+		var map_h: int = int(clampf(vp.y * LayoutStyle.DESKTOP_MAP_HEIGHT_RATIO, LayoutStyle.DESKTOP_MAP_MIN_H, minf(LayoutStyle.DESKTOP_MAP_MAX_H * ui_pixel_mult, vp.y * 0.42)))
 		ui["mobile_top_row"].visible = false
 		ui["desktop_right_vbox"].visible = is_game
 		ui["desktop_right_vbox"].custom_minimum_size = Vector2(right_w, 0)
@@ -262,6 +277,7 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["char_panel"].size_flags_vertical = Control.SIZE_EXPAND_FILL
 		ui["desktop_split"].split_offset = int(maxf(220.0, vp.x - right_w - 28.0))
 
+	GameStyle.style_character_panel(ui["char_panel"], is_mobile_view)
 	update_choices_scroll_height()
 	update_setting_input_height()
 	ui["map_view"].queue_redraw()
@@ -274,12 +290,14 @@ func update_choices_scroll_height() -> void:
 	var vp_h: float = host.get_viewport_rect().size.y
 	if vp_h < 120.0:
 		return
-	var max_h: float = maxf(72.0, floorf(vp_h * 0.25))
+	var max_h: float = LayoutStyle.get_choices_max_height(vp_h)
 	var content_h: float = cc.get_combined_minimum_size().y
 	if content_h <= 1.0:
 		sc.custom_minimum_size.y = 0.0
 	else:
 		sc.custom_minimum_size.y = minf(content_h + 4.0, max_h)
+	if host != null and host.has_method("_sync_feed_spacers"):
+		host.call_deferred("_sync_feed_spacers")
 
 func update_setting_input_height() -> void:
 	if not ui.has("welcome_scroll") or not ui.has("setting_text_edit") or not ui.has("welcome_panel"):
@@ -343,23 +361,12 @@ func get_input_stack_height() -> float:
 	return float(get_input_button_metrics()["stack_h"])
 
 func apply_floating_bar_styles() -> void:
-	var pal: Dictionary = ThemeManager.get_palette()
-	var dark: bool = ThemeManager.is_dark()
-	var bg_c: Color = pal["bg_panel"]
-	var float_bg: Color = Color(bg_c.r, bg_c.g, bg_c.b, 0.94 if dark else 0.96)
-	var border_c: Color = pal["border"]
 	if ui.has("smart_bar_panel") and ui["smart_bar_panel"] is PanelContainer:
-		var top_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(float_bg, border_c, 1, 12, 8, 6)
-		top_sb.shadow_color = Color(0.0, 0.0, 0.0, 0.24 if dark else 0.10)
-		top_sb.shadow_size = 8
-		top_sb.shadow_offset = Vector2(0, 2)
-		(ui["smart_bar_panel"] as PanelContainer).add_theme_stylebox_override("panel", top_sb)
+		(ui["smart_bar_panel"] as PanelContainer).add_theme_stylebox_override("panel", LayoutStyle.create_floating_top_bar_style())
 	if ui.has("bottom_dock_panel") and ui["bottom_dock_panel"] is PanelContainer:
-		var bot_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(float_bg, border_c, 1, 14, 8, 6)
-		bot_sb.shadow_color = Color(0.0, 0.0, 0.0, 0.28 if dark else 0.12)
-		bot_sb.shadow_size = 10
-		bot_sb.shadow_offset = Vector2(0, -2)
-		(ui["bottom_dock_panel"] as PanelContainer).add_theme_stylebox_override("panel", bot_sb)
+		(ui["bottom_dock_panel"] as PanelContainer).add_theme_stylebox_override("panel", LayoutStyle.create_floating_bottom_dock_style())
+	if ui.has("char_panel") and ui["char_panel"] is Control:
+		GameStyle.style_character_panel(ui["char_panel"], is_mobile_view)
 
 func apply_mode_visibility(mode: String, is_generating: bool, quest_active: bool, sandbox_active: bool = false) -> void:
 	var is_game: bool = (mode == "game")
@@ -396,3 +403,5 @@ func apply_mode_visibility(mode: String, is_generating: bool, quest_active: bool
 		ui["input_text_edit"].placeholder_text = "Введите сообщение ассистенту... " + send_hint
 	if show_welcome:
 		update_setting_input_height()
+	if host != null and host.has_method("_sync_feed_spacers"):
+		host.call_deferred("_sync_feed_spacers")
