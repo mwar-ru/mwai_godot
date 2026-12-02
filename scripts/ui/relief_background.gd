@@ -5,13 +5,30 @@ var genre: String = "scifi"
 var _cached_pat: String = ""
 var _cached_seed: int = -1
 var _cached_items: Array[Dictionary] = []
+var _is_resizing: bool = false
+var _resize_redraw_timer: Timer = null
 
 const RANDOM_KEYS: Array[String] = ["space", "nature", "fantasy", "ocean", "botanical", "aurora"]
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	resized.connect(queue_redraw)
+	_resize_redraw_timer = Timer.new()
+	_resize_redraw_timer.one_shot = true
+	_resize_redraw_timer.wait_time = 0.14
+	_resize_redraw_timer.timeout.connect(_on_resize_redraw_settled)
+	add_child(_resize_redraw_timer)
+	resized.connect(_on_resized)
+
+func _on_resized() -> void:
+	_is_resizing = true
+	if _resize_redraw_timer != null:
+		_resize_redraw_timer.start()
+	queue_redraw()
+
+func _on_resize_redraw_settled() -> void:
+	_is_resizing = false
+	queue_redraw()
 
 func set_genre(new_genre: String) -> void:
 	if genre != new_genre:
@@ -20,11 +37,13 @@ func set_genre(new_genre: String) -> void:
 
 func refresh_theme() -> void:
 	_cached_pat = ""
+	_is_resizing = false
 	queue_redraw()
 
 func apply_style(new_genre: String, _is_dark_flag: bool = true, _pat: String = "") -> void:
 	genre = new_genre
 	_cached_pat = ""
+	_is_resizing = false
 	queue_redraw()
 
 func _is_tg_pattern(pat: String) -> bool:
@@ -93,7 +112,7 @@ func _draw() -> void:
 
 	var pal: Dictionary = _get_palette()
 	draw_rect(Rect2(Vector2.ZERO, sz), pal["base"], true)
-	if pat == "none":
+	if pat == "none" or _is_resizing:
 		return
 
 	var line_a: float = 0.24 if dark else 0.19
@@ -123,6 +142,8 @@ func _draw_thematic_dual_gradient(sz: Vector2, pat: String, dark: bool) -> void:
 
 	var pal: Dictionary = WallpaperMotifs.get_dual_palette(theme_key, dark)
 	_draw_gradient_quad(sz, pal["bg_tl"], pal["bg_tr"], pal["bg_mid"], pal["bg_bl"], pal["bg_br"])
+	if _is_resizing:
+		return
 	_ensure_tile_cache(pat)
 
 	var stroke_a: float = 0.34 if dark else 0.29
@@ -164,6 +185,8 @@ func _draw_hex_gradient(sz: Vector2, dark: bool) -> void:
 		_draw_gradient_quad(sz, Color("#081934"), Color("#0b2b3a"), Color("#101e34"), Color("#0c162b"), Color("#201542"))
 	else:
 		_draw_gradient_quad(sz, Color("#cfe5fb"), Color("#cdf0ea"), Color("#e8f0f9"), Color("#dde9f8"), Color("#e2defa"))
+	if _is_resizing:
+		return
 
 	var g1: Color = Color("#38bdf8") if dark else Color("#2563eb")
 	var g2: Color = Color("#34d399") if dark else Color("#0d9488")

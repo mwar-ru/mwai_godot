@@ -525,13 +525,13 @@ func toggle_below(anchor: Control, btn: Control) -> void:
 		close()
 	else:
 		build_ui()
-		visible = true
 		is_open = true
-		call_deferred("_position_drawer", true)
+		_apply_drawer_width_and_pos()
+		modulate.a = 0.0
+		visible = true
+		_finish_open_after_layout()
 
-func _position_drawer(animate: bool = false) -> void:
-	if not is_open:
-		return
+func _compute_drawer_frame() -> Dictionary:
 	var vp: Vector2 = get_viewport_rect().size
 	var kb_h: float = CommonStyle.get_virtual_keyboard_height_ui(self)
 	var top_safe: float = float(CommonStyle.get_top_safe_inset_ui(self))
@@ -542,14 +542,35 @@ func _position_drawer(animate: bool = false) -> void:
 	var drawer_w: float = minf(maxf(200.0, vp.x - 16.0), 740.0)
 	var left_x: float = clampf((vp.x - drawer_w) * 0.5, 8.0, maxf(8.0, vp.x - drawer_w - 8.0))
 	var avail_h: float = maxf(140.0, vp.y - kb_h - top_y - 10.0)
-	global_position = Vector2(left_x, top_y)
-	size = Vector2(drawer_w, avail_h)
+	return {"left_x": left_x, "top_y": top_y, "w": drawer_w, "avail_h": avail_h}
+
+func _apply_drawer_width_and_pos() -> void:
+	var f: Dictionary = _compute_drawer_frame()
+	global_position = Vector2(float(f["left_x"]), float(f["top_y"]))
+	size = Vector2(float(f["w"]), minf(float(f["avail_h"]), 360.0))
+
+func _finish_open_after_layout() -> void:
+	await get_tree().process_frame
+	if not is_open or not is_instance_valid(self):
+		return
+	_position_drawer(true)
+
+func _position_drawer(animate: bool = false) -> void:
+	if not is_open:
+		return
+	var f: Dictionary = _compute_drawer_frame()
+	var drawer_w: float = float(f["w"])
+	var avail_h: float = float(f["avail_h"])
+	global_position = Vector2(float(f["left_x"]), float(f["top_y"]))
+	var target_h: float = avail_h
 	if _drawer_content != null and is_instance_valid(_drawer_content):
-		var content_h: float = _drawer_content.get_combined_minimum_size().y + 26.0
-		if content_h > 80.0 and content_h < avail_h:
-			size = Vector2(drawer_w, content_h)
+		_drawer_content.reset_size()
+		var content_h: float = _drawer_content.get_combined_minimum_size().y + 22.0
+		if content_h > 80.0:
+			target_h = minf(avail_h, content_h)
+	size = Vector2(drawer_w, target_h)
 	if animate:
-		CommonStyle.animate_popup_open(self, 10.0, 0.16)
+		CommonStyle.animate_popup_open(self, 0.0, 0.13)
 
 func close() -> void:
 	if not is_open:
@@ -559,7 +580,7 @@ func close() -> void:
 	CommonStyle.animate_popup_close(self, func():
 		if not is_open:
 			visible = false
-	, 8.0, 0.12)
+	, 0.0, 0.10)
 
 func _input(event: InputEvent) -> void:
 	if not is_open:

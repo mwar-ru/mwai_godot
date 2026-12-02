@@ -30,6 +30,7 @@ var _user_text: String = ""
 var _user_timestamp: String = ""
 var _thinking: String = ""
 var _no_context: bool = false
+var _use_temp_context: bool = false
 var _est_prev_ctx_tokens: int = 0
 var _est_user_msg_tokens: int = 0
 var _first_prompt_tokens: int = 0
@@ -191,6 +192,7 @@ func clear_paused_state() -> void:
 	_user_timestamp = ""
 	_thinking = ""
 	_no_context = false
+	_use_temp_context = false
 	_est_prev_ctx_tokens = 0
 	_est_user_msg_tokens = 0
 	_first_prompt_tokens = 0
@@ -206,6 +208,8 @@ func clear_paused_state() -> void:
 
 func on_stream_error() -> void:
 	clear_paused_state()
+	if host != null and host.has_method("clear_live_stream"):
+		host.call("clear_live_stream")
 
 func _on_continue_pressed() -> void:
 	if not _paused:
@@ -226,6 +230,8 @@ func _on_cancel_pressed() -> void:
 	if not _paused:
 		return
 	clear_paused_state()
+	if host != null and host.has_method("clear_live_stream"):
+		host.call("clear_live_stream")
 	_on_set_locked.call(false)
 	_on_rebuild.call()
 	_on_autosave.call()
@@ -239,7 +245,7 @@ func clear_result_buffer() -> void:
 	if result_processor != null:
 		result_processor.clear()
 
-func start_chat(user_text: String, user_ts: String, no_context: bool = false) -> void:
+func start_chat(user_text: String, user_ts: String, no_context: bool = false, use_temp_context: bool = false) -> void:
 	if _paused:
 		clear_paused_state()
 	if story != null and story.chat_story_log.is_empty():
@@ -255,6 +261,7 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false) ->
 	_user_timestamp = user_ts
 	_thinking = ""
 	_no_context = no_context
+	_use_temp_context = use_temp_context
 	_first_prompt_tokens = 0
 	_acc_content_tokens = 0
 	_acc_thinking_tokens = 0
@@ -286,7 +293,24 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false) ->
 	var sys_prompt: String = "Ты — толковый AI-ассистент. Отвечай на языке пользователя, используй Markdown и блоки кода с указанием языка.\n\n" + "\n\n".join(tool_prompts)
 	_messages.append({"role": "system", "content": sys_prompt})
 
-	if not no_context:
+	if use_temp_context:
+		var hist_t: Array = story.chat_story_log
+		for i in range(hist_t.size()):
+			var entry_var: Variant = hist_t[i]
+			if entry_var is Dictionary:
+				var e: Dictionary = entry_var
+				var act_s: String = str(e.get("action", "")).strip_edges()
+				var nar_s: String = str(e.get("narrative", "")).strip_edges()
+				var u_tmp: bool = bool(e.get("user_temp_context", false))
+				var a_tmp: bool = bool(e.get("assistant_temp_context", false))
+				if u_tmp and act_s != "":
+					_messages.append({"role": "user", "content": act_s})
+				if a_tmp and nar_s != "":
+					if bool(e.get("is_summary", false)):
+						_messages.append({"role": "system", "content": "Краткое резюме предыдущего диалога:\n" + nar_s})
+					else:
+						_messages.append({"role": "assistant", "content": nar_s})
+	elif not no_context:
 		var hist: Array = story.chat_story_log
 		for i in range(hist.size()):
 			var entry_var: Variant = hist[i]
@@ -308,7 +332,10 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false) ->
 	_est_user_msg_tokens = ApiClient.estimate_tokens(user_text)
 	_messages.append({"role": "user", "content": user_text})
 
-	ui["live_status_label"].text = "🤖 Думаю (инструменты активны)..."
+	var start_status: String = "🤖 Думаю (инструменты активны)..."
+	ui["live_status_label"].text = start_status
+	if host != null and host.has_method("begin_live_stream"):
+		host.call("begin_live_stream", user_text, start_status)
 	api.send_chat(_messages, host.get_tree(), false)
 
 func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
@@ -325,7 +352,10 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 
 		if ToolResultProcessor.is_local_data_call(srv_id, tool_name):
 			var clean_local: String = "list_results" if tool_name.to_lower() == "list_results" else "query_result"
-			ui["live_status_label"].text = "⚙️ Локальный фильтр: %s..." % clean_local
+			var st_loc: String = "⚙️ Локальный фильтр: %s..." % clean_local
+			ui["live_status_label"].text = st_loc
+			if host != null and host.has_method("set_live_stream_status"):
+				host.call("set_live_stream_status", st_loc)
 			var l_t0: int = Time.get_ticks_msec()
 			var l_res: Dictionary = result_processor.execute_local_call(clean_local, args_dict)
 			var l_dt: int = maxi(1, Time.get_ticks_msec() - l_t0)
@@ -349,17 +379,20 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 
 		if web_search_manager != null and web_search_manager.enabled and WebSearchManager.is_web_call(srv_id, tool_name):
 			var clean_t: String = "web_fetch" if tool_name.to_lower() == "web_fetch" else "web_search"
-			if clean_t == "web_fetch":
-				ui["live_status_label"].text = "🌐 Читаю страницу: %s..." % str(args_dict.get("url", "")).substr(0, 48)
-			else:
-				ui["live_status_label"].text = "🌐 Ищу в сети: «%s»..." % str(args_dict.get("query", args_dict.get("q", ""))).substr(0, 48)
+			var st_web: String = ("🌐 Читаю страницу: %s..." % str(args_dict.get("url", "")).substr(0, 48)) if clean_t == "web_fetch" else ("🌐 Ищу в сети: «%s»..." % str(args_dict.get("query", args_dict.get("q", ""))).substr(0, 48))
+			ui["live_status_label"].text = st_web
+			if host != null and host.has_method("set_live_stream_status"):
+				host.call("set_live_stream_status", st_web)
 			var w_t0: int = Time.get_ticks_msec()
 			var w_res: Dictionary = await web_search_manager.execute_tool(host.get_tree(), clean_t, args_dict)
 			var w_dt: int = maxi(1, Time.get_ticks_msec() - w_t0)
 			var w_err: bool = bool(w_res.get("is_error", false))
+			var w_out: String = str(w_res.get("output", "")).strip_edges()
 			if w_err:
 				had_errors = true
-			var w_out: String = str(w_res.get("output", "")).strip_edges()
+				var learned_w: String = web_search_manager.record_autonomous_error_lesson(clean_t, args_dict, w_out)
+				if learned_w != "" and _on_toast.is_valid():
+					_on_toast.call("🛡️ Самообучение (Поиск в сети): добавлено правило ошибки")
 			if w_out == "":
 				w_out = "(пустой ответ)"
 			var w_fmt: Dictionary = result_processor.format_tool_output("Веб-поиск", clean_t, w_out, w_err, extract_dict)
@@ -392,7 +425,10 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			var api_id: String = str(api_d.get("id", ""))
 			var api_name: String = str(api_d.get("name", "Custom API"))
 			var ep_label: String = str(ep_d.get("name", tool_name))
-			ui["live_status_label"].text = "🌐 Выполняю API: %s → %s..." % [api_name, ep_label]
+			var st_api: String = "🌐 Выполняю API: %s → %s..." % [api_name, ep_label]
+			ui["live_status_label"].text = st_api
+			if host != null and host.has_method("set_live_stream_status"):
+				host.call("set_live_stream_status", st_api)
 			var t0_api: int = Time.get_ticks_msec()
 			var api_res: Dictionary = await custom_api_manager.execute_endpoint(host.get_tree(), api_id, str(ep_d.get("id", ep_label)), args_dict)
 			var dt_api: int = maxi(1, Time.get_ticks_msec() - t0_api)
@@ -426,14 +462,20 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 
 		var target_id: String = str(matched_mcp.get("id", ""))
 		var target_name: String = str(matched_mcp.get("name", "MCP"))
-		ui["live_status_label"].text = "🧩 Выполняю MCP: %s → %s..." % [target_name, tool_name]
+		var st_mcp: String = "🧩 Выполняю MCP: %s → %s..." % [target_name, tool_name]
+		ui["live_status_label"].text = st_mcp
+		if host != null and host.has_method("set_live_stream_status"):
+			host.call("set_live_stream_status", st_mcp)
 		var t0: int = Time.get_ticks_msec()
 		var res: Dictionary = await mcp_manager.call_tool(host.get_tree(), target_id, tool_name, args_dict)
 		var dt_ms: int = maxi(1, Time.get_ticks_msec() - t0)
 		var is_err: bool = (not bool(res.get("ok", false))) or bool(res.get("is_error", false))
+		var out_text: String = str(res.get("output", res.get("error", ""))).strip_edges()
 		if is_err:
 			had_errors = true
-		var out_text: String = str(res.get("output", res.get("error", ""))).strip_edges()
+			var learned_m: String = mcp_manager.record_autonomous_error_lesson(target_id, tool_name, args_dict, out_text)
+			if learned_m != "" and _on_toast.is_valid():
+				_on_toast.call("🛡️ Самообучение MCP (%s): добавлено правило ошибки" % target_name)
 		if out_text == "":
 			out_text = "(пустой ответ)"
 
@@ -458,11 +500,15 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 		"role": "user",
 		"content": "[MCP_TOOL_RESULTS]\n" + "\n\n".join(results_blocks) + "\n\nИспользуй эти реальные данные." + err_hint + " Дай пользователю итоговый ответ в Markdown (или вызови следующий инструмент, если необходимо)."
 	})
-	ui["narrative_box"].clear()
-	ui["narrative_box"].visible = true
-	var fs: int = host.layout.current_font_size + 1 if host.get("layout") != null else 15
-	ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [fs, CommonStyle.escape_bbcode(_user_text)])
-	ui["live_status_label"].text = "🤖 Формирую ответ по данным инструментов (шаг %d)..." % _step
+	var next_status: String = "🤖 Формирую ответ по данным инструментов (шаг %d)..." % _step
+	ui["live_status_label"].text = next_status
+	if host != null and host.has_method("set_live_stream_status"):
+		host.call("set_live_stream_status", next_status)
+	else:
+		ui["narrative_box"].clear()
+		ui["narrative_box"].visible = true
+		var fs: int = host.layout.current_font_size + 1 if host.get("layout") != null else 15
+		ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [fs, CommonStyle.escape_bbcode(_user_text)])
 	api.send_chat(_messages, host.get_tree(), false)
 
 func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) -> void:
@@ -530,9 +576,9 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		clean_answer = narrative.strip_edges()
 
 	if learn_notes.size() > 0:
-		var applied: Array[String] = mcp_manager.apply_mcp_learn_notes(learn_notes)
+		var applied: Array[String] = mcp_manager.apply_mcp_learn_notes(learn_notes, web_search_manager)
 		if applied.size() > 0 and _on_toast.is_valid():
-			_on_toast.call("🧠 Самообучение MCP: сохранено заметок — %d" % applied.size())
+			_on_toast.call("🧠 Самообучение MCP: обновлено правил — %d" % applied.size())
 
 	var total_in: int = _first_prompt_tokens if _first_prompt_tokens > 0 else (_est_prev_ctx_tokens + _est_user_msg_tokens)
 	var msg_in: int = mini(total_in, _est_user_msg_tokens)
@@ -563,13 +609,17 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		"model": api.model_name,
 		"address": api.base_url,
 		"mcp_calls": _traces.duplicate(true),
-		"user_in_context": not _no_context,
-		"assistant_in_context": not _no_context
+		"user_in_context": (not _no_context) and (not _use_temp_context),
+		"assistant_in_context": (not _no_context) and (not _use_temp_context),
+		"user_temp_context": _use_temp_context,
+		"assistant_temp_context": _use_temp_context
 	}
 	story.chat_story_log.append(entry)
-	if not _no_context and host.has_method("_recalculate_chat_context_tokens"):
+	if not _no_context and not _use_temp_context and host.has_method("_recalculate_chat_context_tokens"):
 		host.call("_recalculate_chat_context_tokens")
 	clear_paused_state()
+	if host != null and host.has_method("clear_live_stream"):
+		host.call("clear_live_stream")
 	if host.has_method("update_smartbar_ui"):
 		host.call("update_smartbar_ui")
 	_on_rebuild.call()

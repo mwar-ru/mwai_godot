@@ -299,9 +299,12 @@ func open_popup() -> void:
 	_query = ""
 	_build_shell()
 	refresh_list()
-	visible = true
 	is_open = true
-	call_deferred("_position_popup", true)
+	_position_popup(false)
+	visible = true
+	CommonStyle.animate_popup_open(self, 0.0, 0.13)
+	if _search_edit != null and not (OS.has_feature("android") or OS.has_feature("ios")):
+		_search_edit.grab_focus()
 
 func _position_popup(animate: bool = false) -> void:
 	if not is_open:
@@ -325,9 +328,7 @@ func _position_popup(animate: bool = false) -> void:
 	global_position = Vector2(left_x, top_y)
 	size = Vector2(pop_w, pop_h)
 	if animate:
-		CommonStyle.animate_popup_open(self, 10.0, 0.16)
-		if _search_edit != null and not (OS.has_feature("android") or OS.has_feature("ios")):
-			_search_edit.grab_focus()
+		CommonStyle.animate_popup_open(self, 0.0, 0.13)
 
 func resize_popup() -> void:
 	if is_open:
@@ -341,7 +342,7 @@ func close() -> void:
 	CommonStyle.animate_popup_close(self, func():
 		if not is_open:
 			visible = false
-	, 8.0, 0.12)
+	, 0.0, 0.10)
 
 func _input(event: InputEvent) -> void:
 	if not is_open:

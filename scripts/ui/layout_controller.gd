@@ -48,9 +48,8 @@ func compute_effective_scale(win: Window, win_size: Vector2i, mobile_layout: boo
 		base_auto = clampf(roundf(native_density * size_adj * 4.0) / 4.0, 0.75, 2.5)
 	var user_mult: float = ThemeManager.ui_scale_portrait if mobile_layout else ThemeManager.ui_scale_landscape
 	var final_scale: float = base_auto * user_mult
-	if not is_touch_os:
-		# На ПК сохраняем чёткий шаг 0.05 для резкой растеризации шрифтов FreeType
-		final_scale = roundf(final_scale * 20.0) / 20.0
+	# Квантизуем шаг 0.05 на всех ОС (чёткий FreeType и минимум перестроек атласа при ресайзе/повороте)
+	final_scale = roundf(final_scale * 20.0) / 20.0
 	return clampf(final_scale, 0.65, 3.40)
 
 func update_layout(current_mode: String, quest_active: bool, is_generating: bool, quest, settings_drawer, on_rebuild_narrative: Callable) -> void:
@@ -75,7 +74,15 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 			est_density = maxf(est_density, float(dpi_i) / 96.0)
 	var est_logical_w: float = float(win_size.x) / maxf(est_density, 1.0)
 	if is_touch_os:
-		is_mobile_view = (win_size.x < win_size.y)
+		# Защита от первого кадра на Android, пока окно ещё не приняло портретный размер экрана
+		var scr_sz: Vector2i = DisplayServer.screen_get_size(scr_i)
+		if win_size == Vector2i(1200, 800) and scr_sz.x > 0 and scr_sz.y > 0:
+			win_size = scr_sz
+		var scr_ori: int = DisplayServer.screen_get_orientation(scr_i)
+		if scr_ori == DisplayServer.SCREEN_PORTRAIT or scr_ori == DisplayServer.SCREEN_REVERSE_PORTRAIT:
+			is_mobile_view = true
+		else:
+			is_mobile_view = (win_size.x < win_size.y)
 	else:
 		is_mobile_view = (win_size.x < win_size.y or est_logical_w < 740.0)
 
@@ -164,7 +171,7 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		var m: Dictionary = get_input_button_metrics()
 		var small_btn_h: float = float(m["small_btn_h"])
 		var stack_h: float = float(m["stack_h"])
-		for tk in ["fast_mode_btn", "web_search_btn", "no_context_btn"]:
+		for tk in ["fast_mode_btn", "web_search_btn", "no_context_btn", "temp_context_btn"]:
 			if ui.has(tk) and ui[tk] is Button:
 				var tb: Button = ui[tk] as Button
 				tb.custom_minimum_size.y = small_btn_h
@@ -211,7 +218,7 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 	for hidden_key in ["vendors_btn", "mcp_btn", "theme_btn", "sb_update_status", "sb_tokens_label"]:
 		if ui.has(hidden_key):
 			ui[hidden_key].visible = false
-	for vis_key in ["fast_mode_btn", "web_search_btn", "no_context_btn"]:
+	for vis_key in ["fast_mode_btn", "web_search_btn", "no_context_btn", "temp_context_btn"]:
 		if ui.has(vis_key):
 			ui[vis_key].visible = true
 	if is_compact_bar:
@@ -326,10 +333,11 @@ func get_input_button_metrics() -> Dictionary:
 	var sep_v: float = 4.0
 	var est_line_h: float = ceilf(float(current_font_size) * 1.48)
 	var min_3_lines_h: float = roundf(3.0 * est_line_h + 18.0)
-	var base_small_h: float = roundf(maxf(28.0, float(compact_font) + 12.0) * (1.08 if is_touch_os else 1.05))
-	var small_btn_h: float = ceilf(maxf(base_small_h, (min_3_lines_h - sep_v * 2.0) / 3.0))
-	var stack_h: float = small_btn_h * 3.0 + sep_v * 2.0
-	return {"small_btn_h": small_btn_h, "stack_h": stack_h}
+	var base_stack_h: float = maxf(min_3_lines_h, roundf((maxf(28.0, float(compact_font) + 12.0) * (1.08 if is_touch_os else 1.05)) * 3.0 + 8.0))
+	# Сетка 2x2: те же высота TextEdit и кнопки отправки, но 2 ряда вместо 3 — каждая кнопка крупнее и удобнее!
+	var row_btn_h: float = floorf((base_stack_h - sep_v) / 2.0)
+	var stack_h: float = row_btn_h * 2.0 + sep_v
+	return {"small_btn_h": row_btn_h, "stack_h": stack_h}
 
 func get_input_stack_height() -> float:
 	return float(get_input_button_metrics()["stack_h"])

@@ -72,6 +72,12 @@ func add_server(srv_name: String = "", srv_url: String = "", srv_instructions: S
 	save_servers()
 	return entry
 
+func get_server_by_id(server_id: String) -> Dictionary:
+	for s in servers:
+		if str(s.get("id", "")) == server_id:
+			return s
+	return {}
+
 func remove_server(server_id: String) -> void:
 	for i in range(servers.size() - 1, -1, -1):
 		if str(servers[i].get("id", "")) == server_id:
@@ -350,11 +356,11 @@ func build_agent_system_prompt() -> String:
 	if not learning_ids.is_empty():
 		lines.append("")
 		lines.append("САМООБУЧЕНИЕ MCP (для сервисов: %s):" % ", ".join(learning_ids))
-		lines.append("Если в ходе работы ты выявил устойчивую рабочую практику, правильный формат параметра, структуру большого JSON-ответа и готовый шаблон \"extract\" (path/fields/excludeFields) или последовательность вызовов, которой ещё нет в заметках — в самом конце ответа добавь скрытый блок:")
+		lines.append("Ты можешь добавлять новые проверенные правила, ПЕРЕЗАПИСЫВАТЬ устаревшие или УДАЛЯТЬ неактуальные заметки в самом конце ответа скрытым блоком (время и дата добавляются системой автоматически):")
 		lines.append(fence + "mcp_learn")
-		lines.append("{\"serverId\": \"<ID сервиса>\", \"note\": \"Краткое проверенное правило (1-2 предложения)\"}")
+		lines.append("{\"serverId\": \"<ID сервиса>\", \"action\": \"add|update|delete\", \"section\": \"rules|errors\", \"match\": \"фрагмент старого правила для update/delete\", \"note\": \"Краткое проверенное правило (1-2 предложения)\"}")
 		lines.append(fence)
-		lines.append("Добавляй блок ТОЛЬКО при реально полезном и проверенном наблюдении. Не дублируй существующие заметки и не сохраняй разовые данные/секреты.")
+		lines.append("Используй action=\"update\" с match, если правило устарело или уточнилось; action=\"delete\" с match, если старая заметка больше не верна; section=\"errors\" — только для повторяемых ошибок формирования вызова (неверные поля/типы/enum). Не сохраняй разовые данные и секреты.")
 	for s in active:
 		var learn_tag: String = " [самообучение ВКЛ]" if is_server_self_learning_active(s) else ""
 		lines.append("\n### Сервис \"%s\" (serverId: \"%s\")%s" % [str(s.get("name", "MCP")), str(s.get("id", "")), learn_tag])
@@ -511,6 +517,200 @@ func strip_mcp_call_blocks(text: String) -> String:
 		cleaned = cleaned.substr(0, st) + cleaned.substr(en)
 	return cleaned.strip_edges()
 
+static func format_learn_timestamp() -> String:
+	var dt: Dictionary = Time.get_datetime_dict_from_system(false)
+	return "%04d-%02d-%02d %02d:%02d" % [
+		int(dt.get("year", 2026)), int(dt.get("month", 1)), int(dt.get("day", 1)),
+		int(dt.get("hour", 0)), int(dt.get("minute", 0))
+	]
+
+static func _strip_bullet_stamp(line: String) -> String:
+	var s: String = line.strip_edges()
+	if s.begins_with("- "):
+		s = s.substr(2).strip_edges()
+	if s.begins_with("["):
+		var close_i: int = s.find("]")
+		if close_i > 0 and close_i < 24:
+			s = s.substr(close_i + 1).strip_edges()
+	return s
+
+static func _word_overlap_ratio(a: String, b: String) -> float:
+	var wa: PackedStringArray = a.to_lower().split(" ", false)
+	var wb: PackedStringArray = b.to_lower().split(" ", false)
+	if wa.is_empty() or wb.is_empty():
+		return 0.0
+	var set_b: Dictionary = {}
+	for w in wb:
+		if w.length() >= 3:
+			set_b[w] = true
+	if set_b.is_empty():
+		return 0.0
+	var total_a: int = 0
+	var hit: int = 0
+	for w in wa:
+		if w.length() >= 3:
+			total_a += 1
+			if set_b.has(w):
+				hit += 1
+	if total_a == 0:
+		return 0.0
+	return float(hit) / float(maxi(total_a, set_b.size()))
+
+static func apply_structured_learn_mutation(cur_instr: String, item: Dictionary) -> Dictionary:
+	var action: String = str(item.get("action", "add")).strip_edges().to_lower()
+	if action == "replace" or action == "overwrite" or action == "edit":
+		action = "update"
+	elif action == "remove" or action == "del":
+		action = "delete"
+	var section_key: String = str(item.get("section", "rules")).strip_edges().to_lower()
+	var target_hdr: String = "## Предотвращение ошибок" if (section_key == "errors" or section_key == "error") else "## Авто-заметки (самообучение)"
+	var match_str: String = str(item.get("match", item.get("old_note", item.get("target", "")))).strip_edges()
+	var note: String = str(item.get("note", item.get("rule", item.get("text", "")))).strip_edges()
+	if action != "delete" and note.length() < 6:
+		return {"changed": false, "text": cur_instr, "summary": ""}
+	if action == "delete" and match_str == "" and note == "":
+		return {"changed": false, "text": cur_instr, "summary": ""}
+	var stamp: String = format_learn_timestamp()
+	var raw_lines: PackedStringArray = cur_instr.replace("\r\n", "\n").split("\n")
+	var lines: Array[String] = []
+	for ln in raw_lines:
+		lines.append(ln)
+
+	while lines.size() > 0 and lines[-1].strip_edges() == "":
+		lines.pop_back()
+
+	var needle: String = (match_str if match_str != "" else note).to_lower()
+	if action == "delete":
+		var removed: int = 0
+		for idx in range(lines.size() - 1, -1, -1):
+			var s_line: String = lines[idx].strip_edges()
+			if s_line.begins_with("##"):
+				continue
+			var body_low: String = _strip_bullet_stamp(s_line).to_lower()
+			if body_low != "" and (body_low.find(needle) != -1 or _word_overlap_ratio(body_low, needle) >= 0.65):
+				lines.remove_at(idx)
+				removed += 1
+		if removed == 0:
+			return {"changed": false, "text": cur_instr, "summary": ""}
+		return {"changed": true, "text": "\n".join(lines).strip_edges(), "summary": "удалено правил: %d" % removed}
+
+	var bullet: String = "- [%s] %s" % [stamp, note]
+	var norm_note: String = note.to_lower().replace("  ", " ")
+	var hit_idx: int = -1
+	for idx in range(lines.size()):
+		var s_line: String = lines[idx].strip_edges()
+		if not s_line.begins_with("- "):
+			continue
+		var body_low: String = _strip_bullet_stamp(s_line).to_lower().replace("  ", " ")
+		if match_str != "" and body_low.find(match_str.to_lower()) != -1:
+			hit_idx = idx
+			break
+		if body_low == norm_note or body_low.find(norm_note) != -1 or norm_note.find(body_low) != -1:
+			hit_idx = idx
+			break
+		if _word_overlap_ratio(body_low, norm_note) >= 0.68:
+			hit_idx = idx
+			break
+
+	if hit_idx >= 0:
+		var prev_body: String = _strip_bullet_stamp(lines[hit_idx]).to_lower().replace("  ", " ")
+		if prev_body == norm_note and action != "update":
+			return {"changed": false, "text": cur_instr, "summary": ""}
+		lines[hit_idx] = bullet
+		var out_upd: String = "\n".join(lines).strip_edges()
+		if out_upd.length() > 10000:
+			out_upd = out_upd.substr(out_upd.length() - 10000)
+		return {"changed": true, "text": out_upd, "summary": "обновлено: " + note}
+
+	var hdr_idx: int = -1
+	for idx in range(lines.size()):
+		if lines[idx].strip_edges().to_lower() == target_hdr.to_lower():
+			hdr_idx = idx
+			break
+	if hdr_idx >= 0:
+		var ins_idx: int = hdr_idx + 1
+		while ins_idx < lines.size() and not lines[ins_idx].strip_edges().begins_with("## "):
+			ins_idx += 1
+		while ins_idx > hdr_idx + 1 and lines[ins_idx - 1].strip_edges() == "":
+			ins_idx -= 1
+		lines.insert(ins_idx, bullet)
+	else:
+		if lines.size() > 0:
+			lines.append("")
+		lines.append(target_hdr)
+		lines.append(bullet)
+
+	var final_txt: String = "\n".join(lines).strip_edges()
+	if final_txt.length() > 10000:
+		final_txt = final_txt.substr(final_txt.length() - 10000)
+	return {"changed": true, "text": final_txt, "summary": "добавлено: " + note}
+
+static func analyze_tool_error_for_learning(tool_name: String, args_dict: Dictionary, err_output: String) -> Dictionary:
+	var raw: String = err_output.strip_edges()
+	if raw.is_empty():
+		return {}
+	var low: String = raw.to_lower()
+	var transient_markers: Array[String] = [
+		"таймаут", "timeout", "timed out", "connection refused", "не удалось подключиться",
+		"не удалось загрузить страницу", "tls", "ssl", "dns", "network", "socket",
+		"http 500", "http 502", "http 503", "http 504", "http 429", "rate limit",
+		"too many requests", "http 401", "http 403", "unauthorized", "forbidden",
+		"token expired", "ничего не найдено"
+	]
+	for tm in transient_markers:
+		if tm in low:
+			return {}
+	var ai_mistake_markers: Array[String] = [
+		"unknown tool", "method not found", "tool not found", "не найден",
+		"missing required", "required property", "is required", "обязательный параметр",
+		"укажите параметр", "укажите непустой параметр", "invalid_type", "invalid type",
+		"validation error", "invalid params", "-32602", "invalid argument", "unknown argument",
+		"unexpected keyword", "additional properties", "enum", "must be a", "expected ",
+		"http 400", "http 422", "bad request", "unprocessable", "разрешены только публичные http"
+	]
+	var matched_reason: String = ""
+	for mk in ai_mistake_markers:
+		if mk in low:
+			matched_reason = mk
+			break
+	if matched_reason == "":
+		return {}
+	var short_err: String = raw.replace("\r", " ").replace("\n", " ").strip_edges()
+	while short_err.contains("  "):
+		short_err = short_err.replace("  ", " ")
+	if short_err.length() > 170:
+		short_err = short_err.substr(0, 170) + "..."
+	var keys_list: Array[String] = []
+	for k in args_dict.keys():
+		keys_list.append(str(k))
+	var keys_hint: String = (" (переданы поля: %s)" % ", ".join(keys_list)) if not keys_list.is_empty() else " (передан пустой набор параметров)"
+	var rule_txt: String = "Инструмент \"%s\"%s: исправляй параметры перед вызовом — %s" % [tool_name, keys_hint, short_err]
+	return {
+		"action": "update",
+		"section": "errors",
+		"match": "Инструмент \"%s\"" % tool_name,
+		"note": rule_txt.substr(0, 320)
+	}
+
+func record_autonomous_error_lesson(server_id: String, tool_name: String, args_dict: Dictionary, err_output: String) -> String:
+	var lesson: Dictionary = analyze_tool_error_for_learning(tool_name, args_dict, err_output)
+	if lesson.is_empty():
+		return ""
+	for i in range(servers.size()):
+		var srv: Dictionary = servers[i]
+		if str(srv.get("id", "")) != server_id:
+			continue
+		if not is_server_self_learning_active(srv):
+			return ""
+		var cur_instr: String = str(srv.get("instructions", "")).strip_edges()
+		var res: Dictionary = apply_structured_learn_mutation(cur_instr, lesson)
+		if bool(res.get("changed", false)):
+			srv["instructions"] = str(res.get("text", cur_instr))
+			save_servers()
+			return "%s: %s" % [str(srv.get("name", "MCP")), str(lesson.get("note", ""))]
+		return ""
+	return ""
+
 func extract_mcp_learn_notes(text: String) -> Array[Dictionary]:
 	var notes: Array[Dictionary] = []
 	var re: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60mcp_learn\\s*([\\s\\S]*?)\\x60\\x60\\x60")
@@ -529,33 +729,40 @@ func extract_mcp_learn_notes(text: String) -> Array[Dictionary]:
 			if it is Dictionary:
 				var d: Dictionary = it
 				var sid: String = str(d.get("serverId", d.get("server_id", ""))).strip_edges()
+				var action: String = str(d.get("action", "add")).strip_edges().to_lower()
+				var section: String = str(d.get("section", "rules")).strip_edges().to_lower()
+				var match_s: String = str(d.get("match", d.get("old_note", d.get("target", "")))).strip_edges()
 				var note: String = str(d.get("note", d.get("rule", d.get("text", "")))).strip_edges()
-				if note.length() >= 8:
-					notes.append({"serverId": sid, "note": note.substr(0, 420)})
+				if (action == "delete" or action == "remove") and (match_s.length() >= 4 or note.length() >= 4):
+					notes.append({"serverId": sid, "action": "delete", "section": section, "match": match_s.substr(0, 220), "note": note.substr(0, 420)})
+				elif note.length() >= 8:
+					notes.append({"serverId": sid, "action": action, "section": section, "match": match_s.substr(0, 220), "note": note.substr(0, 420)})
 	return notes
 
 func strip_mcp_learn_blocks(text: String) -> String:
 	var re: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60mcp_learn\\s*[\\s\\S]*?\\x60\\x60\\x60")
 	return re.sub(text, "", true).strip_edges()
 
-func apply_mcp_learn_notes(notes: Array[Dictionary]) -> Array[String]:
+func apply_mcp_learn_notes(notes: Array[Dictionary], web_search_mgr: Variant = null) -> Array[String]:
 	var applied: Array[String] = []
 	if notes.is_empty():
 		return applied
 	var changed: bool = false
-	var dt: Dictionary = Time.get_datetime_dict_from_system(false)
-	var stamp: String = "%02d.%02d.%04d" % [int(dt.get("day", 1)), int(dt.get("month", 1)), int(dt.get("year", 2026))]
 	for item in notes:
 		var sid: String = str(item.get("serverId", "")).strip_edges()
-		var note: String = str(item.get("note", "")).strip_edges()
-		if note == "":
+		var sid_low: String = sid.to_lower()
+		if (sid_low == WebSearchManager.SERVER_ID or sid_low == "builtin:web_search" or sid_low == "web_search" or sid_low == "веб-поиск" or sid_low == "поиск в сети") and web_search_mgr != null:
+			if web_search_mgr.has_method("apply_learn_note"):
+				var ws_sum: String = str(web_search_mgr.call("apply_learn_note", item))
+				if ws_sum != "":
+					applied.append("Поиск в сети: " + ws_sum)
 			continue
 		var target_idx: int = -1
 		for i in range(servers.size()):
 			var s: Dictionary = servers[i]
 			if not is_server_self_learning_active(s):
 				continue
-			if sid != "" and (str(s.get("id", "")) == sid or str(s.get("name", "")).to_lower() == sid.to_lower()):
+			if sid != "" and (str(s.get("id", "")) == sid or str(s.get("name", "")).to_lower() == sid_low):
 				target_idx = i
 				break
 		if target_idx < 0 and sid == "":
@@ -569,16 +776,11 @@ func apply_mcp_learn_notes(notes: Array[Dictionary]) -> Array[String]:
 			continue
 		var srv: Dictionary = servers[target_idx]
 		var cur_instr: String = str(srv.get("instructions", "")).strip_edges()
-		var norm_note: String = note.to_lower().replace("  ", " ")
-		if cur_instr.to_lower().find(norm_note) != -1:
-			continue
-		var bullet: String = "- [%s] %s" % [stamp, note]
-		var updated: String = (cur_instr + "\n" + bullet) if cur_instr != "" else bullet
-		if updated.length() > 8000:
-			updated = updated.substr(updated.length() - 8000)
-		srv["instructions"] = updated
-		applied.append("%s: %s" % [str(srv.get("name", "MCP")), note])
-		changed = true
+		var res: Dictionary = apply_structured_learn_mutation(cur_instr, item)
+		if bool(res.get("changed", false)):
+			srv["instructions"] = str(res.get("text", cur_instr))
+			applied.append("%s: %s" % [str(srv.get("name", "MCP")), str(res.get("summary", ""))])
+			changed = true
 	if changed:
 		save_servers()
 	return applied
@@ -637,7 +839,7 @@ func _send_rpc(tree: SceneTree, url_str: String, token: String, session_id: Stri
 	var headers: PackedStringArray = PackedStringArray([
 		"Content-Type: application/json",
 		"Accept: application/json, text/event-stream",
-		"User-Agent: mwai-playground-mcp/0.5.6"
+		"User-Agent: mwai-playground-mcp/0.5.7"
 	])
 	var clean_tok: String = token.strip_edges()
 	if clean_tok != "":

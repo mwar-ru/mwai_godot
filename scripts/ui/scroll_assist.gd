@@ -8,7 +8,7 @@ var ui: Dictionary = {}
 var _mmb_scrolling: bool = false
 var _mmb_origin: Vector2 = Vector2.ZERO
 var _mmb_scroll_accum: float = 0.0
-var _mmb_target: ScrollContainer = null
+var _mmb_target: Control = null
 var _mmb_indicator: PanelContainer = null
 
 # Mobile touch swipe + kinetic inertia state
@@ -17,9 +17,9 @@ var _touch_index: int = -1
 var _touch_dragging: bool = false
 var _touch_start_pos: Vector2 = Vector2.ZERO
 var _touch_last_pos: Vector2 = Vector2.ZERO
-var _touch_target: ScrollContainer = null
+var _touch_target: Control = null
 var _touch_velocity_y: float = 0.0
-var _inertia_target: ScrollContainer = null
+var _inertia_target: Control = null
 
 # Mobile long-tap text selection mode + floating Android-style context bar
 var _long_press_tracking: bool = false
@@ -40,10 +40,10 @@ var _sel_btn_cut: Button = null
 var _sel_btn_paste: Button = null
 var _sel_btn_all: Button = null
 
-# Floating quick-scroll handle ("ярлычок" быстрой прокрутки)
+# Floating quick-scroll handle ("ярлычок" быстрой прокрутки — работает и в ScrollContainer, и в TextEdit!)
 var _thumb_handle: PanelContainer = null
 var _thumb_label: Label = null
-var _thumb_target: ScrollContainer = null
+var _thumb_target: Control = null
 var _thumb_visible_timer: float = 0.0
 var _thumb_dragging: bool = false
 var _thumb_touch_index: int = -1
@@ -158,18 +158,16 @@ func _apply_selection_menu_style() -> void:
 	var p: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
 	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(
-		p.get("bg_panel", Color("#141b26")), p["accent"], 1, 14, 8, 5, 8, 5
+		p.get("bg_panel", Color("#141b26")), p["accent"], 1, 14, 8, 5, 10, 0.34 if dark else 0.16
 	)
-	sb.shadow_color = Color(0, 0, 0, 0.34 if dark else 0.16)
-	sb.shadow_size = 10
 	_sel_menu_bar.add_theme_stylebox_override("panel", sb)
 	for btn in [_sel_btn_copy, _sel_btn_cut, _sel_btn_paste, _sel_btn_all]:
 		if btn != null:
 			var b_norm: StyleBoxFlat = CommonStyle.make_flat_stylebox(
-				Color(0, 0, 0, 0), Color(0, 0, 0, 0), 0, 10, 10, 4, 10, 4
+				Color(0, 0, 0, 0), Color(0, 0, 0, 0), 0, 10, 10, 4
 			)
 			var b_hov: StyleBoxFlat = CommonStyle.make_flat_stylebox(
-				p["bg_subtle"], p["border"], 1, 10, 10, 4, 10, 4
+				p["bg_subtle"], p["border"], 1, 10, 10, 4
 			)
 			btn.add_theme_stylebox_override("normal", b_norm)
 			btn.add_theme_stylebox_override("hover", b_hov)
@@ -514,6 +512,8 @@ func _hook_tree_scroll_containers(node: Node) -> void:
 		return
 	if node is ScrollContainer:
 		_hook_scroll_container(node as ScrollContainer)
+	elif node is TextEdit:
+		_hook_text_edit(node as TextEdit)
 	for child in node.get_children():
 		_hook_tree_scroll_containers(child)
 
@@ -529,15 +529,58 @@ func _hook_scroll_container(sc: ScrollContainer) -> void:
 	_hooked_scrollbars[iid] = true
 	sb.value_changed.connect(_on_scrollbar_value_changed.bind(sc))
 
-func _on_scrollbar_value_changed(_val: float, sc: ScrollContainer) -> void:
-	if sc == null or not is_instance_valid(sc) or not _is_scrollable(sc):
+func _hook_text_edit(te: TextEdit) -> void:
+	if te == null or not is_instance_valid(te):
 		return
-	_show_thumb_for(sc)
+	var sb: VScrollBar = te.get_v_scroll_bar()
+	if sb == null:
+		return
+	var iid: int = sb.get_instance_id()
+	if _hooked_scrollbars.has(iid):
+		return
+	_hooked_scrollbars[iid] = true
+	sb.value_changed.connect(_on_scrollbar_value_changed.bind(te))
 
-func _show_thumb_for(sc: ScrollContainer) -> void:
-	if _thumb_handle == null or sc == null or not is_instance_valid(sc) or not _is_scrollable(sc):
+func _get_target_v_scrollbar(target: Control) -> VScrollBar:
+	if target == null or not is_instance_valid(target):
+		return null
+	if target is ScrollContainer:
+		return (target as ScrollContainer).get_v_scroll_bar()
+	if target is TextEdit:
+		return (target as TextEdit).get_v_scroll_bar()
+	return null
+
+func _get_target_scroll_ratio(target: Control) -> float:
+	var sb: VScrollBar = _get_target_v_scrollbar(target)
+	if sb == null:
+		return 0.0
+	var max_v: float = maxf(0.001, sb.max_value - sb.page)
+	if target is ScrollContainer:
+		return clampf(float((target as ScrollContainer).scroll_vertical) / max_v, 0.0, 1.0)
+	if target is TextEdit:
+		return clampf(float((target as TextEdit).scroll_vertical) / max_v, 0.0, 1.0)
+	return clampf(sb.value / max_v, 0.0, 1.0)
+
+func _set_target_scroll_ratio(target: Control, ratio: float) -> void:
+	var sb: VScrollBar = _get_target_v_scrollbar(target)
+	if sb == null:
 		return
-	_thumb_target = sc
+	var r_clamped: float = clampf(ratio, 0.0, 1.0)
+	var max_v: float = maxf(0.0, sb.max_value - sb.page)
+	if target is ScrollContainer:
+		(target as ScrollContainer).scroll_vertical = int(roundf(r_clamped * max_v))
+	elif target is TextEdit:
+		(target as TextEdit).scroll_vertical = r_clamped * max_v
+
+func _on_scrollbar_value_changed(_val: float, target: Control) -> void:
+	if target == null or not is_instance_valid(target) or not _is_scrollable(target):
+		return
+	_show_thumb_for(target)
+
+func _show_thumb_for(target: Control) -> void:
+	if _thumb_handle == null or target == null or not is_instance_valid(target) or not _is_scrollable(target):
+		return
+	_thumb_target = target
 	_thumb_visible_timer = THUMB_IDLE_HIDE_SEC
 	_thumb_handle.visible = true
 	_thumb_handle.modulate = Color(1, 1, 1, 1)
@@ -550,11 +593,7 @@ func _sync_thumb_position() -> void:
 	if not _is_scrollable(_thumb_target):
 		_thumb_handle.visible = false
 		return
-	var sb: VScrollBar = _thumb_target.get_v_scroll_bar()
-	if sb == null:
-		return
-	var max_v: float = maxf(1.0, sb.max_value - sb.page)
-	var ratio: float = clampf(float(_thumb_target.scroll_vertical) / max_v, 0.0, 1.0)
+	var ratio: float = _get_target_scroll_ratio(_thumb_target)
 	var rect: Rect2 = _thumb_target.get_global_rect()
 	var vp: Vector2 = host.get_viewport_rect().size
 	var top_inset_pad: float = 6.0
@@ -564,18 +603,16 @@ func _sync_thumb_position() -> void:
 			top_inset_pad = maxf(6.0, (ui["feed_top_spacer"] as Control).custom_minimum_size.y + 4.0)
 		if ui.has("feed_bottom_spacer") and ui["feed_bottom_spacer"] is Control:
 			bot_inset_pad = maxf(6.0, (ui["feed_bottom_spacer"] as Control).custom_minimum_size.y + 4.0)
+	var thumb_h: float = minf(THUMB_HEIGHT, maxf(30.0, rect.size.y * 0.42))
 	var track_top: float = rect.position.y + top_inset_pad
-	var track_bottom: float = maxf(track_top + 1.0, rect.position.y + rect.size.y - THUMB_HEIGHT - bot_inset_pad)
+	var track_bottom: float = maxf(track_top + 1.0, rect.position.y + rect.size.y - thumb_h - bot_inset_pad)
 	var ty: float = lerpf(track_top, track_bottom, ratio)
 	var tx: float = clampf(rect.position.x + rect.size.x - THUMB_WIDTH - 4.0, 4.0, maxf(4.0, vp.x - THUMB_WIDTH - 4.0))
-	_thumb_handle.position = Vector2(tx, clampf(ty, 4.0, maxf(4.0, vp.y - THUMB_HEIGHT - 4.0)))
-	_thumb_handle.size = Vector2(THUMB_WIDTH, THUMB_HEIGHT)
+	_thumb_handle.position = Vector2(tx, clampf(ty, 4.0, maxf(4.0, vp.y - thumb_h - 4.0)))
+	_thumb_handle.size = Vector2(THUMB_WIDTH, thumb_h)
 
 func _scrub_thumb_to_global_y(global_y: float) -> void:
 	if _thumb_target == null or not is_instance_valid(_thumb_target):
-		return
-	var sb: VScrollBar = _thumb_target.get_v_scroll_bar()
-	if sb == null:
 		return
 	var rect: Rect2 = _thumb_target.get_global_rect()
 	var top_inset_pad: float = 6.0
@@ -585,12 +622,12 @@ func _scrub_thumb_to_global_y(global_y: float) -> void:
 			top_inset_pad = maxf(6.0, (ui["feed_top_spacer"] as Control).custom_minimum_size.y + 4.0)
 		if ui.has("feed_bottom_spacer") and ui["feed_bottom_spacer"] is Control:
 			bot_inset_pad = maxf(6.0, (ui["feed_bottom_spacer"] as Control).custom_minimum_size.y + 4.0)
+	var thumb_h: float = minf(THUMB_HEIGHT, maxf(30.0, rect.size.y * 0.42))
 	var track_top: float = rect.position.y + top_inset_pad
-	var track_bottom: float = maxf(track_top + 1.0, rect.position.y + rect.size.y - THUMB_HEIGHT - bot_inset_pad)
+	var track_bottom: float = maxf(track_top + 1.0, rect.position.y + rect.size.y - thumb_h - bot_inset_pad)
 	var desired_top: float = clampf(global_y - _thumb_drag_offset_y, track_top, track_bottom)
 	var ratio: float = clampf((desired_top - track_top) / maxf(1.0, track_bottom - track_top), 0.0, 1.0)
-	var max_v: float = maxf(0.0, sb.max_value - sb.page)
-	_thumb_target.scroll_vertical = int(roundf(ratio * max_v))
+	_set_target_scroll_ratio(_thumb_target, ratio)
 	_thumb_visible_timer = THUMB_IDLE_HIDE_SEC
 	_sync_thumb_position()
 
@@ -625,12 +662,14 @@ func stop_mmb_scroll() -> void:
 	if _mmb_indicator != null:
 		_mmb_indicator.visible = false
 
-func _is_scrollable(sc: ScrollContainer) -> bool:
-	if sc == null or not is_instance_valid(sc) or not sc.is_visible_in_tree():
+func _is_scrollable(target: Control) -> bool:
+	if target == null or not is_instance_valid(target) or not target.is_visible_in_tree():
 		return false
-	var sb: VScrollBar = sc.get_v_scroll_bar()
+	var sb: VScrollBar = _get_target_v_scrollbar(target)
 	if sb == null:
 		return false
+	if target is TextEdit:
+		return sb.max_value > sb.page + 0.15
 	return sb.max_value > sb.page + 1.0
 
 func _get_active_scroll_container() -> ScrollContainer:
@@ -650,16 +689,21 @@ func _is_point_over_feed_overlay(pos: Vector2) -> bool:
 				return true
 	return false
 
-func _find_scroll_under_pos(node: Node, pos: Vector2) -> ScrollContainer:
+func _find_scroll_under_pos(node: Node, pos: Vector2) -> Control:
 	if node == null or not is_instance_valid(node):
 		return null
 	if node is CanvasItem and not (node as CanvasItem).visible:
 		return null
 	var count: int = node.get_child_count()
 	for i in range(count - 1, -1, -1):
-		var found: ScrollContainer = _find_scroll_under_pos(node.get_child(i), pos)
+		var found: Control = _find_scroll_under_pos(node.get_child(i), pos)
 		if found != null:
 			return found
+	if node is TextEdit:
+		var te: TextEdit = node as TextEdit
+		if te.is_visible_in_tree() and te.get_global_rect().has_point(pos) and _is_scrollable(te):
+			_hook_text_edit(te)
+			return te
 	if node is ScrollContainer:
 		var sc: ScrollContainer = node as ScrollContainer
 		if sc == ui.get("messages_scroll", null) and _is_point_over_feed_overlay(pos):
@@ -669,30 +713,21 @@ func _find_scroll_under_pos(node: Node, pos: Vector2) -> ScrollContainer:
 			return sc
 	return null
 
-func _is_point_in_scrollable_text_edit(node: Node, pos: Vector2) -> bool:
-	if node == null or not is_instance_valid(node):
-		return false
-	if node is CanvasItem and not (node as CanvasItem).visible:
-		return false
-	for i in range(node.get_child_count() - 1, -1, -1):
-		if _is_point_in_scrollable_text_edit(node.get_child(i), pos):
-			return true
-	if node is TextEdit:
-		var te: TextEdit = node as TextEdit
-		if te.is_visible_in_tree() and te.get_global_rect().has_point(pos):
-			if te.has_focus() and te.get_line_count() > 2:
-				return true
-	return false
-
-func _apply_scroll_delta(sc: ScrollContainer, dy: float) -> void:
-	if sc == null or not is_instance_valid(sc):
+func _apply_scroll_delta(target: Control, dy_px: float) -> void:
+	if target == null or not is_instance_valid(target):
 		return
-	var sb: VScrollBar = sc.get_v_scroll_bar()
+	var sb: VScrollBar = _get_target_v_scrollbar(target)
 	if sb == null:
 		return
 	var max_v: float = maxf(0.0, sb.max_value - sb.page)
-	sc.scroll_vertical = int(clampf(float(sc.scroll_vertical) + dy, 0.0, max_v))
-	_show_thumb_for(sc)
+	if target is ScrollContainer:
+		var sc: ScrollContainer = target as ScrollContainer
+		sc.scroll_vertical = int(clampf(float(sc.scroll_vertical) + dy_px, 0.0, max_v))
+	elif target is TextEdit:
+		var te: TextEdit = target as TextEdit
+		var lh: float = maxf(14.0, float(te.get_line_height()))
+		te.scroll_vertical = clampf(te.scroll_vertical + (dy_px / lh), 0.0, max_v)
+	_show_thumb_for(target)
 
 func _input(event: InputEvent) -> void:
 	if host == null:
@@ -775,9 +810,7 @@ func _input(event: InputEvent) -> void:
 				else:
 					_long_press_tracking = false
 					_long_press_target = null
-				if _is_point_in_scrollable_text_edit(host, te.position):
-					return
-				var sc_t: ScrollContainer = _find_scroll_under_pos(host, te.position)
+				var sc_t: Control = _find_scroll_under_pos(host, te.position)
 				if sc_t != null:
 					_touch_active = true
 					_touch_index = te.index
@@ -831,12 +864,12 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
 		if mb.pressed and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
-			var wheel_sc: ScrollContainer = _find_scroll_under_pos(host, mb.position)
+			var wheel_sc: Control = _find_scroll_under_pos(host, mb.position)
 			if wheel_sc != null:
 				_show_thumb_for(wheel_sc)
 		if mb.button_index == MOUSE_BUTTON_MIDDLE:
 			if mb.pressed:
-				var target_sc: ScrollContainer = _find_scroll_under_pos(host, mb.position)
+				var target_sc: Control = _find_scroll_under_pos(host, mb.position)
 				if target_sc == null:
 					target_sc = _get_active_scroll_container()
 				if target_sc != null and _is_scrollable(target_sc):
@@ -876,7 +909,7 @@ func _input(event: InputEvent) -> void:
 				if te_f.get_line_count() > 2:
 					return
 			var mpos: Vector2 = host.get_viewport().get_mouse_position()
-			var sc: ScrollContainer = _find_scroll_under_pos(host, mpos)
+			var sc: Control = _find_scroll_under_pos(host, mpos)
 			if sc == null:
 				sc = _get_active_scroll_container()
 			if sc != null and _is_scrollable(sc):

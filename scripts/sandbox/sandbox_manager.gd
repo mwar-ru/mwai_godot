@@ -41,6 +41,16 @@ var btn_copy: Button
 var btn_find: Button
 var btn_restart: Button
 var btn_close: Button
+var is_fullscreen: bool = false
+var _pause_open: bool = false
+var _content_area: Control = null
+var _game_stage: Control = null
+var _fullscreen_overlay: PanelContainer = null
+var _pause_btn: Button = null
+var _pause_overlay: Control = null
+var _pause_card: PanelContainer = null
+var _pause_btn_reset: Button = null
+var _pause_btn_fs: Button = null
 
 signal sandbox_closed
 signal state_changed
@@ -167,6 +177,7 @@ func _build_sandbox_ui() -> void:
 	content_area.custom_minimum_size = Vector2(0, 0)
 	content_area.clip_contents = true
 	main_vbox.add_child(content_area)
+	_content_area = content_area
 
 	game_mount_frame = PanelContainer.new()
 	game_mount_frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -176,6 +187,14 @@ func _build_sandbox_ui() -> void:
 	game_mount_frame.clip_contents = true
 	content_area.add_child(game_mount_frame)
 
+	_game_stage = Control.new()
+	_game_stage.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_game_stage.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_game_stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_game_stage.custom_minimum_size = Vector2(0, 0)
+	_game_stage.clip_contents = true
+	game_mount_frame.add_child(_game_stage)
+
 	game_mount = Control.new()
 	game_mount.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	game_mount.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -184,7 +203,9 @@ func _build_sandbox_ui() -> void:
 	game_mount.focus_mode = Control.FOCUS_ALL
 	game_mount.clip_contents = true
 	game_mount.resized.connect(_fit_game_to_mount)
-	game_mount_frame.add_child(game_mount)
+	_game_stage.add_child(game_mount)
+
+	_build_pause_and_fullscreen_controls()
 
 	chat_scroll = ScrollContainer.new()
 	chat_scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -406,6 +427,7 @@ func apply_theme() -> void:
 		code_text_edit.add_theme_color_override("line_number_color", pal["text_muted"])
 		code_text_edit.syntax_highlighter = _create_gdscript_highlighter()
 
+	_style_pause_controls()
 	_rebuild_chat_cards()
 
 func set_game_focus(captured: bool) -> void:
@@ -437,12 +459,28 @@ func set_game_focus(captured: bool) -> void:
 	_update_game_frame_style()
 
 func _input(event: InputEvent) -> void:
-	if not is_active or sandbox_panel == null or not sandbox_panel.visible:
+	if not is_active or sandbox_panel == null or (not sandbox_panel.visible and not is_fullscreen):
+		return
+	if event is InputEventKey and event.pressed and (event as InputEventKey).keycode == KEY_ESCAPE:
+		if _pause_open:
+			set_pause_menu_open(false)
+			get_viewport().set_input_as_handled()
+			return
+		if is_fullscreen:
+			set_fullscreen(false)
+			get_viewport().set_input_as_handled()
+			return
+	if _pause_open:
 		return
 	if _active_tab != "game" or game_mount_frame == null or not game_mount_frame.visible:
 		if is_game_focused:
 			set_game_focus(false)
 		return
+	if _pause_btn != null and _pause_btn.visible:
+		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed and _pause_btn.get_global_rect().has_point((event as InputEventMouseButton).global_position):
+			return
+		if event is InputEventScreenTouch and (event as InputEventScreenTouch).pressed and _pause_btn.get_global_rect().has_point((event as InputEventScreenTouch).position):
+			return
 
 	if event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
@@ -1373,7 +1411,174 @@ func restore_last_state() -> bool:
 	state_changed.emit()
 	return true
 
+func _build_pause_and_fullscreen_controls() -> void:
+	if _game_stage == null:
+		return
+	_pause_btn = Button.new()
+	_pause_btn.text = "⏸"
+	_pause_btn.focus_mode = Control.FOCUS_NONE
+	_pause_btn.tooltip_text = "Пауза / На весь экран / Сброс"
+	_pause_btn.z_index = 25
+	_pause_btn.custom_minimum_size = Vector2(46, 30)
+	_pause_btn.anchor_left = 0.5
+	_pause_btn.anchor_right = 0.5
+	_pause_btn.anchor_top = 0.0
+	_pause_btn.anchor_bottom = 0.0
+	_pause_btn.offset_left = -23.0
+	_pause_btn.offset_right = 23.0
+	_pause_btn.offset_top = 8.0
+	_pause_btn.offset_bottom = 38.0
+	_pause_btn.pressed.connect(func(): set_pause_menu_open(not _pause_open))
+	_game_stage.add_child(_pause_btn)
+
+	_pause_overlay = Control.new()
+	_pause_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_pause_overlay.z_index = 35
+	_pause_overlay.visible = false
+	_pause_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_game_stage.add_child(_pause_overlay)
+
+	var dim: ColorRect = ColorRect.new()
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.0, 0.0, 0.0, 0.56)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.gui_input.connect(func(ev: InputEvent):
+		if CommonStyle.is_press_event(ev):
+			set_pause_menu_open(false)
+	)
+	_pause_overlay.add_child(dim)
+
+	var center: CenterContainer = CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_pause_overlay.add_child(center)
+
+	_pause_card = PanelContainer.new()
+	_pause_card.custom_minimum_size = Vector2(240, 0)
+	_pause_card.mouse_filter = Control.MOUSE_FILTER_STOP
+	center.add_child(_pause_card)
+
+	var pv: VBoxContainer = VBoxContainer.new()
+	pv.add_theme_constant_override("separation", 10)
+	_pause_card.add_child(pv)
+
+	var p_title: Label = Label.new()
+	p_title.text = "⏸ Пауза"
+	p_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	p_title.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(2, 16))
+	pv.add_child(p_title)
+
+	_pause_btn_reset = Button.new()
+	_pause_btn_reset.text = "🔄 Сбросить игру"
+	_pause_btn_reset.focus_mode = Control.FOCUS_NONE
+	_pause_btn_reset.custom_minimum_size = Vector2(216, 42)
+	_pause_btn_reset.pressed.connect(func():
+		set_pause_menu_open(false)
+		restart_current_game()
+	)
+	pv.add_child(_pause_btn_reset)
+
+	_pause_btn_fs = Button.new()
+	_pause_btn_fs.text = "⛶ На весь экран"
+	_pause_btn_fs.focus_mode = Control.FOCUS_NONE
+	_pause_btn_fs.custom_minimum_size = Vector2(216, 42)
+	_pause_btn_fs.pressed.connect(func():
+		set_pause_menu_open(false)
+		set_fullscreen(not is_fullscreen)
+	)
+	pv.add_child(_pause_btn_fs)
+
+	_style_pause_controls()
+
+func _style_pause_controls() -> void:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	if _pause_btn != null:
+		var bg_p: Color = Color(0.06, 0.09, 0.16, 0.72) if dark else Color(1.0, 1.0, 1.0, 0.84)
+		var sb_p: StyleBoxFlat = CommonStyle.make_flat_stylebox(bg_p, pal["border"], 1, 14, 10, 2)
+		var sb_h: StyleBoxFlat = sb_p.duplicate() as StyleBoxFlat
+		sb_h.border_color = pal["accent"]
+		_pause_btn.add_theme_stylebox_override("normal", sb_p)
+		_pause_btn.add_theme_stylebox_override("hover", sb_h)
+		_pause_btn.add_theme_stylebox_override("pressed", sb_h)
+		_pause_btn.add_theme_color_override("font_color", pal["text"])
+		_pause_btn.add_theme_color_override("font_hover_color", pal["accent"])
+		var top_off: float = 8.0
+		if is_fullscreen and parent_control != null:
+			top_off = maxf(10.0, float(CommonStyle.get_top_safe_inset_ui(parent_control)) + 4.0)
+		_pause_btn.offset_top = top_off
+		_pause_btn.offset_bottom = top_off + 30.0
+	if _pause_card != null:
+		var card_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["accent"], 1, 14, 16, 14, 12, 0.32 if dark else 0.16)
+		_pause_card.add_theme_stylebox_override("panel", card_sb)
+	if _pause_btn_fs != null:
+		_pause_btn_fs.text = "🗗 Выйти из полного экрана" if is_fullscreen else "⛶ На весь экран"
+
+func set_pause_menu_open(open: bool) -> void:
+	_pause_open = open
+	if _pause_overlay != null:
+		_pause_overlay.visible = open
+	if current_game_instance != null and is_instance_valid(current_game_instance):
+		current_game_instance.process_mode = Node.PROCESS_MODE_DISABLED if open else Node.PROCESS_MODE_INHERIT
+	if open:
+		_style_pause_controls()
+		if _pause_card != null:
+			CommonStyle.animate_popup_open(_pause_card, 0.0, 0.13)
+
+func set_fullscreen(enabled: bool) -> void:
+	if is_fullscreen == enabled:
+		return
+	if enabled and (not is_active or game_mount_frame == null or parent_control == null):
+		return
+	is_fullscreen = enabled
+	if enabled:
+		if _active_tab != "game":
+			_switch_tab("game")
+		if _fullscreen_overlay == null:
+			_fullscreen_overlay = PanelContainer.new()
+			_fullscreen_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			_fullscreen_overlay.z_index = 140
+			_fullscreen_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+			parent_control.add_child(_fullscreen_overlay)
+		var pal: Dictionary = ThemeManager.get_palette()
+		var fs_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_main"], pal["bg_main"], 0, 0, 0, 0)
+		_fullscreen_overlay.add_theme_stylebox_override("panel", fs_sb)
+		_fullscreen_overlay.visible = true
+		if game_mount_frame.get_parent() != _fullscreen_overlay:
+			if game_mount_frame.get_parent() != null:
+				game_mount_frame.get_parent().remove_child(game_mount_frame)
+			_fullscreen_overlay.add_child(game_mount_frame)
+		game_mount_frame.visible = true
+		set_game_focus(true)
+	else:
+		if _content_area != null and game_mount_frame != null and game_mount_frame.get_parent() != _content_area:
+			if game_mount_frame.get_parent() != null:
+				game_mount_frame.get_parent().remove_child(game_mount_frame)
+			_content_area.add_child(game_mount_frame)
+			_content_area.move_child(game_mount_frame, 0)
+		if _fullscreen_overlay != null:
+			_fullscreen_overlay.visible = false
+		game_mount_frame.visible = (_active_tab == "game")
+	_style_pause_controls()
+	_update_game_frame_style()
+	call_deferred("_fit_game_to_mount")
+
+func handle_back_request() -> bool:
+	if not is_active:
+		return false
+	if _pause_open:
+		set_pause_menu_open(false)
+		return true
+	if is_fullscreen:
+		set_fullscreen(false)
+		return true
+	return false
+
 func close_sandbox() -> void:
+	if _pause_open:
+		set_pause_menu_open(false)
+	if is_fullscreen:
+		set_fullscreen(false)
 	if is_active:
 		capture_state_snapshot()
 	set_game_focus(false)

@@ -20,6 +20,156 @@ signal thinking_token_received(delta: String)
 signal stream_status_changed(status_text: String, elapsed_sec: float, token_count: int)
 signal stream_finished(narrative: String, thinking: String, stats: Dictionary)
 signal stream_error(error_message: String)
+signal model_context_limit_updated(limit_tokens: int)
+
+const MODEL_CTX_CACHE_PATH: String = "user://model_ctx_cache.json"
+const DEFAULT_CONTEXT_WINDOW: int = 128000
+var _model_ctx_cache: Dictionary = {}
+var _ctx_cache_loaded: bool = false
+
+func _init() -> void:
+	_load_ctx_cache()
+
+static func _ctx_cache_key(p_url: String, p_model: String) -> String:
+	var u: String = p_url.strip_edges().to_lower().trim_suffix("/")
+	var m: String = p_model.strip_edges().to_lower()
+	return u + "|" + m
+
+func _load_ctx_cache() -> void:
+	if _ctx_cache_loaded:
+		return
+	_ctx_cache_loaded = true
+	if not FileAccess.file_exists(MODEL_CTX_CACHE_PATH):
+		return
+	var f: FileAccess = FileAccess.open(MODEL_CTX_CACHE_PATH, FileAccess.READ)
+	if f == null:
+		return
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	f.close()
+	if parsed is Dictionary:
+		_model_ctx_cache = (parsed as Dictionary).duplicate(true)
+
+func _save_ctx_cache() -> void:
+	var f: FileAccess = FileAccess.open(MODEL_CTX_CACHE_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(_model_ctx_cache))
+		f.close()
+
+func record_model_context_limit(p_url: String, p_model: String, limit_tokens: int, save_now: bool = true) -> void:
+	if limit_tokens < 1024 or p_model.strip_edges() == "":
+		return
+	_load_ctx_cache()
+	var k_full: String = _ctx_cache_key(p_url, p_model)
+	var k_model: String = "|" + p_model.strip_edges().to_lower()
+	var changed: bool = (int(_model_ctx_cache.get(k_full, 0)) != limit_tokens) or (int(_model_ctx_cache.get(k_model, 0)) != limit_tokens)
+	_model_ctx_cache[k_full] = limit_tokens
+	_model_ctx_cache[k_model] = limit_tokens
+	if changed and save_now:
+		_save_ctx_cache()
+
+static func _extract_ctx_limit_from_dict(m: Dictionary) -> int:
+	for k in ["context_length", "context_window", "max_model_len", "max_context_length", "inputTokenLimit", "input_token_limit", "num_ctx", "n_ctx"]:
+		if m.has(k):
+			var v: int = int(m[k])
+			if v >= 1024:
+				return v
+	var tp: Variant = m.get("top_provider", null)
+	if tp is Dictionary:
+		var v2: int = int((tp as Dictionary).get("context_length", 0))
+		if v2 >= 1024:
+			return v2
+	var lim: Variant = m.get("limits", null)
+	if lim is Dictionary:
+		var v3: int = int((lim as Dictionary).get("context", (lim as Dictionary).get("context_length", 0)))
+		if v3 >= 1024:
+			return v3
+	return 0
+
+static func _known_cloud_context_limit(p_model: String) -> int:
+	var m: String = p_model.strip_edges().to_lower()
+	if m == "":
+		return 0
+	if "gemini-2.5" in m or "gemini-2.0" in m or "gemini-1.5-pro" in m or "gemini-1.5-flash" in m:
+		return 1048576
+	if "gpt-4.1" in m:
+		return 1047576
+	if "claude-3" in m or "claude-4" in m or "claude-sonnet" in m or "claude-opus" in m or "claude-haiku" in m:
+		return 200000
+	if "gpt-5" in m or "gpt-4o" in m or "o1" in m or "o3" in m or "o4" in m:
+		return 128000
+	if "deepseek" in m or "qwen3" in m or "qwen2.5" in m or "llama-3.3" in m or "llama-3.1" in m or "mistral-large" in m:
+		return 128000
+	return 0
+
+func get_model_context_limit(p_url: String = "", p_model: String = "") -> int:
+	_load_ctx_cache()
+	var use_url: String = p_url if p_url.strip_edges() != "" else base_url
+	var use_model: String = p_model if p_model.strip_edges() != "" else model_name
+	var k_full: String = _ctx_cache_key(use_url, use_model)
+	if _model_ctx_cache.has(k_full) and int(_model_ctx_cache[k_full]) >= 1024:
+		return int(_model_ctx_cache[k_full])
+	var k_model: String = "|" + use_model.strip_edges().to_lower()
+	if _model_ctx_cache.has(k_model) and int(_model_ctx_cache[k_model]) >= 1024:
+		return int(_model_ctx_cache[k_model])
+	var known: int = _known_cloud_context_limit(use_model)
+	if known >= 1024:
+		return known
+	return DEFAULT_CONTEXT_WINDOW
+
+func fetch_active_model_context_limit(tree: SceneTree) -> int:
+	var cached_before: int = get_model_context_limit(base_url, model_name)
+	if tree == null or tree.root == null or model_name.strip_edges() == "":
+		return cached_before
+	var prov: String = detect_provider()
+	if prov != "ollama":
+		return cached_before
+	var u: Dictionary = _parse_url(base_url)
+	var path_prefix: String = str(u.get("path_prefix", "")).trim_suffix("/v1")
+	var scheme: String = "https" if bool(u.get("use_tls", false)) else "http"
+	var host_s: String = str(u.get("host", "localhost"))
+	var port_i: int = int(u.get("port", 11434))
+	var url_show: String = "%s://%s:%d%s/api/show" % [scheme, host_s, port_i, path_prefix]
+	var req: HTTPRequest = HTTPRequest.new()
+	req.timeout = 6.0
+	tree.root.add_child(req)
+	var body_json: String = JSON.stringify({"name": model_name, "model": model_name})
+	var err: int = req.request(url_show, _get_headers(prov), HTTPClient.METHOD_POST, body_json)
+	if err != OK:
+		req.queue_free()
+		return cached_before
+	var res: Array = await req.request_completed
+	req.queue_free()
+	var r_code: int = int(res[0])
+	var http_code: int = int(res[1])
+	if r_code != HTTPRequest.RESULT_SUCCESS or http_code != 200:
+		return cached_before
+	var parsed: Variant = JSON.parse_string((res[3] as PackedByteArray).get_string_from_utf8())
+	if not (parsed is Dictionary):
+		return cached_before
+	var d: Dictionary = parsed
+	var found_ctx: int = 0
+	var params_str: String = str(d.get("parameters", ""))
+	if params_str != "":
+		var re_ctx: RegEx = RegEx.create_from_string("(?im)^\s*num_ctx\s+(\d+)")
+		var cm: RegExMatch = re_ctx.search(params_str)
+		if cm != null:
+			var nv: int = int(cm.get_string(1))
+			if nv >= 1024:
+				found_ctx = nv
+	if found_ctx < 1024 and d.get("model_info") is Dictionary:
+		var mi: Dictionary = d["model_info"]
+		for mk in mi.keys():
+			var mks: String = str(mk).to_lower()
+			if mks.ends_with(".context_length") or mks == "context_length":
+				var mv: int = int(mi[mk])
+				if mv >= 1024:
+					found_ctx = mv
+					break
+	if found_ctx >= 1024:
+		record_model_context_limit(base_url, model_name, found_ctx, true)
+		model_context_limit_updated.emit(found_ctx)
+		return found_ctx
+	return cached_before
 
 static func estimate_tokens(text: String) -> int:
 	var s: String = text.strip_edges()
@@ -126,7 +276,7 @@ func _get_headers(active_provider: String) -> PackedStringArray:
 	var h: Array[String] = [
 		"Content-Type: application/json",
 		"Accept: application/json",
-		"User-Agent: Mozilla/5.0 mwar-AI-Playground/0.4.1"
+		"User-Agent: Mozilla/5.0 mwar-AI-Playground/0.5.7"
 	]
 	var tok: String = auth_token.strip_edges()
 	if tok != "":
@@ -972,17 +1122,26 @@ func fetch_models(tree: SceneTree) -> Dictionary:
 			raw_models = jm
 
 	var list: Array[String] = []
+	var ctx_updated: bool = false
 	for m in raw_models:
 		if m is Dictionary:
-			var m_id: String = str(m.get("code", m.get("id", m.get("model", m.get("name", "")))))
+			var m_dict: Dictionary = m as Dictionary
+			var m_id: String = str(m_dict.get("code", m_dict.get("id", m_dict.get("model", m_dict.get("name", "")))))
 			if m_id.begins_with("models/"):
 				m_id = m_id.substr(7)
-			if m_id != "" and not list.has(m_id):
-				list.append(m_id)
+			if m_id != "":
+				var ctx_lim: int = _extract_ctx_limit_from_dict(m_dict)
+				if ctx_lim >= 1024:
+					record_model_context_limit(base_url, m_id, ctx_lim, false)
+					ctx_updated = true
+				if not list.has(m_id):
+					list.append(m_id)
 		elif m is String:
 			var s_id: String = str(m)
 			if s_id != "" and not list.has(s_id):
 				list.append(s_id)
+	if ctx_updated:
+		_save_ctx_cache()
 
 	if list.size() == 0:
 		return {"error": "Список моделей пуст"}

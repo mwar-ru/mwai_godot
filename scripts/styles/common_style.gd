@@ -523,36 +523,37 @@ static func _kill_anim_tween(ctrl: Control) -> void:
 			(old_tw as Tween).kill()
 		ctrl.remove_meta("_mw_anim_tween")
 
-static func animate_popup_open(ctrl: Control, slide_px: float = 10.0, duration: float = 0.16) -> void:
+static func animate_popup_open(ctrl: Control, _slide_px: float = 0.0, duration: float = 0.13) -> void:
 	if ctrl == null or not is_instance_valid(ctrl) or not ctrl.is_inside_tree():
 		return
 	_kill_anim_tween(ctrl)
-	var target_pos: Vector2 = ctrl.position
-	ctrl.position = Vector2(target_pos.x, target_pos.y - slide_px)
+	ctrl.pivot_offset = Vector2(ctrl.size.x * 0.5, 0.0)
+	ctrl.scale = Vector2(1.0, 0.88)
 	ctrl.modulate = Color(1.0, 1.0, 1.0, 0.0)
 	var tw: Tween = ctrl.create_tween()
 	tw.set_parallel(true)
 	tw.set_trans(Tween.TRANS_CUBIC)
 	tw.set_ease(Tween.EASE_OUT)
-	tw.tween_property(ctrl, "position:y", target_pos.y, duration)
+	tw.tween_property(ctrl, "scale", Vector2.ONE, duration)
 	tw.tween_property(ctrl, "modulate:a", 1.0, duration)
 	ctrl.set_meta("_mw_anim_tween", tw)
 
-static func animate_popup_close(ctrl: Control, on_done: Callable, slide_px: float = 8.0, duration: float = 0.12) -> void:
+static func animate_popup_close(ctrl: Control, on_done: Callable, _slide_px: float = 0.0, duration: float = 0.10) -> void:
 	if ctrl == null or not is_instance_valid(ctrl) or not ctrl.is_inside_tree() or not ctrl.visible:
 		if on_done.is_valid():
 			on_done.call()
 		return
 	_kill_anim_tween(ctrl)
-	var start_y: float = ctrl.position.y
+	ctrl.pivot_offset = Vector2(ctrl.size.x * 0.5, 0.0)
 	var tw: Tween = ctrl.create_tween()
 	tw.set_parallel(true)
 	tw.set_trans(Tween.TRANS_CUBIC)
 	tw.set_ease(Tween.EASE_IN)
-	tw.tween_property(ctrl, "position:y", start_y - slide_px, duration)
+	tw.tween_property(ctrl, "scale", Vector2(1.0, 0.90), duration)
 	tw.tween_property(ctrl, "modulate:a", 0.0, duration)
 	tw.finished.connect(func():
 		if is_instance_valid(ctrl):
+			ctrl.scale = Vector2.ONE
 			ctrl.modulate.a = 1.0
 		if on_done.is_valid():
 			on_done.call()

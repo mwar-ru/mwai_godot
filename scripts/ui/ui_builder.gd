@@ -9,20 +9,25 @@ static func build(target: Control) -> Dictionary:
 	target.add_child(relief_bg)
 	r["relief_bg"] = relief_bg
 
-	# Имитация системного статус-бара в зоне верхнего выреза (активна, когда включён верхний отступ)
-	var cutout_bar: MarginContainer = MarginContainer.new()
+	# Имитация системного статус-бара в зоне верхнего выреза с полупрозрачным затенением поверх ленты чата
+	var cutout_bar: PanelContainer = PanelContainer.new()
 	cutout_bar.visible = false
-	cutout_bar.z_index = 25
+	cutout_bar.z_index = 45
 	cutout_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cutout_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	cutout_bar.offset_left = 0
 	cutout_bar.offset_right = 0
 	cutout_bar.offset_top = 0
 	cutout_bar.offset_bottom = 30
-	cutout_bar.add_theme_constant_override("margin_left", 14)
-	cutout_bar.add_theme_constant_override("margin_right", 14)
-	cutout_bar.add_theme_constant_override("margin_top", 2)
-	cutout_bar.add_theme_constant_override("margin_bottom", 2)
+	var cutout_margin: MarginContainer = MarginContainer.new()
+	cutout_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cutout_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cutout_margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	cutout_margin.add_theme_constant_override("margin_left", 14)
+	cutout_margin.add_theme_constant_override("margin_right", 14)
+	cutout_margin.add_theme_constant_override("margin_top", 2)
+	cutout_margin.add_theme_constant_override("margin_bottom", 2)
+	cutout_bar.add_child(cutout_margin)
 	var cutout_row: HBoxContainer = HBoxContainer.new()
 	cutout_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cutout_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -46,9 +51,11 @@ static func build(target: Control) -> Dictionary:
 	cutout_right_lbl.clip_text = true
 	cutout_right_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	cutout_row.add_child(cutout_right_lbl)
-	cutout_bar.add_child(cutout_row)
+	cutout_margin.add_child(cutout_row)
 	target.add_child(cutout_bar)
 	r["cutout_status_bar"] = cutout_bar
+	r["cutout_bg_panel"] = cutout_bar
+	r["cutout_margin"] = cutout_margin
 	r["cutout_time_lbl"] = cutout_time_lbl
 	r["cutout_right_lbl"] = cutout_right_lbl
 
@@ -214,8 +221,8 @@ static func build(target: Control) -> Dictionary:
 	left_vbox.add_child(bot_edge_spacer)
 	r["bottom_edge_spacer"] = bot_edge_spacer
 
-	# 3) Перестраиваем строку ввода: [TextEdit 3..10 строк] | [3 кнопки друг над другом: Мысли / Сеть / Контекст] | [Большая ✈]
-	# Все 4 кнопки прилипают к верхнему краю (SIZE_SHRINK_BEGIN) и не растягиваются при росте поля ввода!
+	# 3) Перестраиваем строку ввода: [TextEdit 3..10 строк] | [2×2 сетка кнопок: Мысли/Сеть + Контекст/Временный] | [Большая ✈]
+	# Сетка 2×2 по высоте совпадает с большой кнопкой отправки, прилипает к верхнему краю и не растягивается при росте поля ввода!
 	if r.has("input_text_edit") and r["input_text_edit"] is TextEdit:
 		var te: TextEdit = r["input_text_edit"]
 		te.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
@@ -260,20 +267,34 @@ static func build(target: Control) -> Dictionary:
 			nc_btn.tooltip_text = "Контекст: ВКЛ — нажмите, чтобы отправить сообщение без контекста"
 			r["no_context_btn"] = nc_btn
 
-			var toggles_col: VBoxContainer = VBoxContainer.new()
-			toggles_col.size_flags_horizontal = Control.SIZE_SHRINK_END
-			toggles_col.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-			toggles_col.add_theme_constant_override("separation", 4)
-			toggles_col.add_child(fast_btn)
-			toggles_col.add_child(ws_btn)
-			toggles_col.add_child(nc_btn)
-			r["input_toggles_col"] = toggles_col
+			var tc_btn: Button = Button.new()
+			tc_btn.text = "⏱️"
+			tc_btn.visible = true
+			tc_btn.focus_mode = Control.FOCUS_NONE
+			tc_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
+			tc_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			tc_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+			tc_btn.tooltip_text = "Временный контекст: ВЫКЛ — нажмите, чтобы использовать только сообщения с отметкой ⏳"
+			r["temp_context_btn"] = tc_btn
+
+			var toggles_grid: GridContainer = GridContainer.new()
+			toggles_grid.columns = 2
+			toggles_grid.size_flags_horizontal = Control.SIZE_SHRINK_END
+			toggles_grid.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+			toggles_grid.add_theme_constant_override("h_separation", 4)
+			toggles_grid.add_theme_constant_override("v_separation", 4)
+			toggles_grid.add_child(fast_btn)
+			toggles_grid.add_child(ws_btn)
+			toggles_grid.add_child(nc_btn)
+			toggles_grid.add_child(tc_btn)
+			r["input_toggles_grid"] = toggles_grid
+			r["input_toggles_col"] = toggles_grid
 
 			var send_btn: Button = r.get("send_button", null) as Button
 			if send_btn != null and send_btn.get_parent() != null:
 				send_btn.get_parent().remove_child(send_btn)
 
-			inp_row.add_child(toggles_col)
+			inp_row.add_child(toggles_grid)
 			if send_btn != null:
 				send_btn.focus_mode = Control.FOCUS_NONE
 				send_btn.size_flags_horizontal = Control.SIZE_SHRINK_END

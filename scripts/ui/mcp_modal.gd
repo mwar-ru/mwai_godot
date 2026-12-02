@@ -5,6 +5,7 @@ signal mcp_changed
 
 var mcp_manager: McpManager
 var custom_api_manager: CustomApiManager
+var web_search_manager: WebSearchManager
 var _dim: ColorRect
 var _card: PanelContainer
 var _margin: MarginContainer
@@ -32,9 +33,10 @@ var _new_var_key: String = ""
 var _new_var_val: String = ""
 var _last_was_narrow: bool = false
 
-func setup(manager: McpManager, api_mgr: CustomApiManager = null) -> void:
+func setup(manager: McpManager, api_mgr: CustomApiManager = null, ws_mgr: WebSearchManager = null) -> void:
 	mcp_manager = manager
 	custom_api_manager = api_mgr if api_mgr != null else CustomApiManager.new()
+	web_search_manager = ws_mgr
 	visible = false
 	z_index = 125
 	mouse_filter = Control.MOUSE_FILTER_STOP
@@ -73,8 +75,11 @@ func setup(manager: McpManager, api_mgr: CustomApiManager = null) -> void:
 
 func open_modal() -> void:
 	_is_closing = false
-	if mcp_manager != null and _selected_id == "" and mcp_manager.servers.size() > 0:
-		_selected_id = str(mcp_manager.servers[0].get("id", ""))
+	if _selected_id == "":
+		if mcp_manager != null and mcp_manager.servers.size() > 0:
+			_selected_id = str(mcp_manager.servers[0].get("id", ""))
+		elif web_search_manager != null:
+			_selected_id = WebSearchManager.SERVER_ID
 	if custom_api_manager != null and _selected_api_id == "" and custom_api_manager.apis.size() > 0:
 		_selected_api_id = str(custom_api_manager.apis[0].get("id", ""))
 	visible = true
@@ -234,7 +239,7 @@ func _rebuild_ui() -> void:
 	sec_flow.add_theme_constant_override("h_separation", 6)
 	sec_flow.add_theme_constant_override("v_separation", 6)
 
-	var mcp_cnt: int = mcp_manager.servers.size()
+	var mcp_cnt: int = mcp_manager.servers.size() + (1 if web_search_manager != null else 0)
 	var api_cnt: int = custom_api_manager.apis.size() if custom_api_manager != null else 0
 	var var_cnt: int = custom_api_manager.device_vars.size() if custom_api_manager != null else 0
 
@@ -333,10 +338,54 @@ func _build_mcp_section(pal: Dictionary, is_narrow: bool, _ok_col: Color, err_co
 	srv_list.add_theme_constant_override("separation", 5)
 	srv_scroll.add_child(srv_list)
 
+	if web_search_manager != null:
+		var ws_sel: bool = (_selected_id == WebSearchManager.SERVER_ID)
+		var ws_panel: PanelContainer = PanelContainer.new()
+		ws_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var wsb: StyleBoxFlat = StyleBoxFlat.new()
+		wsb.bg_color = pal["bg_subtle"] if ws_sel else pal["bg_canvas"]
+		wsb.border_color = pal["accent"] if ws_sel else pal["border"]
+		wsb.set_border_width_all(1)
+		wsb.set_corner_radius_all(8)
+		wsb.content_margin_left = 8
+		wsb.content_margin_right = 6
+		wsb.content_margin_top = 5
+		wsb.content_margin_bottom = 5
+		ws_panel.add_theme_stylebox_override("panel", wsb)
+
+		var ws_h: HBoxContainer = HBoxContainer.new()
+		ws_h.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ws_h.add_theme_constant_override("separation", 4)
+		var ws_btn: Button = Button.new()
+		ws_btn.flat = true
+		ws_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		ws_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ws_btn.clip_text = true
+		ws_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		ws_btn.text = "🌐 Поиск в сети (2)"
+		ws_btn.add_theme_color_override("font_color", pal["accent"] if ws_sel else pal["text"])
+		ws_btn.pressed.connect(func():
+			_selected_id = WebSearchManager.SERVER_ID
+			_status_text = ""
+			_rebuild_ui()
+		)
+		ws_h.add_child(ws_btn)
+
+		var ws_en: CheckBox = CheckBox.new()
+		ws_en.set_pressed_no_signal(web_search_manager.enabled)
+		ws_en.tooltip_text = "Включить/выключить встроенный Поиск в сети"
+		ws_en.toggled.connect(func(pressed_val: bool):
+			web_search_manager.enabled = pressed_val
+			mcp_changed.emit()
+		)
+		ws_h.add_child(ws_en)
+		ws_panel.add_child(ws_h)
+		srv_list.add_child(ws_panel)
+
 	if mcp_manager.servers.is_empty():
 		var empty_lbl: Label = Label.new()
-		empty_lbl.text = "Нет MCP-сервисов.\nНажмите «+ MCP» или «+ Tasky»."
-		_style_label(empty_lbl, pal["text_muted"], 13)
+		empty_lbl.text = "Внешних MCP пока нет.\nНажмите «+ MCP» или «+ Tasky»."
+		_style_label(empty_lbl, pal["text_muted"], 12)
 		srv_list.add_child(empty_lbl)
 	else:
 		for s in mcp_manager.servers:
@@ -375,7 +424,7 @@ func _build_mcp_section(pal: Dictionary, is_narrow: bool, _ok_col: Color, err_co
 			row_h.add_child(sel_btn)
 
 			var en_cb: CheckBox = CheckBox.new()
-			en_cb.button_pressed = bool(s.get("enabled", true))
+			en_cb.set_pressed_no_signal(bool(s.get("enabled", true)))
 			en_cb.tooltip_text = "Включить/выключить MCP в чате"
 			en_cb.toggled.connect(func(pressed_val: bool):
 				s["enabled"] = pressed_val
@@ -392,6 +441,20 @@ func _build_mcp_section(pal: Dictionary, is_narrow: bool, _ok_col: Color, err_co
 	right_col.clip_contents = true
 	right_col.add_theme_constant_override("separation", 8)
 	body_box.add_child(right_col)
+
+	if _selected_id == WebSearchManager.SERVER_ID and web_search_manager != null:
+		var ws_scroll: ScrollContainer = ScrollContainer.new()
+		ws_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ws_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		ws_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		CommonStyle.enable_touch_scroll(ws_scroll)
+		right_col.add_child(ws_scroll)
+		var ws_box: VBoxContainer = VBoxContainer.new()
+		ws_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ws_box.add_theme_constant_override("separation", 8)
+		ws_scroll.add_child(ws_box)
+		_build_builtin_web_search_tab(ws_box, pal, is_narrow)
+		return
 
 	var cur: Dictionary = _get_selected_server()
 	if cur.is_empty():
@@ -534,21 +597,18 @@ func _build_config_tab(parent: VBoxContainer, srv: Dictionary, pal: Dictionary, 
 	md_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	md_box.add_theme_constant_override("separation", 6)
 
+	var srv_id_ref: String = str(srv.get("id", ""))
 	var md_edit: LineEdit = LineEdit.new()
 	md_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	md_edit.text = str(srv.get("instructions_source", ""))
 	md_edit.placeholder_text = "api_docs/tasky.md или https://github.com/.../README.md"
-	md_edit.text_changed.connect(func(v: String):
-		srv["instructions_source"] = v.strip_edges()
-		mcp_manager.save_servers()
-	)
 	md_box.add_child(md_edit)
 
 	var md_load_btn: Button = Button.new()
 	md_load_btn.text = "⏳" if _checking else "📄 Загрузить .md"
 	md_load_btn.disabled = _checking
 	md_load_btn.custom_minimum_size = Vector2(0, 34)
-	md_load_btn.pressed.connect(func(): _run_load_mcp_md(str(srv.get("id", ""))))
+	md_load_btn.pressed.connect(func(): _run_load_mcp_md(srv_id_ref))
 	md_box.add_child(md_load_btn)
 	parent.add_child(md_box)
 
@@ -560,50 +620,62 @@ func _build_config_tab(parent: VBoxContainer, srv: Dictionary, pal: Dictionary, 
 		parent.add_child(md_ok_lbl)
 
 	var instr_lbl: Label = Label.new()
-	instr_lbl.text = "Дополнительные заметки для ИИ (текстом):"
+	instr_lbl.text = "Инструкции и заметки самообучения для ИИ (текстом):"
 	_style_label(instr_lbl, pal["text_muted"], 13)
 	parent.add_child(instr_lbl)
 
 	var instr_edit: TextEdit = TextEdit.new()
 	instr_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	instr_edit.custom_minimum_size = Vector2(0, 82 if is_narrow else 98)
+	instr_edit.custom_minimum_size = Vector2(0, 176 if is_narrow else 208)
 	instr_edit.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	instr_edit.scroll_smooth = true
 	instr_edit.text = str(srv.get("instructions", ""))
 	instr_edit.placeholder_text = "Например: перед созданием задачи проверяй список проектов; даты в формате YYYY-MM-DD..."
 	instr_edit.text_changed.connect(func():
-		srv["instructions"] = instr_edit.text
-		mcp_manager.save_servers()
+		var live_s: Dictionary = mcp_manager.get_server_by_id(srv_id_ref)
+		if not live_s.is_empty():
+			live_s["instructions"] = instr_edit.text
+			mcp_manager.save_servers()
 	)
 	parent.add_child(instr_edit)
 
 	var has_ext_md: bool = (str(srv.get("instructions_source", "")).strip_edges() != "" or md_cache != "")
 	var learn_cb: CheckBox = CheckBox.new()
-	learn_cb.text = "🧠 Самообучение (ИИ пополняет заметки успешными практиками)"
+	learn_cb.text = "🧠 Самообучение (ИИ добавляет/обновляет/удаляет правила и разбирает ошибки)"
 	learn_cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	learn_cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	learn_cb.button_pressed = bool(srv.get("self_learning", false)) and not has_ext_md
+	learn_cb.set_pressed_no_signal(bool(srv.get("self_learning", false)) and not has_ext_md)
 	learn_cb.disabled = has_ext_md
 	learn_cb.toggled.connect(func(on: bool):
-		srv["self_learning"] = on
-		mcp_manager.save_servers()
+		var live_s: Dictionary = mcp_manager.get_server_by_id(srv_id_ref)
+		if not live_s.is_empty():
+			live_s["self_learning"] = on
+			mcp_manager.save_servers()
 	)
 	parent.add_child(learn_cb)
 
 	var learn_hint: Label = Label.new()
 	learn_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	learn_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	learn_hint.text = "Отключено, пока указан внешний .md файл/ссылка. Очистите поле .md выше, чтобы включить самообучение." if has_ext_md else "ИИ сможет автоматически дописывать в поле заметок проверенные правила работы с этим MCP."
+	learn_hint.text = "Отключено, пока указан внешний .md файл/ссылка. Очистите поле .md выше, чтобы включить самообучение." if has_ext_md else "ИИ добавляет, обновляет и удаляет правила с датой/временем, а повторяемые ошибки вызова записывает в блок «Предотвращение ошибок»."
 	_style_label(learn_hint, pal["text_muted"], 11)
 	parent.add_child(learn_hint)
+
 	md_edit.text_changed.connect(func(v: String):
-		if v.strip_edges() == "":
-			srv["instructions_source_cache"] = ""
-		var ext_now: bool = (v.strip_edges() != "" or str(srv.get("instructions_source_cache", "")).strip_edges() != "")
+		var live_s: Dictionary = mcp_manager.get_server_by_id(srv_id_ref)
+		if live_s.is_empty():
+			return
+		var clean_v: String = v.strip_edges()
+		live_s["instructions_source"] = clean_v
+		if clean_v == "":
+			live_s["instructions_source_cache"] = ""
+		var ext_now: bool = (clean_v != "" or str(live_s.get("instructions_source_cache", "")).strip_edges() != "")
 		learn_cb.disabled = ext_now
 		if ext_now:
-			learn_cb.button_pressed = false
-			srv["self_learning"] = false
-		learn_hint.text = "Отключено, пока указан внешний .md файл/ссылка. Очистите поле .md выше, чтобы включить самообучение." if ext_now else "ИИ сможет автоматически дописывать в поле заметок проверенные правила работы с этим MCP."
+			learn_cb.set_pressed_no_signal(false)
+		else:
+			learn_cb.set_pressed_no_signal(bool(live_s.get("self_learning", false)))
+		learn_hint.text = "Отключено, пока указан внешний .md файл/ссылка. Очистите поле .md выше, чтобы включить самообучение." if ext_now else "ИИ добавляет, обновляет и удаляет правила с датой/временем, а повторяемые ошибки вызова записывает в блок «Предотвращение ошибок»."
 		mcp_manager.save_servers()
 	)
 
@@ -1456,4 +1528,164 @@ func _run_manual_tool(server_id: String, tool_name: String) -> void:
 		"is_error": (not bool(res.get("ok", false))) or bool(res.get("is_error", false)),
 		"output": str(res.get("output", ""))
 	}
+	_rebuild_ui()
+
+func _build_builtin_web_search_tab(parent: VBoxContainer, pal: Dictionary, is_narrow: bool) -> void:
+	if web_search_manager == null:
+		return
+	var hdr: Label = Label.new()
+	hdr.text = "🌐 Встроенный MCP: Поиск в сети (из коробки)"
+	_style_label(hdr, pal["accent"], 15)
+	parent.add_child(hdr)
+
+	var desc: Label = Label.new()
+	desc.text = "Встроенные инструменты web_search (DuckDuckGo / Wikipedia) и web_fetch (чтение страниц). Переключатель синхронизирован с кнопкой «🌐 Сеть» у поля ввода."
+	_style_label(desc, pal["text_muted"], 12)
+	parent.add_child(desc)
+
+	var en_cb: CheckBox = CheckBox.new()
+	en_cb.text = "🌐 Поиск в сети включён в чате"
+	en_cb.set_pressed_no_signal(web_search_manager.enabled)
+	en_cb.toggled.connect(func(on: bool):
+		web_search_manager.enabled = on
+		mcp_changed.emit()
+		_rebuild_ui()
+	)
+	parent.add_child(en_cb)
+
+	var md_lbl: Label = Label.new()
+	md_lbl.text = "Внешний файл .md с инструкцией поиска (локальный путь или URL):"
+	_style_label(md_lbl, pal["text_muted"], 13)
+	parent.add_child(md_lbl)
+
+	var md_box: BoxContainer = VBoxContainer.new() if is_narrow else HBoxContainer.new()
+	md_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	md_box.add_theme_constant_override("separation", 6)
+
+	var md_edit: LineEdit = LineEdit.new()
+	md_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	md_edit.text = web_search_manager.instructions_source
+	md_edit.placeholder_text = "docs/web_search.md или https://github.com/.../rules.md"
+	md_box.add_child(md_edit)
+
+	var md_load_btn: Button = Button.new()
+	md_load_btn.text = "⏳" if _checking else "📄 Загрузить .md"
+	md_load_btn.disabled = _checking
+	md_load_btn.custom_minimum_size = Vector2(0, 34)
+	md_load_btn.pressed.connect(func(): _run_load_ws_md())
+	md_box.add_child(md_load_btn)
+	parent.add_child(md_box)
+
+	var md_cache: String = web_search_manager.instructions_source_cache.strip_edges()
+	if md_cache != "":
+		var md_ok_lbl: Label = Label.new()
+		md_ok_lbl.text = "✓ Загружен .md (%d симв.) — передаётся ИИ при поиске в сети." % md_cache.length()
+		_style_label(md_ok_lbl, pal["accent"], 12)
+		parent.add_child(md_ok_lbl)
+
+	var instr_hdr_row: HBoxContainer = HBoxContainer.new()
+	instr_hdr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	instr_hdr_row.add_theme_constant_override("separation", 6)
+	var instr_lbl: Label = Label.new()
+	instr_lbl.text = "Инструкции и правила самообучения для поиска:"
+	_style_label(instr_lbl, pal["text_muted"], 13)
+	instr_hdr_row.add_child(instr_lbl)
+
+	var reset_btn: Button = Button.new()
+	reset_btn.text = "↩️ По умолчанию"
+	reset_btn.custom_minimum_size = Vector2(0, 28)
+	reset_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+	instr_hdr_row.add_child(reset_btn)
+
+	var clear_btn: Button = Button.new()
+	clear_btn.text = "🗑️ Очистить"
+	clear_btn.custom_minimum_size = Vector2(0, 28)
+	clear_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+	instr_hdr_row.add_child(clear_btn)
+	parent.add_child(instr_hdr_row)
+
+	var instr_edit: TextEdit = TextEdit.new()
+	instr_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	instr_edit.custom_minimum_size = Vector2(0, 184 if is_narrow else 216)
+	instr_edit.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	instr_edit.scroll_smooth = true
+	instr_edit.text = web_search_manager.instructions
+	instr_edit.placeholder_text = "Опишите правила поиска, приоритетные источники, требования к проверке дат и ссылок..."
+	instr_edit.text_changed.connect(func():
+		web_search_manager.instructions = instr_edit.text
+		web_search_manager.save_config()
+	)
+	parent.add_child(instr_edit)
+
+	reset_btn.pressed.connect(func():
+		web_search_manager.reset_default_instructions()
+		instr_edit.text = web_search_manager.instructions
+		_status_text = "Инструкция поиска сброшена на базовую"
+		_status_is_error = false
+		_rebuild_ui()
+	)
+	clear_btn.pressed.connect(func():
+		web_search_manager.instructions = ""
+		web_search_manager.save_config()
+		instr_edit.text = ""
+	)
+
+	var has_ext_md: bool = (web_search_manager.instructions_source.strip_edges() != "" or md_cache != "")
+	var learn_cb: CheckBox = CheckBox.new()
+	learn_cb.text = "🧠 Самообучение (правила поиска + предотвращение ошибок)"
+	learn_cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	learn_cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	learn_cb.set_pressed_no_signal(web_search_manager.self_learning and not has_ext_md)
+	learn_cb.disabled = has_ext_md
+	learn_cb.toggled.connect(func(on: bool):
+		web_search_manager.self_learning = on
+		web_search_manager.save_config()
+	)
+	parent.add_child(learn_cb)
+
+	var learn_hint: Label = Label.new()
+	learn_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	learn_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	learn_hint.text = "Отключено, пока указан внешний .md файл/ссылка." if has_ext_md else "ИИ может добавлять, обновлять и удалять правила поиска с датой и временем и фиксировать повторяемые ошибки вызова."
+	_style_label(learn_hint, pal["text_muted"], 11)
+	parent.add_child(learn_hint)
+
+	md_edit.text_changed.connect(func(v: String):
+		var clean_v: String = v.strip_edges()
+		web_search_manager.instructions_source = clean_v
+		if clean_v == "":
+			web_search_manager.instructions_source_cache = ""
+		var ext_now: bool = (clean_v != "" or web_search_manager.instructions_source_cache.strip_edges() != "")
+		learn_cb.disabled = ext_now
+		if ext_now:
+			learn_cb.set_pressed_no_signal(false)
+		else:
+			learn_cb.set_pressed_no_signal(web_search_manager.self_learning)
+		learn_hint.text = "Отключено, пока указан внешний .md файл/ссылка." if ext_now else "ИИ может добавлять, обновлять и удалять правила поиска с датой и временем и фиксировать повторяемые ошибки вызова."
+		web_search_manager.save_config()
+	)
+
+func _run_load_ws_md() -> void:
+	if web_search_manager == null or mcp_manager == null or _checking:
+		return
+	var src: String = web_search_manager.instructions_source.strip_edges()
+	if src == "":
+		_status_text = "Укажите путь к файлу .md или ссылку (URL / GitHub)."
+		_status_is_error = true
+		_rebuild_ui()
+		return
+	_checking = true
+	_status_text = "Загружаю .md инструкцию для Поиска в сети..."
+	_status_is_error = false
+	_rebuild_ui()
+	var res: Dictionary = await mcp_manager.fetch_markdown_source(get_tree(), src)
+	_checking = false
+	if bool(res.get("ok", false)):
+		web_search_manager.instructions_source_cache = str(res.get("content", ""))
+		web_search_manager.save_config()
+		_status_text = "✓ Инструкция .md для Поиска в сети загружена (%d симв.)." % web_search_manager.instructions_source_cache.length()
+		_status_is_error = false
+	else:
+		_status_text = "⚠️ " + str(res.get("error", "Не удалось загрузить .md"))
+		_status_is_error = true
 	_rebuild_ui()

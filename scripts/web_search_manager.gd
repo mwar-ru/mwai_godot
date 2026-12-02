@@ -3,9 +3,80 @@ extends RefCounted
 
 const SERVER_ID: String = "__builtin_web__"
 const SERVER_NAME: String = "Веб-поиск"
-const USER_AGENT: String = "Mozilla/5.0 (compatible; mwai-playground/0.5.6; +https://github.com/mwar-ru/mwai_godot)"
+const USER_AGENT: String = "Mozilla/5.0 (compatible; mwai-playground/0.5.7; +https://github.com/mwar-ru/mwai_godot)"
+const CONFIG_PATH: String = "user://web_search_config.json"
+const DEFAULT_INSTRUCTIONS: String = "Проверяй актуальность дат и цифр с учётом текущей даты пользователя.\nПредпочитай официальные, первичные и авторитетные источники (документация, госреестры, официальные релизы, ведущие СМИ).\nЕсли сниппета из web_search недостаточно — открывай страницу через web_fetch и проверяй факты по тексту источника.\nПри спорных или свежих фактах сопоставляй минимум 2 источника и указывай ссылки и даты публикаций в итоговом ответе.\nЕсли точных данных не найдено — прямо сообщи об этом, не выдумывай ссылки и показатели."
 
 var enabled: bool = false
+var instructions: String = DEFAULT_INSTRUCTIONS
+var instructions_source: String = ""
+var instructions_source_cache: String = ""
+var self_learning: bool = false
+
+func _init() -> void:
+	load_config()
+
+func load_config() -> void:
+	if not FileAccess.file_exists(CONFIG_PATH):
+		instructions = DEFAULT_INSTRUCTIONS
+		return
+	var f: FileAccess = FileAccess.open(CONFIG_PATH, FileAccess.READ)
+	if f == null:
+		return
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	f.close()
+	if parsed is Dictionary:
+		var d: Dictionary = parsed
+		if d.has("instructions"):
+			instructions = str(d.get("instructions", DEFAULT_INSTRUCTIONS))
+		instructions_source = str(d.get("instructions_source", "")).strip_edges()
+		instructions_source_cache = str(d.get("instructions_source_cache", ""))
+		self_learning = bool(d.get("self_learning", false))
+
+func save_config() -> void:
+	var f: FileAccess = FileAccess.open(CONFIG_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify({
+			"instructions": instructions,
+			"instructions_source": instructions_source,
+			"instructions_source_cache": instructions_source_cache,
+			"self_learning": self_learning
+		}, "  "))
+		f.close()
+
+func reset_default_instructions() -> void:
+	instructions = DEFAULT_INSTRUCTIONS
+	save_config()
+
+func is_self_learning_active() -> bool:
+	if not self_learning:
+		return false
+	if instructions_source.strip_edges() != "" or instructions_source_cache.strip_edges() != "":
+		return false
+	return true
+
+func apply_learn_note(item: Dictionary) -> String:
+	if not is_self_learning_active():
+		return ""
+	var res: Dictionary = McpManager.apply_structured_learn_mutation(instructions, item)
+	if bool(res.get("changed", false)):
+		instructions = str(res.get("text", instructions))
+		save_config()
+		return str(res.get("summary", ""))
+	return ""
+
+func record_autonomous_error_lesson(tool_name: String, args_dict: Dictionary, err_output: String) -> String:
+	if not is_self_learning_active():
+		return ""
+	var lesson: Dictionary = McpManager.analyze_tool_error_for_learning(tool_name, args_dict, err_output)
+	if lesson.is_empty():
+		return ""
+	var res: Dictionary = McpManager.apply_structured_learn_mutation(instructions, lesson)
+	if bool(res.get("changed", false)):
+		instructions = str(res.get("text", instructions))
+		save_config()
+		return "Поиск в сети: " + str(lesson.get("note", ""))
+	return ""
 
 static func is_web_call(server_id: String, tool_name: String) -> bool:
 	var sid: String = server_id.strip_edges().to_lower()
@@ -19,8 +90,8 @@ func build_agent_system_prompt() -> String:
 		return ""
 	var bt: String = String.chr(96)
 	var fence: String = bt + bt + bt
-	return "\n".join([
-		"РЕЖИМ ПОИСКА В СЕТИ (ВКЛЮЧЁН ПОЛЬЗОВАТЕЛЕМ):",
+	var lines: Array[String] = [
+		"РЕЖИМ ПОИСКА В СЕТИ (ВСТРОЕННЫЙ MCP, ВКЛЮЧЁН ПОЛЬЗОВАТЕЛЕМ):",
 		"У тебя есть встроенные инструменты для поиска актуальной информации в интернете и чтения веб-страниц.",
 		"Используй их, если пользователь спрашивает о свежих событиях, новостях, актуальных версиях ПО, ценах, погоде, курсах, документации или фактах, которые нужно проверить в интернете.",
 		"Если вопрос не требует выхода в интернет (математика, объяснение базовых понятий, рефакторинг кода из переписки), отвечай напрямую без лишних вызовов.",
@@ -30,7 +101,7 @@ func build_agent_system_prompt() -> String:
 		"{\"serverId\": \"" + SERVER_ID + "\", \"tool\": \"web_search\", \"arguments\": {\"query\": \"поисковый запрос\", \"max_results\": 5}}",
 		fence,
 		"",
-		"### Сервис \"" + SERVER_NAME + "\" (serverId: \"" + SERVER_ID + "\")",
+		"### Сервис \"" + SERVER_NAME + "\" (serverId: \"" + SERVER_ID + "\")%s" % (" [самообучение ВКЛ]" if is_self_learning_active() else ""),
 		"Доступные инструменты:",
 		"- " + bt + "web_search" + bt + " — поиск информации в интернете (заголовки, ссылки, сниппеты).",
 		"  Параметры: query* (string): поисковый запрос; max_results (integer default:5): количество результатов от 1 до 8",
@@ -40,7 +111,25 @@ func build_agent_system_prompt() -> String:
 		"ОБЯЗАТЕЛЬНОЕ ПРАВИЛО ОФОРМЛЕНИЯ ССЫЛОК:",
 		"- НЕ используй голые числовые сноски вроде " + bt + "[1, 3, 5]" + bt + " без самих ссылок!",
 		"- Всегда давай кликабельные Markdown-ссылки " + bt + "[Название](https://...)" + bt + " прямо в тексте ответа и в конце добавляй краткий список «**Источники:**» со ссылками " + bt + "[Заголовок](https://...)" + bt + " на использованные страницы."
-	])
+	]
+	var instr_clean: String = instructions.strip_edges()
+	if instr_clean != "":
+		lines.append("ОБЯЗАТЕЛЬНЫЕ ИНСТРУКЦИИ ДЛЯ ПОИСКА В СЕТИ:\n" + instr_clean)
+	var md_src: String = instructions_source.strip_edges()
+	var md_body: String = ""
+	if md_src != "" and not McpManager.is_remote_url(md_src):
+		var lres: Dictionary = McpManager.read_local_markdown(md_src)
+		if bool(lres.get("ok", false)):
+			md_body = str(lres.get("content", "")).strip_edges()
+		else:
+			md_body = instructions_source_cache.strip_edges()
+	else:
+		md_body = instructions_source_cache.strip_edges()
+	if md_body != "":
+		lines.append("ИНСТРУКЦИЯ ИЗ MARKDOWN (%s):\n%s" % [md_src if md_src != "" else "загруженный .md", md_body.substr(0, 12000)])
+	if is_self_learning_active():
+		lines.append("Для встроенного поиска (" + SERVER_ID + ") включено самообучение: ты можешь добавлять, обновлять или удалять правила поиска блоком " + fence + "mcp_learn с serverId=\"" + SERVER_ID + "\" (action: add|update|delete, section: rules|errors, match, note).")
+	return "\n".join(lines)
 
 static func _strip_html(raw: String) -> String:
 	var s: String = raw

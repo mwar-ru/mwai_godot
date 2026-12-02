@@ -40,8 +40,14 @@ var _is_applying_resize: bool = false
 var _narrative_rebuild_pending: bool = false
 var _cutout_clock_accum: float = 0.0
 var no_context_mode: bool = false
+var temp_context_mode: bool = false
 var _pending_plain_chat: Dictionary = {}
 var _is_compressing_context: bool = false
+var _live_stream_text: String = ""
+var _live_stream_status: String = ""
+var _live_stream_dirty: bool = false
+var _live_stream_last_render_ms: int = 0
+var _resize_cooldown_until_ms: int = 0
 
 func _log_step(msg: String) -> void:
 	var logger: Node = get_node_or_null("/root/AppLogger")
@@ -118,7 +124,7 @@ func _ready() -> void:
 
 	_resize_timer = Timer.new()
 	_resize_timer.one_shot = true
-	_resize_timer.wait_time = 0.12
+	_resize_timer.wait_time = 0.18
 	_resize_timer.timeout.connect(_apply_debounced_resize)
 	add_child(_resize_timer)
 
@@ -163,7 +169,7 @@ func _ready() -> void:
 
 	mcp_modal = McpModal.new()
 	add_child(mcp_modal)
-	mcp_modal.setup(mcp_manager, custom_api_manager)
+	mcp_modal.setup(mcp_manager, custom_api_manager, web_search_manager)
 	mcp_modal.mcp_changed.connect(func(): update_smartbar_ui())
 	scroll_assist = ScrollAssist.new()
 	add_child(scroll_assist)
@@ -201,6 +207,14 @@ func _ready() -> void:
 		ui["web_search_btn"].visible = true
 	if ui.has("no_context_btn"):
 		ui["no_context_btn"].visible = true
+	if ui.has("temp_context_btn"):
+		ui["temp_context_btn"].visible = true
+	if api.has_signal("model_context_limit_updated"):
+		api.model_context_limit_updated.connect(func(_u: String, _m: String, _lim: int): update_smartbar_ui())
+	if api.has_method("fetch_active_model_context_limit"):
+		api.fetch_active_model_context_limit(get_tree())
+	if not (OS.has_feature("android") or OS.has_feature("ios")):
+		get_tree().create_timer(0.25).timeout.connect(_apply_window_icon)
 	if ui.has("live_status_label"):
 		ui["live_status_label"].autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		ui["live_status_label"].clip_text = false
@@ -244,8 +258,7 @@ func _bind_events() -> void:
 			ui["live_status_label"].text = msg
 			_set_live_status_color(true)
 		elif not is_generating:
-			ui["live_status_label"].text = "🟢 Модель ожидает ваше действие"
-			_set_live_status_color(false)
+			_refresh_idle_status()
 			ui["live_thinking_toggle_btn"].visible = false
 	)
 
@@ -273,6 +286,8 @@ func _bind_events() -> void:
 		ui["web_search_btn"].pressed.connect(_on_web_search_toggled)
 	if ui.has("no_context_btn"):
 		ui["no_context_btn"].pressed.connect(_on_no_context_toggled)
+	if ui.has("temp_context_btn"):
+		ui["temp_context_btn"].pressed.connect(_on_temp_context_toggled)
 	ui["send_button"].pressed.connect(_submit_input)
 
 	ui["input_text_edit"].gui_input.connect(_on_input_gui_input)
@@ -327,6 +342,26 @@ func _setup_find_in_page_button() -> void:
 	parent_box.move_child(f_btn, cp_btn.get_index() + 1)
 	ui["find_in_page_btn"] = f_btn
 
+	var b_main: Button = Button.new()
+	b_main.text = "✓"
+	b_main.tooltip_text = "Включить/исключить все сообщения из основного контекста"
+	b_main.focus_mode = Control.FOCUS_NONE
+	b_main.custom_minimum_size = Vector2(32, maxf(30.0, cp_btn.custom_minimum_size.y))
+	b_main.pressed.connect(_on_bulk_main_context_pressed)
+	parent_box.add_child(b_main)
+	parent_box.move_child(b_main, f_btn.get_index() + 1)
+	ui["bulk_context_btn"] = b_main
+
+	var b_tmp: Button = Button.new()
+	b_tmp.text = "⏱️"
+	b_tmp.tooltip_text = "Добавить/убрать все сообщения из временного контекста"
+	b_tmp.focus_mode = Control.FOCUS_NONE
+	b_tmp.custom_minimum_size = Vector2(32, maxf(30.0, cp_btn.custom_minimum_size.y))
+	b_tmp.pressed.connect(_on_bulk_temp_context_pressed)
+	parent_box.add_child(b_tmp)
+	parent_box.move_child(b_tmp, b_main.get_index() + 1)
+	ui["bulk_temp_context_btn"] = b_tmp
+
 func open_find_in_page() -> void:
 	if find_bar != null:
 		find_bar.open_find()
@@ -339,6 +374,8 @@ func _handle_back_request() -> void:
 		if session_manager.session_file_dialog != null and session_manager.session_file_dialog.visible:
 			session_manager.session_file_dialog.hide()
 			return
+	if sandbox_manager != null and sandbox_manager.is_active and sandbox_manager.has_method("handle_back_request") and sandbox_manager.handle_back_request():
+		return
 	if find_bar != null and find_bar.visible:
 		find_bar.close_find()
 		return
@@ -415,6 +452,13 @@ func _process(delta: float) -> void:
 		if _cutout_clock_accum >= 5.0:
 			_cutout_clock_accum = 0.0
 			_update_cutout_status_bar()
+
+	if _live_stream_dirty:
+		var now_ms: int = Time.get_ticks_msec()
+		if now_ms - _live_stream_last_render_ms >= 70:
+			_live_stream_dirty = false
+			_live_stream_last_render_ms = now_ms
+			NarrativeManager.update_live_stream_card(ui, _live_stream_text, _live_stream_status, layout.current_font_size, func(_txt: String): show_toast("📋 Код скопирован"))
 
 	if is_generating or is_bg_expanding:
 		var pulse = 0.45 + 0.55 * (0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.006))
@@ -684,13 +728,15 @@ func _on_input_text_changed() -> void:
 	var real_3_h: float = roundf(3.0 * lh + 18.0)
 	var target_stack_h: float = maxf(stack_h, real_3_h)
 	var sep_v: float = 4.0
-	var btn_h: float = ceilf((target_stack_h - sep_v * 2.0) / 3.0)
-	var exact_stack_h: float = btn_h * 3.0 + sep_v * 2.0
-	for tk in ["fast_mode_btn", "web_search_btn", "no_context_btn"]:
+	var btn_h: float = ceilf((target_stack_h - sep_v) / 2.0)
+	var exact_stack_h: float = btn_h * 2.0 + sep_v
+	var is_compact_in: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
+	var btn_w: float = 38.0 if is_compact_in else 94.0
+	for tk in ["fast_mode_btn", "web_search_btn", "no_context_btn", "temp_context_btn"]:
 		if ui.has(tk) and ui[tk] is Button:
 			var tb: Button = ui[tk] as Button
-			if absf(tb.custom_minimum_size.y - btn_h) > 0.5:
-				tb.custom_minimum_size.y = btn_h
+			if absf(tb.custom_minimum_size.y - btn_h) > 0.5 or absf(tb.custom_minimum_size.x - btn_w) > 0.5:
+				tb.custom_minimum_size = Vector2(btn_w, btn_h)
 	if ui.has("send_button") and ui["send_button"] is Button:
 		var sb_btn: Button = ui["send_button"] as Button
 		if absf(sb_btn.custom_minimum_size.y - exact_stack_h) > 0.5:
@@ -741,14 +787,9 @@ func _submit_input() -> void:
 			# Идет обычный текстовый квест
 			handle_choice(text)
 	else:
-		# Чат (с поддержкой «Без контекста», избирательного контекста и MCP-агента)
+		# Чат (с поддержкой «Без контекста», «Временного контекста», live-форматирования и MCP-агента)
 		if mcp_agent != null and mcp_agent.is_paused():
 			mcp_agent.clear_paused_state()
-		ui["narrative_box"].clear()
-		ui["narrative_box"].visible = true
-		ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, CommonStyle.escape_bbcode(text)])
-		ui["last_user_card"] = ui["narrative_box"]
-		NarrativeManager.smart_scroll(ui)
 		set_ui_locked(true); ui["live_thinking_box"].clear()
 		active_pending_task = {"type": "chat_message", "content": text}
 		_trigger_auto_save()
@@ -756,15 +797,17 @@ func _submit_input() -> void:
 		var has_tools: bool = (mcp_manager != null and mcp_manager.has_active_tools()) or (custom_api_manager != null and custom_api_manager.has_active_apis()) or (web_search_manager != null and web_search_manager.enabled)
 		if has_tools and mcp_agent != null:
 			_pending_plain_chat.clear()
-			mcp_agent.start_chat(text, _pending_user_timestamp, no_context_mode)
+			mcp_agent.start_chat(text, _pending_user_timestamp, no_context_mode, temp_context_mode)
 		else:
 			if mcp_agent != null:
 				mcp_agent.clear_paused_state()
-			var built: Dictionary = _build_chat_messages_for_llm(text, no_context_mode)
+			begin_live_stream(text, "📡 Отправка запроса...")
+			var built: Dictionary = _build_chat_messages_for_llm(text, no_context_mode, temp_context_mode)
 			_pending_plain_chat = {
 				"user_text": text,
 				"user_ts": _pending_user_timestamp,
 				"no_context": no_context_mode,
+				"temp_context": temp_context_mode,
 				"est_prev_ctx": int(built["est_prev_ctx"]),
 				"est_msg": int(built["est_msg"])
 			}
@@ -866,7 +909,9 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 	if story.current_mode == "chat" and not _pending_plain_chat.is_empty():
 		var pc: Dictionary = _pending_plain_chat.duplicate(true)
 		_pending_plain_chat.clear()
+		clear_live_stream()
 		var pc_no_ctx: bool = bool(pc.get("no_context", false))
+		var pc_tmp_ctx: bool = bool(pc.get("temp_context", false))
 		var est_prev: int = int(pc.get("est_prev_ctx", 0))
 		var est_msg: int = int(pc.get("est_msg", 0))
 		var api_prompt_tok: int = int(stats_data.get("prompt_tokens", 0))
@@ -892,12 +937,14 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 			"stats": stats_data,
 			"model": api.model_name,
 			"address": api.base_url,
-			"user_in_context": not pc_no_ctx,
-			"assistant_in_context": not pc_no_ctx
+			"user_in_context": (not pc_no_ctx) and (not pc_tmp_ctx),
+			"assistant_in_context": (not pc_no_ctx) and (not pc_tmp_ctx),
+			"user_temp_context": pc_tmp_ctx,
+			"assistant_temp_context": pc_tmp_ctx
 		}
 		story.chat_story_log.append(entry)
 		_pending_user_timestamp = ""
-		if not pc_no_ctx:
+		if not pc_no_ctx and not pc_tmp_ctx:
 			_recalculate_chat_context_tokens()
 		update_smartbar_ui()
 		rebuild_narrative()
@@ -949,6 +996,7 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 
 func _on_stream_error(msg: String) -> void:
 	active_pending_task.clear()
+	clear_live_stream()
 	var err_action_fallback: String = str(_pending_plain_chat.get("user_text", ""))
 	_pending_plain_chat.clear()
 	if story.pending_user_action == "" and err_action_fallback != "":
@@ -1025,11 +1073,24 @@ func _get_device_battery_info() -> Dictionary:
 						return {"pct": clampi(int(pct_s), 0, 100), "charging": is_chg_l}
 	return {"pct": -1, "charging": false}
 
-func _build_chat_messages_for_llm(user_text: String, bypass_context: bool) -> Dictionary:
+func _build_chat_messages_for_llm(user_text: String, bypass_context: bool, use_temp_context: bool = false) -> Dictionary:
 	var msgs: Array = [
 		{"role": "system", "content": "Ты — толковый AI-ассистент. Отвечай на языке пользователя, используй Markdown и блоки кода с указанием языка."}
 	]
-	if not bypass_context:
+	if use_temp_context:
+		for entry_var in story.chat_story_log:
+			if entry_var is Dictionary:
+				var e_t: Dictionary = entry_var
+				var act_t: String = str(e_t.get("action", "")).strip_edges()
+				var nar_t: String = str(e_t.get("narrative", "")).strip_edges()
+				if bool(e_t.get("user_temp_context", false)) and act_t != "":
+					msgs.append({"role": "user", "content": act_t})
+				if bool(e_t.get("assistant_temp_context", false)) and nar_t != "":
+					if bool(e_t.get("is_summary", false)):
+						msgs.append({"role": "system", "content": "Краткое резюме предыдущего диалога:\n" + nar_t})
+					else:
+						msgs.append({"role": "assistant", "content": nar_t})
+	elif not bypass_context:
 		for entry_var in story.chat_story_log:
 			if entry_var is Dictionary:
 				var e: Dictionary = entry_var
@@ -1044,7 +1105,7 @@ func _build_chat_messages_for_llm(user_text: String, bypass_context: bool) -> Di
 						msgs.append({"role": "system", "content": "Краткое резюме предыдущего диалога:\n" + nar_s})
 					else:
 						msgs.append({"role": "assistant", "content": nar_s})
-	var est_prev_ctx: int = 0 if bypass_context else ApiClient.estimate_messages_tokens(msgs)
+	var est_prev_ctx: int = 0 if (bypass_context and not use_temp_context) else ApiClient.estimate_messages_tokens(msgs)
 	var est_msg: int = ApiClient.estimate_tokens(user_text)
 	msgs.append({"role": "user", "content": user_text})
 	return {"messages": msgs, "est_prev_ctx": est_prev_ctx, "est_msg": est_msg}
@@ -1194,8 +1255,16 @@ func _format_compact_num(n: int) -> String:
 		return "%.1fk" % (float(n) / 1000.0)
 	return str(n)
 
+func _get_active_context_limit() -> int:
+	if api != null and api.has_method("get_model_context_limit"):
+		var lim: int = int(api.call("get_model_context_limit"))
+		if lim > 0:
+			return lim
+	return 128000
+
 func _format_tokens_summary(mode_tok: int, ctx_tok: int) -> String:
-	return "🔢 %s tok · ctx %s/32k" % [_format_compact_num(mode_tok), _format_compact_num(ctx_tok)]
+	var lim_str: String = _format_compact_num(_get_active_context_limit())
+	return "🔢 %s tok · ctx %s/%s" % [_format_compact_num(mode_tok), _format_compact_num(ctx_tok), lim_str]
 
 func _update_cutout_status_bar() -> void:
 	if not ui.has("cutout_status_bar"):
@@ -1205,7 +1274,13 @@ func _update_cutout_status_bar() -> void:
 		return
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
-	var outline_c: Color = Color(0.92, 0.96, 1.0, 0.45) if dark else Color(0.06, 0.10, 0.16, 0.55)
+	if ui.has("cutout_bg_panel") and ui["cutout_bg_panel"] is PanelContainer:
+		var bg_sb: StyleBoxFlat = StyleBoxFlat.new()
+		bg_sb.bg_color = Color(0.03, 0.05, 0.09, 0.80) if dark else Color(0.95, 0.96, 0.99, 0.86)
+		bg_sb.border_color = Color(1.0, 1.0, 1.0, 0.08) if dark else Color(0.05, 0.08, 0.14, 0.12)
+		bg_sb.border_width_bottom = 1
+		(ui["cutout_bg_panel"] as PanelContainer).add_theme_stylebox_override("panel", bg_sb)
+	var outline_c: Color = Color(0.02, 0.04, 0.08, 0.85) if dark else Color(1.0, 1.0, 1.0, 0.85)
 	var dt: Dictionary = Time.get_datetime_dict_from_system(false)
 	var weekdays_ru: Array[String] = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"]
 	var wd_idx: int = clampi(int(dt.get("weekday", 0)), 0, 6)
@@ -1246,13 +1321,17 @@ func update_smartbar_ui() -> void:
 	var vendor_part: String = (" · " + v_short) if v_short != "" else ""
 	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
 	var tok_summary: String = _format_tokens_summary(mode_tok, ctx_tok)
+	var lim_str: String = _format_compact_num(_get_active_context_limit())
+	var cutout_on: bool = ui.has("cutout_status_bar") and (ui["cutout_status_bar"] as Control).visible
 	var model_head: String = ("%s%s ▾" % [prefix, api.model_name]) if is_compact else ("%s%s%s ▾" % [prefix, api.model_name, vendor_part])
-	var btn_parts: Array[String] = [model_head, tok_summary]
+	var btn_parts: Array[String] = [model_head]
+	if not cutout_on:
+		btn_parts.append(tok_summary)
 	if _update_status_text != "":
 		btn_parts.append(_update_status_text)
 	ui["smart_bar_button"].text = " · ".join(btn_parts)
-	ui["smart_bar_button"].tooltip_text = "%s%s%s | %d tok | контекст %d/32k%s (клик — выбор модели)" % [
-		prefix, api.model_name, vendor_part, mode_tok, ctx_tok,
+	ui["smart_bar_button"].tooltip_text = "%s%s%s | %d tok | контекст %d/%s%s (клик — выбор модели)" % [
+		prefix, api.model_name, vendor_part, mode_tok, ctx_tok, lim_str,
 		(" | " + _update_status_text) if _update_status_text != "" else ""
 	]
 	if ui.has("sb_tokens_label"):
@@ -1264,6 +1343,9 @@ func update_smartbar_ui() -> void:
 	_update_fast_mode_btn_ui()
 	_update_web_search_btn_ui()
 	_update_no_context_btn_ui()
+	_update_temp_context_btn_ui()
+	_update_bulk_context_buttons_ui()
+	_refresh_idle_status()
 	call_deferred("_on_input_text_changed")
 	_sync_compress_button_state()
 	if settings_drawer != null and settings_drawer.is_open:
@@ -1386,6 +1468,9 @@ func _do_deferred_rebuild_narrative() -> void:
 func _apply_viewport_resize_now(force: bool = false) -> void:
 	if _is_applying_resize:
 		return
+	var now_ms: int = Time.get_ticks_msec()
+	if not force and now_ms < _resize_cooldown_until_ms:
+		return
 	var win: Window = get_window()
 	var cur_sz: Vector2i = win.size if win != null else Vector2i.ZERO
 	if not force and cur_sz == _last_win_size and cur_sz != Vector2i.ZERO:
@@ -1401,6 +1486,7 @@ func _apply_viewport_resize_now(force: bool = false) -> void:
 	_reposition_open_overlays()
 	if force and settings_drawer != null and settings_drawer.is_open:
 		settings_drawer.schedule_rebuild()
+	_resize_cooldown_until_ms = Time.get_ticks_msec() + 140
 	_is_applying_resize = false
 
 func _on_ui_scale_changed() -> void:
@@ -1409,6 +1495,7 @@ func _on_ui_scale_changed() -> void:
 
 func _on_top_inset_changed() -> void:
 	_update_root_margins()
+	update_smartbar_ui()
 	_reposition_open_overlays()
 	show_toast("Верхний отступ обновлён")
 
@@ -1512,8 +1599,185 @@ func _update_no_context_btn_ui() -> void:
 
 func _on_no_context_toggled() -> void:
 	no_context_mode = not no_context_mode
+	if no_context_mode and temp_context_mode:
+		temp_context_mode = false
+		_update_temp_context_btn_ui()
 	_update_no_context_btn_ui()
+	_refresh_idle_status()
 	show_toast("⊘ Режим «Без контекста» включён" if no_context_mode else "✓ Обычный режим с контекстом")
+
+func _update_temp_context_btn_ui() -> void:
+	if not ui.has("temp_context_btn"):
+		return
+	var btn: Button = ui["temp_context_btn"]
+	var is_chat: bool = (story.current_mode == "chat")
+	btn.disabled = is_generating or (not is_chat)
+	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
+	var tmp_on: bool = temp_context_mode and is_chat
+	if is_compact:
+		btn.text = "⏳" if tmp_on else "⏱️"
+	else:
+		btn.text = "⏳ Вр.: Вкл" if tmp_on else "⏱️ Вр.: Выкл"
+	if not is_chat:
+		btn.tooltip_text = "Временный контекст доступен в режиме Чата"
+	elif tmp_on:
+		btn.tooltip_text = "Временный контекст ВКЛ: в запрос идут только сообщения с меткой ⏳, а новые ответы попадают во временный контекст"
+	else:
+		btn.tooltip_text = "Временный контекст ВЫКЛ: нажмите для отдельного временного контекста без загрязнения основной ветки"
+	var dark: bool = ThemeManager.is_dark()
+	var pal: Dictionary = ThemeManager.get_palette()
+	if not is_chat:
+		var dis_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 7, 5, 2)
+		btn.add_theme_stylebox_override("normal", dis_sb)
+		btn.add_theme_stylebox_override("hover", dis_sb)
+		btn.add_theme_stylebox_override("pressed", dis_sb)
+		btn.add_theme_stylebox_override("disabled", dis_sb)
+		btn.add_theme_color_override("font_color", pal["text_muted"])
+		btn.add_theme_color_override("font_disabled_color", pal["text_muted"])
+	else:
+		var fg: Color = (Color("#f59e0b") if dark else Color("#b45309")) if tmp_on else pal["text_muted"]
+		var bg_c: Color = Color(fg.r, fg.g, fg.b, 0.18 if dark else 0.14) if tmp_on else pal["bg_subtle"]
+		var bd_c: Color = Color(fg.r, fg.g, fg.b, 0.56 if dark else 0.50) if tmp_on else pal["border"]
+		var sb_norm: StyleBoxFlat = CommonStyle.make_flat_stylebox(bg_c, bd_c, 1, 7, 5, 2)
+		var sb_hov: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, 0.26 if dark else 0.20), fg, 1, 7, 5, 2)
+		btn.add_theme_stylebox_override("normal", sb_norm)
+		btn.add_theme_stylebox_override("hover", sb_hov)
+		btn.add_theme_stylebox_override("pressed", sb_hov)
+		btn.add_theme_stylebox_override("focus", sb_norm)
+		btn.add_theme_stylebox_override("disabled", sb_norm)
+		btn.add_theme_color_override("font_color", fg)
+		btn.add_theme_color_override("font_hover_color", fg)
+		btn.add_theme_color_override("font_pressed_color", fg)
+		btn.add_theme_color_override("font_focus_color", fg)
+		btn.add_theme_color_override("font_disabled_color", Color(fg.r, fg.g, fg.b, 0.55))
+
+func _on_temp_context_toggled() -> void:
+	temp_context_mode = not temp_context_mode
+	if temp_context_mode and no_context_mode:
+		no_context_mode = false
+		_update_no_context_btn_ui()
+	_update_temp_context_btn_ui()
+	_refresh_idle_status()
+	show_toast("⏳ Временный контекст включён" if temp_context_mode else "✓ Обычный контекст активен")
+
+func _count_context_stats() -> Dictionary:
+	var total_msgs: int = 0
+	var main_on: int = 0
+	var temp_on: int = 0
+	var temp_msgs: Array = []
+	for entry_var in story.chat_story_log:
+		if entry_var is Dictionary:
+			var e: Dictionary = entry_var
+			var act_s: String = str(e.get("action", "")).strip_edges()
+			var nar_s: String = str(e.get("narrative", "")).strip_edges()
+			if act_s != "":
+				total_msgs += 1
+				if bool(e.get("user_in_context", true)):
+					main_on += 1
+				if bool(e.get("user_temp_context", false)):
+					temp_on += 1
+					temp_msgs.append({"role": "user", "content": act_s})
+			if nar_s != "":
+				total_msgs += 1
+				if bool(e.get("assistant_in_context", true)):
+					main_on += 1
+				if bool(e.get("assistant_temp_context", false)):
+					temp_on += 1
+					temp_msgs.append({"role": "assistant", "content": nar_s})
+	return {
+		"total": total_msgs,
+		"main_on": main_on,
+		"temp_on": temp_on,
+		"temp_tokens": ApiClient.estimate_messages_tokens(temp_msgs)
+	}
+
+func _get_idle_status_text() -> String:
+	if story == null or story.current_mode != "chat":
+		return "🟢 Модель ожидает ваше действие"
+	if temp_context_mode:
+		var st_t: Dictionary = _count_context_stats()
+		return "⏳ Временный контекст: %d сообщ. (~%s tok)" % [int(st_t["temp_on"]), _format_compact_num(int(st_t["temp_tokens"]))]
+	if no_context_mode:
+		return "⊘ Без контекста · разовый запрос"
+	var st_m: Dictionary = _count_context_stats()
+	if int(st_m["total"]) > 0:
+		return "🟢 Контекст: %d/%d сообщ. (~%s tok)" % [int(st_m["main_on"]), int(st_m["total"]), _format_compact_num(story.chat_context_tokens)]
+	return "🟢 Модель ожидает ваше действие"
+
+func _refresh_idle_status() -> void:
+	if is_generating or is_bg_expanding or not ui.has("live_status_label"):
+		return
+	ui["live_status_label"].text = _get_idle_status_text()
+	_set_live_status_color(temp_context_mode or no_context_mode)
+
+func _update_bulk_context_buttons_ui() -> void:
+	var show_bulk: bool = (story != null and story.current_mode == "chat")
+	var st: Dictionary = _count_context_stats() if show_bulk else {"total": 0, "main_on": 0, "temp_on": 0}
+	var dark: bool = ThemeManager.is_dark()
+	var pal: Dictionary = ThemeManager.get_palette()
+	if ui.has("bulk_context_btn") and ui["bulk_context_btn"] is Button:
+		var bm: Button = ui["bulk_context_btn"] as Button
+		bm.visible = show_bulk
+		if show_bulk:
+			var any_main: bool = int(st["main_on"]) > 0
+			bm.text = "✓" if any_main else "✕"
+			bm.tooltip_text = "Исключить ВСЕ сообщения из основного контекста (%d/%d)" % [int(st["main_on"]), int(st["total"])] if any_main else "Включить ВСЕ сообщения в основной контекст"
+			var fg: Color = (Color("#22c55e") if dark else Color("#15803d")) if any_main else (Color("#f87171") if dark else Color("#dc2626"))
+			var sb_n: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, 0.16 if dark else 0.12), Color(fg.r, fg.g, fg.b, 0.50), 1, 7, 5, 2)
+			var sb_h: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, 0.25 if dark else 0.20), fg, 1, 7, 5, 2)
+			bm.add_theme_stylebox_override("normal", sb_n)
+			bm.add_theme_stylebox_override("hover", sb_h)
+			bm.add_theme_stylebox_override("pressed", sb_h)
+			bm.add_theme_color_override("font_color", fg)
+			bm.add_theme_color_override("font_hover_color", fg)
+	if ui.has("bulk_temp_context_btn") and ui["bulk_temp_context_btn"] is Button:
+		var bt: Button = ui["bulk_temp_context_btn"] as Button
+		bt.visible = show_bulk
+		if show_bulk:
+			var any_tmp: bool = int(st["temp_on"]) > 0
+			bt.text = "⏳" if any_tmp else "⏱️"
+			bt.tooltip_text = "Убрать ВСЕ сообщения из временного контекста (%d)" % int(st["temp_on"]) if any_tmp else "Добавить ВСЕ сообщения во временный контекст"
+			var fg_t: Color = (Color("#f59e0b") if dark else Color("#b45309")) if any_tmp else pal["text_muted"]
+			var bg_t: Color = Color(fg_t.r, fg_t.g, fg_t.b, 0.18 if dark else 0.14) if any_tmp else pal["bg_subtle"]
+			var bd_t: Color = Color(fg_t.r, fg_t.g, fg_t.b, 0.54) if any_tmp else pal["border"]
+			var sb_tn: StyleBoxFlat = CommonStyle.make_flat_stylebox(bg_t, bd_t, 1, 7, 5, 2)
+			var sb_th: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg_t.r, fg_t.g, fg_t.b, 0.26 if dark else 0.20), fg_t, 1, 7, 5, 2)
+			bt.add_theme_stylebox_override("normal", sb_tn)
+			bt.add_theme_stylebox_override("hover", sb_th)
+			bt.add_theme_stylebox_override("pressed", sb_th)
+			bt.add_theme_color_override("font_color", fg_t)
+			bt.add_theme_color_override("font_hover_color", fg_t)
+
+func _on_bulk_main_context_pressed() -> void:
+	if story.current_mode != "chat" or story.chat_story_log.is_empty():
+		return
+	var st: Dictionary = _count_context_stats()
+	var target_val: bool = (int(st["main_on"]) == 0)
+	for entry_var in story.chat_story_log:
+		if entry_var is Dictionary:
+			var e: Dictionary = entry_var
+			e["user_in_context"] = target_val
+			e["assistant_in_context"] = target_val
+	_recalculate_chat_context_tokens()
+	update_smartbar_ui()
+	_rebuild_narrative_preserve_scroll()
+	_trigger_auto_save()
+	show_toast("✓ Все сообщения включены в основной контекст" if target_val else "⊘ Все сообщения исключены из основного контекста")
+
+func _on_bulk_temp_context_pressed() -> void:
+	if story.current_mode != "chat" or story.chat_story_log.is_empty():
+		return
+	var st: Dictionary = _count_context_stats()
+	var target_val: bool = (int(st["temp_on"]) == 0)
+	for entry_var in story.chat_story_log:
+		if entry_var is Dictionary:
+			var e: Dictionary = entry_var
+			e["user_temp_context"] = target_val
+			e["assistant_temp_context"] = target_val
+	update_smartbar_ui()
+	_rebuild_narrative_preserve_scroll()
+	_trigger_auto_save()
+	show_toast("⏳ Все сообщения добавлены во временный контекст" if target_val else "⏱️ Временный контекст очищен")
 
 func _on_web_search_toggled() -> void:
 	if web_search_manager == null:
@@ -1551,7 +1815,8 @@ func _rebuild_narrative_preserve_scroll() -> void:
 		layout.current_font_size,
 		_on_toggle_think_index,
 		func(_txt: String): show_toast("📋 Сообщение скопировано"),
-		_on_toggle_context_index
+		_on_toggle_context_index,
+		_on_toggle_temp_context_index
 	)
 	refresh_choices()
 	if sc != null:
@@ -1573,7 +1838,8 @@ func rebuild_narrative() -> void:
 		layout.current_font_size,
 		_on_toggle_think_index,
 		func(_txt: String): show_toast("📋 Сообщение скопировано"),
-		_on_toggle_context_index
+		_on_toggle_context_index,
+		_on_toggle_temp_context_index
 	)
 	refresh_choices()
 	call_deferred("_sync_feed_spacers")
@@ -1600,6 +1866,21 @@ func _on_toggle_context_index(idx: int, is_user_msg: bool) -> void:
 	_rebuild_narrative_preserve_scroll()
 	_trigger_auto_save()
 	show_toast("✓ Сообщение включено в контекст" if next_val else "⊘ Сообщение исключено из контекста")
+
+func _on_toggle_temp_context_index(idx: int, is_user_msg: bool) -> void:
+	if story.current_mode != "chat":
+		return
+	var log_arr: Array = story.chat_story_log
+	if idx < 0 or idx >= log_arr.size() or not (log_arr[idx] is Dictionary):
+		return
+	var e: Dictionary = log_arr[idx]
+	var key: String = "user_temp_context" if is_user_msg else "assistant_temp_context"
+	var next_val: bool = not bool(e.get(key, false))
+	e[key] = next_val
+	update_smartbar_ui()
+	_rebuild_narrative_preserve_scroll()
+	_trigger_auto_save()
+	show_toast("⏳ Сообщение добавлено во временный контекст" if next_val else "⏱️ Сообщение убрано из временного контекста")
 
 func refresh_choices() -> void:
 	if choice_manager:
@@ -1636,8 +1917,7 @@ func show_toast(text: String) -> void:
 	_set_live_status_color(true)
 	await get_tree().create_timer(2.5).timeout
 	if not is_generating and not is_bg_expanding and ui.has("live_status_label"):
-		ui["live_status_label"].text = "🟢 Модель ожидает ваше действие"
-		_set_live_status_color(false)
+		_refresh_idle_status()
 
 func update_character_ui() -> void:
 	var stats_text = ""
@@ -1663,15 +1943,35 @@ func set_ui_locked(locked: bool) -> void:
 	if ui.has("web_search_btn"):
 		ui["web_search_btn"].disabled = locked
 	_update_no_context_btn_ui()
+	_update_temp_context_btn_ui()
 	_sync_compress_button_state()
 
 	if not locked and not is_bg_expanding:
-		ui["live_status_label"].text = "🟢 Модель ожидает ваше действие"
-		_set_live_status_color(false)
+		_refresh_idle_status()
 		ui["live_thinking_toggle_btn"].visible = false
 		ui["live_thinking_box"].visible = false
 
 	refresh_choices()
+
+func begin_live_stream(user_text: String, status_text: String = "") -> void:
+	_live_stream_text = ""
+	_live_stream_status = status_text
+	_live_stream_dirty = false
+	_live_stream_last_render_ms = 0
+	NarrativeManager.begin_live_stream_card(ui, user_text, status_text, story.current_mode, layout.current_font_size)
+
+func set_live_stream_status(status_text: String) -> void:
+	_live_stream_status = status_text
+	if ui.has("live_stream_status_lbl") and ui["live_stream_status_lbl"] is Label and is_instance_valid(ui["live_stream_status_lbl"]):
+		var st_l: Label = ui["live_stream_status_lbl"] as Label
+		st_l.text = status_text
+		st_l.visible = status_text.strip_edges() != ""
+
+func clear_live_stream() -> void:
+	_live_stream_text = ""
+	_live_stream_status = ""
+	_live_stream_dirty = false
+	NarrativeManager.clear_live_stream_card(ui)
 
 func _on_stream_status_changed(status_text: String, elapsed: float, tokens: int) -> void:
 	ui["live_status_label"].text = "%s (⏱️ %.1fs | 🔢 %d tok)" % [status_text, elapsed, tokens]
@@ -1679,13 +1979,19 @@ func _on_stream_status_changed(status_text: String, elapsed: float, tokens: int)
 
 func _on_token_received(delta: String) -> void:
 	if story.current_mode == "chat":
-		ui["narrative_box"].visible = true
-		ui["narrative_box"].append_text(CommonStyle.format_bbcode(delta))
-		NarrativeManager.scroll_to_bottom(ui)
+		if not ui.has("live_stream_body"):
+			begin_live_stream("", "✍️ Ответ...")
+		_live_stream_text += delta
+		_live_stream_dirty = true
+		if _live_stream_last_render_ms == 0:
+			_live_stream_last_render_ms = Time.get_ticks_msec()
+			_live_stream_dirty = false
+			NarrativeManager.update_live_stream_card(ui, _live_stream_text, _live_stream_status, layout.current_font_size, func(_txt: String): show_toast("📋 Код скопирован"))
 
 func _on_thinking_token_received(delta: String) -> void:
 	ui["live_thinking_toggle_btn"].visible = true
 	ui["live_thinking_box"].append_text(delta)
+
 func _on_open_vendors_pressed() -> void:
 	if settings_drawer != null and settings_drawer.is_open:
 		settings_drawer.close()
@@ -1701,6 +2007,8 @@ func _on_open_mcp_pressed() -> void:
 func _on_vendor_applied(vendor: Dictionary, model_name: String) -> void:
 	if settings_drawer != null:
 		settings_drawer.apply_vendor_selection(vendor, model_name)
+	if api.has_method("fetch_active_model_context_limit"):
+		api.fetch_active_model_context_limit(get_tree())
 	update_smartbar_ui()
 	show_toast("🔌 Активен: %s (%s)" % [str(vendor.get("name", "")), api.model_name])
 
@@ -1759,6 +2067,9 @@ func _apply_theme_to_ui() -> void:
 		_update_fast_mode_btn_ui()
 	_update_web_search_btn_ui()
 	_update_no_context_btn_ui()
+	_update_temp_context_btn_ui()
+	_update_bulk_context_buttons_ui()
+	_refresh_idle_status()
 	if layout != null:
 		layout.apply_floating_bar_styles()
 	if layout != null and story != null and quest != null:
