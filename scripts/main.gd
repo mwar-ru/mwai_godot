@@ -39,8 +39,10 @@ var _autosave_timer: Timer = null
 var _cutout_fade_dark_cache: int = -1
 var _bottom_fade_dark_cache: int = -1
 var _last_root_bot_margin: int = 0
-var _pending_kb_scroll_delta: float = 0.0
-var _kb_scroll_apply_scheduled: bool = false
+var _kb_locked_bottom_y: float = -1.0
+var _kb_anim_lock_until_ms: int = 0
+var _kb_applying_scroll: bool = false
+var _last_bot_reserve_h: float = 0.0
 var _last_screen_idx: int = -1
 var _last_screen_dpi: int = -1
 var _screen_check_accum: float = 0.0
@@ -329,16 +331,25 @@ func _bind_events() -> void:
 		var f_vb_w: VScrollBar = ui["feed_vscrollbar"] as VScrollBar
 		if f_vb_w.get_parent() != null:
 			f_vb_w.get_parent().move_child(f_vb_w, f_vb_w.get_parent().get_child_count() - 1)
+		ui["_sync_feed_vbar_cb"] = Callable(self, "_sync_feed_vscrollbar_values")
 		var nat_vb: VScrollBar = m_sc_w.get_v_scroll_bar()
 		if nat_vb != null:
-			nat_vb.value_changed.connect(func(_v: float): _sync_feed_vscrollbar_values())
+			nat_vb.value_changed.connect(func(_v: float):
+				if not _kb_applying_scroll and Time.get_ticks_msec() >= _kb_anim_lock_until_ms:
+					_kb_locked_bottom_y = float(m_sc_w.scroll_vertical) + m_sc_w.size.y - _last_bot_reserve_h
+				_sync_feed_vscrollbar_values()
+			)
 			nat_vb.changed.connect(_sync_feed_vscrollbar_values)
+		m_sc_w.resized.connect(_on_messages_scroll_resized)
 		m_sc_w.visibility_changed.connect(_sync_feed_vscrollbar_values)
 		f_vb_w.value_changed.connect(func(v: float):
 			if _syncing_feed_vbar:
 				return
+			_kb_anim_lock_until_ms = 0
+			ui["_kb_anim_lock_until_ms"] = 0
 			_syncing_feed_vbar = true
 			m_sc_w.scroll_vertical = int(roundf(v))
+			_kb_locked_bottom_y = float(m_sc_w.scroll_vertical) + m_sc_w.size.y - _last_bot_reserve_h
 			_syncing_feed_vbar = false
 		)
 	ui["narrative_box"].meta_clicked.connect(_on_meta_clicked)
@@ -495,6 +506,12 @@ func _process(delta: float) -> void:
 			_last_kb_height = kb_h
 			_update_root_margins()
 			_reposition_open_overlays()
+		if _kb_anim_lock_until_ms > 0:
+			if Time.get_ticks_msec() < _kb_anim_lock_until_ms:
+				_enforce_kb_bottom_anchor()
+			else:
+				_kb_anim_lock_until_ms = 0
+				ui["_kb_anim_lock_until_ms"] = 0
 	else:
 		# На десктопе отслеживаем перенос окна на другой монитор / смену DPI (в т.ч. при одинаковом размере окна)
 		_screen_check_accum += delta
@@ -1556,13 +1573,18 @@ func _update_root_margins() -> void:
 	var actual_bot_m: int = (bot_m if bot_m > 6 else 0) if has_top_sp else bot_m
 	var bot_delta: int = actual_bot_m - _last_root_bot_margin
 	_last_root_bot_margin = actual_bot_m
+	# ДО изменения margin_bottom фиксируем точную нижнюю видимую линию ленты (прямо над панелью ввода/действий)
+	if _has_virtual_keyboard and bot_delta != 0:
+		var now_kb_ms: int = Time.get_ticks_msec()
+		var sc_kb: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+		if sc_kb != null and is_instance_valid(sc_kb) and sc_kb.visible:
+			if now_kb_ms >= _kb_anim_lock_until_ms or _kb_locked_bottom_y < 0.0:
+				_kb_locked_bottom_y = float(sc_kb.scroll_vertical) + sc_kb.size.y - _last_bot_reserve_h
+			_kb_anim_lock_until_ms = now_kb_ms + 360
+			ui["_kb_anim_lock_until_ms"] = _kb_anim_lock_until_ms
+			call_deferred("_apply_kb_bottom_anchor_lock")
 	ui["root_margin"].add_theme_constant_override("margin_top", 0 if use_stage_top else top_m)
 	ui["root_margin"].add_theme_constant_override("margin_bottom", actual_bot_m)
-	if _has_virtual_keyboard and bot_delta != 0:
-		_pending_kb_scroll_delta += float(bot_delta)
-		if not _kb_scroll_apply_scheduled:
-			_kb_scroll_apply_scheduled = true
-			call_deferred("_apply_pending_kb_scroll")
 	if has_top_sp:
 		(ui["top_safe_spacer"] as Control).custom_minimum_size.y = float(top_m) if use_stage_top else 0.0
 	if ui.has("cutout_status_bar"):
@@ -1575,25 +1597,30 @@ func _update_root_margins() -> void:
 		ui["sb_tokens_label"].visible = false
 	call_deferred("_sync_feed_spacers")
 
-func _apply_pending_kb_scroll() -> void:
-	await get_tree().process_frame
-	_kb_scroll_apply_scheduled = false
-	var delta_px: float = _pending_kb_scroll_delta
-	_pending_kb_scroll_delta = 0.0
+func _on_messages_scroll_resized() -> void:
+	if _has_virtual_keyboard and _kb_anim_lock_until_ms > 0 and Time.get_ticks_msec() < _kb_anim_lock_until_ms:
+		_enforce_kb_bottom_anchor()
+
+func _apply_kb_bottom_anchor_lock() -> void:
 	_sync_feed_spacers()
-	if delta_px < -0.5:
-		# При закрытии клавиатуры Android даём контейнеру ещё один кадр на возврат нижнего дока и пересчёт высот
-		await get_tree().process_frame
-		_sync_feed_spacers()
-	if absf(delta_px) < 0.5:
+	_enforce_kb_bottom_anchor()
+
+func _enforce_kb_bottom_anchor() -> void:
+	if _kb_locked_bottom_y < 0.0:
 		return
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
 	if sc == null or not is_instance_valid(sc) or not sc.visible:
 		return
 	var vbar: VScrollBar = sc.get_v_scroll_bar()
-	var max_v: int = int(maxf(0.0, vbar.max_value - vbar.page)) if vbar != null else 1000000
-	var next_v: int = clampi(int(roundf(float(sc.scroll_vertical) + delta_px)), 0, max_v)
-	sc.scroll_vertical = next_v
+	var list: Control = ui.get("messages_list", null) as Control
+	var content_h: float = list.size.y if (list != null and is_instance_valid(list)) else (vbar.max_value if vbar != null else 0.0)
+	var max_f: float = maxf(0.0, content_h - sc.size.y)
+	if vbar != null:
+		max_f = maxf(max_f, maxf(0.0, vbar.max_value - vbar.page))
+	var target_v: int = clampi(int(roundf(_kb_locked_bottom_y - (sc.size.y - _last_bot_reserve_h))), 0, int(roundf(max_f)))
+	_kb_applying_scroll = true
+	sc.scroll_vertical = target_v
+	_kb_applying_scroll = false
 	_sync_feed_vscrollbar_values()
 
 func _sync_feed_vscrollbar_values() -> void:
@@ -1682,6 +1709,7 @@ func _sync_feed_spacers() -> void:
 		var m_sc: ScrollContainer = ui["messages_scroll"] as ScrollContainer
 		m_sc.offset_top = 0.0
 		m_sc.offset_bottom = 0.0
+	_last_bot_reserve_h = bot_reserve_h
 	if ui.has("feed_bottom_spacer") and ui["feed_bottom_spacer"] is Control:
 		(ui["feed_bottom_spacer"] as Control).custom_minimum_size.y = roundf(bot_reserve_h + 14.0)
 
@@ -1702,6 +1730,8 @@ func _sync_feed_spacers() -> void:
 		f_vb.offset_top = roundf(top_open_y + 4.0)
 		f_vb.offset_bottom = -roundf(bot_reserve_h + 4.0)
 		_sync_feed_vscrollbar_values()
+	if _has_virtual_keyboard and _kb_anim_lock_until_ms > 0 and Time.get_ticks_msec() < _kb_anim_lock_until_ms:
+		_enforce_kb_bottom_anchor()
 
 func _schedule_viewport_resize(force: bool = false) -> void:
 	if force:
@@ -1781,6 +1811,20 @@ func _on_calibrate_display_requested() -> void:
 	if scr_dpi <= 48:
 		scr_dpi = 96
 	var scr_scale: float = maxf(1.0, DisplayServer.screen_get_scale(scr))
+	var win_dpi_patched: bool = false
+	if OS.get_name() == "Windows" and not OS.has_feature("editor"):
+		var exe_win: String = OS.get_executable_path().replace("/", "\\")
+		if not exe_win.is_empty():
+			var reg_out: Array = []
+			var rc: int = OS.execute("reg.exe", PackedStringArray([
+				"add",
+				"HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
+				"/v", exe_win,
+				"/t", "REG_SZ",
+				"/d", "~ HIGHDPIAWARE",
+				"/f"
+			]), reg_out, true)
+			win_dpi_patched = (rc == 0)
 	if win != null:
 		win.snap_2d_transforms_to_pixel = true
 		win.snap_2d_vertices_to_pixel = true
@@ -1799,9 +1843,14 @@ func _on_calibrate_display_requested() -> void:
 		settings_drawer.refresh_dynamic_labels()
 		if settings_drawer.is_open:
 			settings_drawer.schedule_rebuild()
-	show_toast("🖥 Дисплей #%d · %dx%d · %d DPI · %d%% — интерфейс адаптирован" % [
-		scr + 1, scr_sz.x, scr_sz.y, scr_dpi, int(roundf(eff_scale * 100.0))
-	])
+	if win_dpi_patched:
+		show_toast("🖥 Windows HIGHDPIAWARE включён (%dx%d · %d DPI) — перезапустите приложение для 100%% чёткости" % [
+			scr_sz.x, scr_sz.y, scr_dpi
+		])
+	else:
+		show_toast("🖥 Дисплей #%d · %dx%d · %d DPI · %d%% — чёткость перекалибрована" % [
+			scr + 1, scr_sz.x, scr_sz.y, scr_dpi, int(roundf(eff_scale * 100.0))
+		])
 
 func _on_top_inset_changed() -> void:
 	_update_root_margins()
@@ -2171,6 +2220,9 @@ func _restore_messages_scroll(target_y: int) -> void:
 		sc.scroll_vertical = maxi(0, target_y)
 
 func append_latest_narrative_entry() -> void:
+	_kb_anim_lock_until_ms = 0
+	_kb_locked_bottom_y = -1.0
+	ui["_kb_anim_lock_until_ms"] = 0
 	var log_arr: Array = story.get_active_log()
 	if log_arr.is_empty():
 		rebuild_narrative()
@@ -2191,6 +2243,9 @@ func append_latest_narrative_entry() -> void:
 	call_deferred("_sync_feed_spacers")
 
 func rebuild_narrative() -> void:
+	_kb_anim_lock_until_ms = 0
+	_kb_locked_bottom_y = -1.0
+	ui["_kb_anim_lock_until_ms"] = 0
 	NarrativeManager.render_messages(
 		ui,
 		story.get_active_log(),

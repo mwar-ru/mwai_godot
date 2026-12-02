@@ -473,7 +473,48 @@ static func _create_delete_icon_button(entry_idx_or_box: Variant, is_user_msg: b
 	)
 	return btn
 
-const INITIAL_TAIL_COUNT: int = 5
+const INITIAL_TAIL_COUNT: int = 8
+
+static func _ensure_sort_children_hook(ui: Dictionary) -> void:
+	if bool(ui.get("_sort_children_hooked", false)):
+		return
+	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
+	if list == null or not is_instance_valid(list):
+		return
+	ui["_sort_children_hooked"] = true
+	list.sort_children.connect(func(): NarrativeManager._on_messages_list_sorted(ui))
+
+static func _on_messages_list_sorted(ui: Dictionary) -> void:
+	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
+	if sc == null or not is_instance_valid(sc) or list == null or not is_instance_valid(list):
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	# 1) Синхронная компенсация высоты в том же кадре ДО отрисовки при фоновой подгрузке старых сообщений сверху
+	if ui.has("_prepend_lock") and ui["_prepend_lock"] is Dictionary:
+		var lk: Dictionary = ui["_prepend_lock"] as Dictionary
+		var new_h: float = list.size.y
+		var last_h: float = float(lk.get("last_h", new_h))
+		var delta_h: float = new_h - last_h
+		lk["last_h"] = new_h
+		if delta_h > 0.5:
+			var vbar: VScrollBar = sc.get_v_scroll_bar()
+			var max_s: float = maxf(0.0, new_h - sc.size.y)
+			if vbar != null:
+				max_s = maxf(max_s, maxf(0.0, vbar.max_value - vbar.page))
+			sc.scroll_vertical = clampi(int(roundf(float(sc.scroll_vertical) + delta_h)), 0, int(roundf(max_s)))
+			if ui.has("_sync_feed_vbar_cb") and ui["_sync_feed_vbar_cb"] is Callable:
+				(ui["_sync_feed_vbar_cb"] as Callable).call()
+		if now_ms >= int(lk.get("until_ms", 0)):
+			ui.erase("_prepend_lock")
+		return
+	# 2) Мгновенная привязка скролла на 0-м кадре при переключении сцен (исключает вспышку верха ленты)
+	if now_ms < int(ui.get("_initial_snap_until_ms", 0)):
+		var anchor_var: Variant = ui.get("last_user_card", null)
+		var anchor: Control = anchor_var as Control if anchor_var is Control else null
+		_apply_smart_scroll(sc, anchor)
+		if ui.has("_sync_feed_vbar_cb") and ui["_sync_feed_vbar_cb"] is Callable:
+			(ui["_sync_feed_vbar_cb"] as Callable).call()
 
 static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, current_font_size: int, on_toggle_think: Callable, on_copy_text: Callable, on_toggle_context: Callable, on_toggle_temp_context: Callable, on_delete_message: Callable) -> Dictionary:
 	var pal: Dictionary = ThemeManager.get_palette()
@@ -749,6 +790,8 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 	var gen: int = int(ui.get("_feed_render_gen", 0)) + 1
 	ui["_feed_render_gen"] = gen
 	ui.erase("_feed_render_job")
+	ui.erase("_prepend_lock")
+	_ensure_sort_children_hook(ui)
 
 	var list: VBoxContainer = ui["messages_list"]
 	var stream_box: RichTextLabel = ui.get("narrative_box", null)
@@ -799,6 +842,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 	if bot_sp != null and bot_sp.get_parent() == list:
 		list.move_child(bot_sp, list.get_child_count() - 1)
 
+	ui["_initial_snap_until_ms"] = Time.get_ticks_msec() + 140
 	smart_scroll(ui)
 
 	if start_idx > 0:
@@ -813,10 +857,8 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 			"on_toggle_context": on_toggle_context,
 			"on_toggle_temp_context": on_toggle_temp_context,
 			"on_delete_message": on_delete_message,
-			"phase": "insert",
-			"prev_max": 0.0,
-			"prev_val": 0.0,
-			"was_at_bottom": true
+			"ready_at_ms": Time.get_ticks_msec() + 180,
+			"cooldown_frames": 0
 		}
 
 static func step_background_render(ui: Dictionary) -> void:
@@ -830,25 +872,18 @@ static func step_background_render(ui: Dictionary) -> void:
 	if int(job.get("gen", -1)) != int(ui.get("_feed_render_gen", -2)):
 		ui.erase("_feed_render_job")
 		return
+	var now_ms: int = Time.get_ticks_msec()
+	# Не вставляем карточки сверху пока идёт начальная привязка скролла или анимация клавиатуры Android
+	if now_ms < int(job.get("ready_at_ms", 0)) or now_ms < int(ui.get("_kb_anim_lock_until_ms", 0)):
+		return
 	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
 	if list == null or not is_instance_valid(list) or sc == null or not is_instance_valid(sc):
 		ui.erase("_feed_render_job")
 		return
-	var vbar: VScrollBar = sc.get_v_scroll_bar()
-	var phase: String = str(job.get("phase", "insert"))
-
-	if phase == "adjust":
-		if vbar != null:
-			if bool(job.get("was_at_bottom", false)):
-				sc.scroll_vertical = int(maxf(0.0, vbar.max_value - vbar.page))
-			else:
-				var added_h: float = maxf(0.0, vbar.max_value - float(job.get("prev_max", vbar.max_value)))
-				sc.scroll_vertical = int(roundf(float(job.get("prev_val", 0.0)) + added_h))
-		if int(job.get("next_idx", -1)) < 0:
-			ui.erase("_feed_render_job")
-			return
-		job["phase"] = "insert"
+	var cd: int = int(job.get("cooldown_frames", 0))
+	if cd > 0:
+		job["cooldown_frames"] = cd - 1
 		return
 
 	var log_arr: Array = job.get("log", [])
@@ -857,15 +892,16 @@ static func step_background_render(ui: Dictionary) -> void:
 		ui.erase("_feed_render_job")
 		return
 
+	_ensure_sort_children_hook(ui)
 	var card_refs: Dictionary = ui.get("msg_card_refs", {})
 	var top_sp: Control = ui.get("feed_top_spacer", null) as Control
 	var insert_at: int = (top_sp.get_index() + 1) if (top_sp != null and top_sp.get_parent() == list) else 0
 
-	var prev_max: float = vbar.max_value if vbar != null else 0.0
-	var prev_val: float = float(sc.scroll_vertical)
-	var was_at_bottom: bool = true
-	if vbar != null:
-		was_at_bottom = (vbar.max_value - vbar.page - vbar.value) <= 28.0
+	# Фиксируем текущую высоту до вставки; _on_messages_list_sorted компенсирует delta_h ДО отрисовки кадра (без скачков и морганий)
+	ui["_prepend_lock"] = {
+		"last_h": list.size.y,
+		"until_ms": now_ms + 90
+	}
 
 	var t0_us: int = Time.get_ticks_usec()
 	var built_count: int = 0
@@ -877,7 +913,7 @@ static func step_background_render(ui: Dictionary) -> void:
 	var cb_tmp: Callable = job.get("on_toggle_temp_context", Callable())
 	var cb_del: Callable = job.get("on_delete_message", Callable())
 
-	while next_idx >= 0 and built_count < 3:
+	while next_idx >= 0 and built_count < 2:
 		var e_var: Variant = log_arr[next_idx]
 		if e_var is Dictionary and not card_refs.has(next_idx):
 			var built: Dictionary = _build_entry_widgets(
@@ -895,16 +931,16 @@ static func step_background_render(ui: Dictionary) -> void:
 				list.move_child(uw, insert_at)
 			built_count += 1
 		next_idx -= 1
-		if Time.get_ticks_usec() - t0_us >= 4000:
+		if Time.get_ticks_usec() - t0_us >= 2200:
 			break
 
 	job["next_idx"] = next_idx
-	job["prev_max"] = prev_max
-	job["prev_val"] = prev_val
-	job["was_at_bottom"] = was_at_bottom
-	job["phase"] = "adjust"
+	job["cooldown_frames"] = 1
+	if next_idx < 0:
+		ui.erase("_feed_render_job")
 
 static func append_entry_cards(ui: Dictionary, log_arr: Array, entry_idx: int, current_mode: String, current_font_size: int, on_toggle_think: Callable, on_copy_text: Callable, on_toggle_context: Callable = Callable(), on_toggle_temp_context: Callable = Callable(), on_delete_message: Callable = Callable()) -> void:
+	ui.erase("_prepend_lock")
 	if not ui.has("messages_list"):
 		if ui.has("narrative_box"):
 			render_log(ui["narrative_box"], log_arr, current_mode, current_font_size)
@@ -1298,6 +1334,7 @@ static func clear_live_stream_card(ui: Dictionary) -> void:
 	ui.erase("live_stream_status_lbl")
 
 static func begin_live_stream_card(ui: Dictionary, user_text: String, status_text: String, current_mode: String, current_font_size: int) -> void:
+	ui.erase("_prepend_lock")
 	clear_live_stream_card(ui)
 	if not ui.has("messages_list"):
 		return
@@ -1381,6 +1418,7 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 	smart_scroll(ui)
 
 static func update_live_stream_card(ui: Dictionary, raw_text: String, status_text: String, current_font_size: int, on_copy_text: Callable = Callable()) -> void:
+	ui.erase("_prepend_lock")
 	if not ui.has("live_stream_body"):
 		return
 	var body_var: Variant = ui["live_stream_body"]

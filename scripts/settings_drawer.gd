@@ -383,8 +383,8 @@ func build_ui() -> void:
 	scale_flow.add_child(reset_scale_btn)
 
 	var cal_btn: Button = Button.new()
-	cal_btn.text = "🖥 Адаптировать под дисплей"
-	cal_btn.tooltip_text = "Определить DPI, разрешение и масштаб текущего дисплея и перекалибровать чёткость шрифтов и пропорции интерфейса"
+	cal_btn.text = "🖥 Исправить чёткость (DPI)"
+	cal_btn.tooltip_text = "Включить нативный 1:1 DPI (на Windows отключает системное размытие HIGHDPIAWARE в реестре пользователя) и перекалибровать шрифты под текущий дисплей"
 	cal_btn.custom_minimum_size = Vector2(0, 30)
 	cal_btn.add_theme_font_size_override("font_size", small_f)
 	CommonStyle.apply_accent_button_style(cal_btn, true, 8, 10, 3)
