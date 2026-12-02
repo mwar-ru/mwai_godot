@@ -31,8 +31,10 @@ static func create_modal_card_style(is_narrow: bool = false) -> StyleBoxFlat:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
 	var pad: int = MODAL_PAD_MOBILE if is_narrow else MODAL_PAD_DESKTOP
+	var bg_c: Color = pal["bg_panel"]
+	var card_bg: Color = Color(bg_c.r, bg_c.g, bg_c.b, 0.92 if dark else 0.95)
 	return CommonStyle.make_flat_stylebox(
-		pal["bg_panel"],
+		card_bg,
 		pal["border"],
 		1,
 		MODAL_CORNER_RADIUS,
@@ -45,8 +47,10 @@ static func create_modal_card_style(is_narrow: bool = false) -> StyleBoxFlat:
 static func create_popup_card_style() -> StyleBoxFlat:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
+	var bg_c: Color = pal["bg_panel"]
+	var pop_bg: Color = Color(bg_c.r, bg_c.g, bg_c.b, 0.92 if dark else 0.95)
 	return CommonStyle.make_flat_stylebox(
-		pal["bg_panel"],
+		pop_bg,
 		pal["border"],
 		1,
 		POPUP_CORNER_RADIUS,

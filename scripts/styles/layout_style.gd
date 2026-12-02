@@ -35,18 +35,18 @@ const BAR_PAD_X: int = 6
 const BAR_PAD_Y: int = 3
 const INPUT_PAD_X: int = 8
 const INPUT_PAD_Y: int = 3
-const FLOAT_PANEL_ALPHA_DARK: float = 0.96
-const FLOAT_PANEL_ALPHA_LIGHT: float = 0.98
+const FLOAT_PANEL_ALPHA_DARK: float = 0.80
+const FLOAT_PANEL_ALPHA_LIGHT: float = 0.84
 
 # --- Верхняя и нижняя подложки (плавный градиент + ослабевающий блюр) ---
-const TOP_FADE_BLUR_PX: float = 7.5              # Сила блюра у верхнего края (0.0 = без блюра)
-const TOP_FADE_FEATHER_PX: float = 22.0          # Плавный заход верхнего блюра на край ленты (px)
-const BOTTOM_FADE_BLUR_PX: float = 7.5           # Сила блюра у нижнего края (0.0 = без блюра)
-const BOTTOM_FADE_FEATHER_PX: float = 28.0       # Плавный заход нижнего блюра на край ленты (px)
-const TOP_FADE_COLOR_DARK: Color = Color(0.03, 0.05, 0.09, 0.82)
-const TOP_FADE_COLOR_LIGHT: Color = Color(0.93, 0.95, 0.98, 0.88)
-const BOTTOM_FADE_COLOR_DARK: Color = Color(0.03, 0.05, 0.09, 0.84)
-const BOTTOM_FADE_COLOR_LIGHT: Color = Color(0.93, 0.95, 0.98, 0.90)
+const TOP_FADE_BLUR_PX: float = 8.5              # Сила блюра у верхнего края (0.0 = без блюра)
+const TOP_FADE_FEATHER_PX: float = 24.0          # Плавный заход верхнего блюра на край ленты (px)
+const BOTTOM_FADE_BLUR_PX: float = 8.5           # Сила блюра у нижнего края (0.0 = без блюра)
+const BOTTOM_FADE_FEATHER_PX: float = 30.0       # Плавный заход нижнего блюра на край ленты (px)
+const TOP_FADE_COLOR_DARK: Color = Color(0.03, 0.05, 0.09, 0.76)
+const TOP_FADE_COLOR_LIGHT: Color = Color(0.93, 0.95, 0.98, 0.82)
+const BOTTOM_FADE_COLOR_DARK: Color = Color(0.03, 0.05, 0.09, 0.78)
+const BOTTOM_FADE_COLOR_LIGHT: Color = Color(0.93, 0.95, 0.98, 0.84)
 
 static func get_mobile_top_panel_height(viewport_h: float) -> float:
 	return clampf(
@@ -92,8 +92,11 @@ static func create_floating_bottom_dock_style() -> StyleBoxFlat:
 
 static func create_compact_input_style(focused: bool = false) -> StyleBoxFlat:
 	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var c_bg: Color = pal["bg_canvas"]
+	var glass_bg: Color = Color(c_bg.r, c_bg.g, c_bg.b, 0.82 if dark else 0.88)
 	var border_c: Color = pal["accent"] if focused else pal["border"]
-	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_canvas"], border_c, 1, 9, INPUT_PAD_X, INPUT_PAD_Y, 0, 0.0)
+	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(glass_bg, border_c, 1, 9, INPUT_PAD_X, INPUT_PAD_Y, 0, 0.0)
 	sb.anti_aliasing = true
 	sb.anti_aliasing_size = 1.0
 	return sb

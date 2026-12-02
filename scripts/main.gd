@@ -168,6 +168,8 @@ func _ready() -> void:
 		settings_drawer.web_search_toggled.connect(_on_web_search_toggled)
 	if settings_drawer.has_signal("top_inset_changed"):
 		settings_drawer.top_inset_changed.connect(_on_top_inset_changed)
+	if settings_drawer.has_signal("calibrate_display_requested"):
+		settings_drawer.calibrate_display_requested.connect(_on_calibrate_display_requested)
 	if settings_drawer.has_signal("install_update_requested"):
 		settings_drawer.install_update_requested.connect(_on_update_now_pressed)
 	if settings_drawer.has_signal("open_last_sandbox_requested"):
@@ -210,7 +212,7 @@ func _ready() -> void:
 	add_child(mcp_agent)
 	mcp_agent.setup(
 		self, ui, api, story, mcp_manager, custom_api_manager, web_search_manager,
-		rebuild_narrative, show_toast, set_ui_locked, _trigger_auto_save, _format_now_timestamp, _stamp_latest_log_entry
+		append_latest_narrative_entry, show_toast, set_ui_locked, _trigger_auto_save, _format_now_timestamp, _stamp_latest_log_entry
 	)
 
 	model_switcher = ModelSwitcherPopup.new()
@@ -275,7 +277,7 @@ func _bind_events() -> void:
 	get_viewport().size_changed.connect(_schedule_viewport_resize.bind(false))
 
 	story.ui_update_requested.connect(func(): update_smartbar_ui(); rebuild_narrative(); _trigger_auto_save())
-	story.story_entry_added.connect(func(): rebuild_narrative(); _trigger_auto_save())
+	story.story_entry_added.connect(func(): append_latest_narrative_entry(); _trigger_auto_save())
 	story.choices_changed.connect(func(): refresh_choices(); _trigger_auto_save())
 
 	story.bg_expansion_state_changed.connect(func(running: bool, msg: String, _tok: int, _elapsed: float):
@@ -508,6 +510,8 @@ func _process(delta: float) -> void:
 				elif sc_idx != _last_screen_idx or sc_dpi != _last_screen_dpi:
 					_last_screen_idx = sc_idx
 					_last_screen_dpi = sc_dpi
+					ThemeManager.recalibrate_fonts_for_display(sc_dpi, maxf(1.0, DisplayServer.screen_get_scale(sc_idx)))
+					_apply_theme_to_ui()
 					if not _is_applying_resize:
 						_schedule_viewport_resize(true)
 
@@ -516,6 +520,8 @@ func _process(delta: float) -> void:
 		if _cutout_clock_accum >= 5.0:
 			_cutout_clock_accum = 0.0
 			_update_cutout_status_bar()
+
+	NarrativeManager.step_background_render(ui)
 
 	if _live_stream_dirty:
 		var now_ms: int = Time.get_ticks_msec()
@@ -910,7 +916,7 @@ func handle_choice(choice_text: String) -> void:
 			ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
 			if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
 			ui["choices_container"].visible = true
-			rebuild_narrative()
+			append_latest_narrative_entry()
 			_trigger_auto_save()
 			return
 
@@ -925,7 +931,7 @@ func handle_choice(choice_text: String) -> void:
 		ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
 		if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
 		ui["choices_container"].visible = true
-		rebuild_narrative()
+		append_latest_narrative_entry()
 		story.check_and_trigger_world_expansion(get_tree())
 		_trigger_auto_save()
 		return
@@ -949,7 +955,7 @@ func handle_choice(choice_text: String) -> void:
 		ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
 		if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
 		ui["choices_container"].visible = true
-		rebuild_narrative()
+		append_latest_narrative_entry()
 		story.check_and_trigger_world_expansion(get_tree())
 		_trigger_auto_save()
 		return
@@ -1022,7 +1028,7 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		if not pc_no_ctx and not pc_tmp_ctx:
 			_recalculate_chat_context_tokens()
 		update_smartbar_ui()
-		rebuild_narrative()
+		append_latest_narrative_entry()
 		set_ui_locked(false)
 		_trigger_auto_save()
 		if story.chat_queue.size() > 0:
@@ -1061,7 +1067,7 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		_trigger_auto_save()
 		return
 
-	rebuild_narrative()
+	append_latest_narrative_entry()
 	set_ui_locked(false)
 	_trigger_auto_save()
 	if story.current_mode == "chat" and story.chat_queue.size() > 0:
@@ -1441,24 +1447,24 @@ func _update_cutout_status_bar() -> void:
 		int(dt.get("day", 1)), int(dt.get("month", 1)),
 		int(dt.get("hour", 0)), int(dt.get("minute", 0))
 	]
+	var bat_info: Dictionary = _get_device_battery_info()
+	var bat_pct: int = int(bat_info.get("pct", -1))
+	var left_str: String = time_str
+	if bat_pct >= 0:
+		var bat_icon: String = "⚡" if bool(bat_info.get("charging", false)) else "🔋"
+		left_str = "%s · %s %d%%" % [time_str, bat_icon, bat_pct]
 	if ui.has("cutout_time_lbl"):
 		var tl: Label = ui["cutout_time_lbl"]
-		tl.text = time_str
+		tl.text = left_str
 		tl.add_theme_color_override("font_color", pal["text"])
 		tl.add_theme_color_override("font_outline_color", outline_c)
 		tl.add_theme_constant_override("outline_size", 2)
 	var mode_tok: int = story.game_tokens if story.current_mode == "game" else story.chat_tokens
 	var ctx_tok: int = story.game_context_tokens if story.current_mode == "game" else story.chat_context_tokens
 	var tok_str: String = _format_tokens_summary(mode_tok, ctx_tok)
-	var bat_info: Dictionary = _get_device_battery_info()
-	var bat_pct: int = int(bat_info.get("pct", -1))
-	var right_str: String = tok_str
-	if bat_pct >= 0:
-		var bat_icon: String = "⚡" if bool(bat_info.get("charging", false)) else "🔋"
-		right_str = "%s %d%% · %s" % [bat_icon, bat_pct, tok_str]
 	if ui.has("cutout_right_lbl"):
 		var rl: Label = ui["cutout_right_lbl"]
-		rl.text = right_str
+		rl.text = tok_str
 		rl.add_theme_color_override("font_color", pal["text"])
 		rl.add_theme_color_override("font_outline_color", outline_c)
 		rl.add_theme_constant_override("outline_size", 2)
@@ -1574,6 +1580,11 @@ func _apply_pending_kb_scroll() -> void:
 	_kb_scroll_apply_scheduled = false
 	var delta_px: float = _pending_kb_scroll_delta
 	_pending_kb_scroll_delta = 0.0
+	_sync_feed_spacers()
+	if delta_px < -0.5:
+		# При закрытии клавиатуры Android даём контейнеру ещё один кадр на возврат нижнего дока и пересчёт высот
+		await get_tree().process_frame
+		_sync_feed_spacers()
 	if absf(delta_px) < 0.5:
 		return
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
@@ -1583,6 +1594,7 @@ func _apply_pending_kb_scroll() -> void:
 	var max_v: int = int(maxf(0.0, vbar.max_value - vbar.page)) if vbar != null else 1000000
 	var next_v: int = clampi(int(roundf(float(sc.scroll_vertical) + delta_px)), 0, max_v)
 	sc.scroll_vertical = next_v
+	_sync_feed_vscrollbar_values()
 
 func _sync_feed_vscrollbar_values() -> void:
 	if not ui.has("messages_scroll") or not ui.has("feed_vscrollbar"):
@@ -1611,19 +1623,18 @@ func _sync_feed_vscrollbar_values() -> void:
 
 func _sync_feed_spacers() -> void:
 	var ls_c: Control = ui.get("left_stage", null) as Control
+	var lv_b: Control = ui.get("left_vbox", null) as Control
+	var lv_sep: float = float(lv_b.get_theme_constant("separation")) if lv_b != null else 4.0
 	var top_open_y: float = 0.0
 	var sb_vis: bool = ui.has("smart_bar_panel") and ui["smart_bar_panel"] is Control and (ui["smart_bar_panel"] as Control).visible
 	if sb_vis:
 		var sb_c: Control = ui["smart_bar_panel"] as Control
-		if ls_c != null and ls_c.size.y > 40.0 and sb_c.size.y > 4.0:
-			var sb_rel_bot: float = (sb_c.global_position.y + sb_c.size.y) - ls_c.global_position.y
-			if sb_rel_bot > 16.0:
-				top_open_y = sb_rel_bot
-		if top_open_y <= 16.0:
-			var top_sp_h: float = 0.0
-			if ui.has("top_safe_spacer") and ui["top_safe_spacer"] is Control:
-				top_sp_h = maxf((ui["top_safe_spacer"] as Control).size.y, (ui["top_safe_spacer"] as Control).custom_minimum_size.y)
-			top_open_y = top_sp_h + maxf(sb_c.size.y, sb_c.get_combined_minimum_size().y) + 4.0
+		var top_sp_h: float = 0.0
+		if ui.has("top_safe_spacer") and ui["top_safe_spacer"] is Control and (ui["top_safe_spacer"] as Control).visible:
+			var ts_ctrl: Control = ui["top_safe_spacer"] as Control
+			top_sp_h = maxf(ts_ctrl.size.y, ts_ctrl.custom_minimum_size.y)
+		var sb_h: float = maxf(sb_c.size.y, sb_c.get_combined_minimum_size().y)
+		top_open_y = top_sp_h + sb_h + (lv_sep if top_sp_h > 0.5 else 0.0)
 	if ui.has("feed_top_spacer") and ui["feed_top_spacer"] is Control:
 		(ui["feed_top_spacer"] as Control).custom_minimum_size.y = roundf(top_open_y + 10.0)
 
@@ -1636,43 +1647,35 @@ func _sync_feed_spacers() -> void:
 			fade_bg.offset_top = 0.0
 			fade_bg.offset_bottom = roundf(top_open_y + LayoutStyle.TOP_FADE_FEATHER_PX)
 
-	var choices_vis: bool = ui.has("choices_scroll") and ui["choices_scroll"] is Control and (ui["choices_scroll"] as Control).visible
-	var dock_h: float = 0.0
-	if ui.has("bottom_dock_panel") and ui["bottom_dock_panel"] is Control and (ui["bottom_dock_panel"] as Control).visible:
-		dock_h = maxf((ui["bottom_dock_panel"] as Control).size.y, (ui["bottom_dock_panel"] as Control).get_combined_minimum_size().y)
-
-	# Определяем верхнюю границу нижних блоков (варианты действий + док ввода) относительно left_stage
-	var lv_b: Control = ui.get("left_vbox", null) as Control
+	# Детерминированно суммируем высоты видимых нижних панелей внутри left_vbox (НИКОГДА не используем запаздывающий global_position.y,
+	# который после скрытия клавиатуры Android временно застревал на высоте клавиатуры и растягивал подложку на пол-экрана!)
 	var pass_b: Control = ui.get("narrative_container", null) as Control
 	var edge_b: Control = ui.get("bottom_edge_spacer", null) as Control
+	var choices_c: Control = ui.get("choices_scroll", null) as Control
 	var any_bot_vis: bool = false
-	var topmost_y: float = 1e9
-	if lv_b != null and ls_c != null:
+	var bot_reserve_h: float = 0.0
+	var vis_bot_count: int = 0
+	if lv_b != null:
 		var after_pass: bool = (pass_b == null)
 		for ch_n in lv_b.get_children():
 			if ch_n == pass_b:
 				after_pass = true
 				continue
-			if not after_pass or ch_n == edge_b:
+			if not after_pass:
 				continue
 			if ch_n is Control and (ch_n as Control).visible:
 				var ch_ctrl: Control = ch_n as Control
-				any_bot_vis = true
-				if ch_ctrl.size.y > 4.0 and ch_ctrl.global_position.y < topmost_y:
-					topmost_y = ch_ctrl.global_position.y
-
-	var bot_reserve_h: float = 0.0
-	if any_bot_vis:
-		var ls_bot_y: float = (ls_c.global_position.y + ls_c.size.y) if ls_c != null else 0.0
-		if ls_c != null and topmost_y < 1e8 and ls_c.size.y > 100.0 and ls_bot_y > topmost_y:
-			bot_reserve_h = ls_bot_y - topmost_y
-		else:
-			var ch_fb: float = 0.0
-			if choices_vis:
-				var ch_c2: Control = ui["choices_scroll"] as Control
-				ch_fb = maxf(ch_c2.size.y, ch_c2.custom_minimum_size.y) + 4.0
-			var edge_h: float = maxf(edge_b.size.y, edge_b.custom_minimum_size.y) if edge_b != null else 2.0
-			bot_reserve_h = dock_h + ch_fb + edge_h + 4.0
+				var ch_h: float = maxf(ch_ctrl.size.y, ch_ctrl.get_combined_minimum_size().y)
+				if ch_ctrl == choices_c and ls_c != null and ls_c.size.y > 120.0:
+					ch_h = minf(ch_h, LayoutStyle.get_choices_max_height(ls_c.size.y))
+				if ch_ctrl != edge_b:
+					any_bot_vis = true
+				bot_reserve_h += ch_h
+				vis_bot_count += 1
+	if vis_bot_count > 1:
+		bot_reserve_h += lv_sep * float(vis_bot_count - 1)
+	if ls_c != null and ls_c.size.y > 160.0:
+		bot_reserve_h = minf(bot_reserve_h, ls_c.size.y * 0.56)
 
 	# Лента ВСЕГДА остаётся на всю высоту left_stage (фоновый слой без резкой обрезки!)
 	if ui.has("messages_scroll") and ui["messages_scroll"] is ScrollContainer:
@@ -1769,6 +1772,36 @@ func _apply_viewport_resize_now(force: bool = false) -> void:
 func _on_ui_scale_changed() -> void:
 	# Объединяем быстрые нажатия +/- в один плавный пересчёт без фризов
 	_schedule_viewport_resize(true)
+
+func _on_calibrate_display_requested() -> void:
+	var win: Window = get_window()
+	var scr: int = win.current_screen if win != null else DisplayServer.SCREEN_PRIMARY
+	var scr_sz: Vector2i = DisplayServer.screen_get_size(scr)
+	var scr_dpi: int = DisplayServer.screen_get_dpi(scr)
+	if scr_dpi <= 48:
+		scr_dpi = 96
+	var scr_scale: float = maxf(1.0, DisplayServer.screen_get_scale(scr))
+	if win != null:
+		win.snap_2d_transforms_to_pixel = true
+		win.snap_2d_vertices_to_pixel = true
+	var is_mob: bool = layout != null and layout.is_mobile_view
+	if is_mob:
+		ThemeManager.set_ui_scale_portrait(1.0)
+	else:
+		ThemeManager.set_ui_scale_landscape(1.0)
+	var eff_scale: float = layout.compute_effective_scale(win, win.size if win != null else scr_sz, is_mob) if layout != null else scr_scale
+	ThemeManager.recalibrate_fonts_for_display(scr_dpi, maxf(scr_scale, eff_scale))
+	_last_screen_idx = scr
+	_last_screen_dpi = scr_dpi
+	_apply_theme_to_ui()
+	_apply_viewport_resize_now(true)
+	if settings_drawer != null:
+		settings_drawer.refresh_dynamic_labels()
+		if settings_drawer.is_open:
+			settings_drawer.schedule_rebuild()
+	show_toast("🖥 Дисплей #%d · %dx%d · %d DPI · %d%% — интерфейс адаптирован" % [
+		scr + 1, scr_sz.x, scr_sz.y, scr_dpi, int(roundf(eff_scale * 100.0))
+	])
 
 func _on_top_inset_changed() -> void:
 	_update_root_margins()
@@ -2137,6 +2170,26 @@ func _restore_messages_scroll(target_y: int) -> void:
 	if is_instance_valid(sc):
 		sc.scroll_vertical = maxi(0, target_y)
 
+func append_latest_narrative_entry() -> void:
+	var log_arr: Array = story.get_active_log()
+	if log_arr.is_empty():
+		rebuild_narrative()
+		return
+	NarrativeManager.append_entry_cards(
+		ui,
+		log_arr,
+		log_arr.size() - 1,
+		story.current_mode,
+		layout.current_font_size,
+		_on_toggle_think_index,
+		func(_txt: String): show_toast("📋 Сообщение скопировано"),
+		_on_toggle_context_index,
+		_on_toggle_temp_context_index,
+		_on_delete_message_index
+	)
+	refresh_choices()
+	call_deferred("_sync_feed_spacers")
+
 func rebuild_narrative() -> void:
 	NarrativeManager.render_messages(
 		ui,
@@ -2156,7 +2209,21 @@ func _on_toggle_think_index(idx: int) -> void:
 	var log_arr: Array = story.get_active_log()
 	if idx >= 0 and idx < log_arr.size():
 		log_arr[idx]["thinking_expanded"] = not bool(log_arr[idx].get("thinking_expanded", false))
-		_rebuild_narrative_preserve_scroll()
+		var updated_in_place: bool = NarrativeManager.rebuild_single_entry_in_place(
+			ui,
+			log_arr,
+			idx,
+			story.current_mode,
+			layout.current_font_size,
+			_on_toggle_think_index,
+			func(_txt: String): show_toast("📋 Сообщение скопировано"),
+			_on_toggle_context_index,
+			_on_toggle_temp_context_index,
+			_on_delete_message_index
+		)
+		if not updated_in_place:
+			_rebuild_narrative_preserve_scroll()
+		call_deferred("_sync_feed_vscrollbar_values")
 		_trigger_auto_save()
 
 func _on_toggle_context_index(idx: int, is_user_msg: bool) -> void:
@@ -2212,14 +2279,17 @@ func _on_delete_message_index(idx: int, is_user_msg: bool) -> void:
 		e.erase("meta")
 		e["assistant_in_context"] = false
 		e["assistant_temp_context"] = false
+	var entry_removed: bool = false
 	if str(e.get("action", "")).strip_edges() == "" and str(e.get("narrative", "")).strip_edges() == "":
 		log_arr.remove_at(idx)
+		entry_removed = true
+	NarrativeManager.remove_entry_part_in_place(ui, idx, is_user_msg, entry_removed)
 	if story.current_mode == "chat":
 		_recalculate_chat_context_tokens()
 		_refresh_context_ui_light()
 	else:
 		update_smartbar_ui()
-	_rebuild_narrative_preserve_scroll()
+	call_deferred("_sync_feed_vscrollbar_values")
 	_trigger_auto_save()
 	show_toast("🗑 Сообщение удалено из истории и контекста")
 

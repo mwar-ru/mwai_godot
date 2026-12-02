@@ -168,6 +168,13 @@ static func build(target: Control) -> Dictionary:
 		left_stage.add_child(feed_vbar)
 		r["feed_vscrollbar"] = feed_vbar
 
+		# Копируем кадр ленты в SCREEN_TEXTURE перед слоями блюра (обеспечивает настоящий frosted blur в OpenGL на ПК так же, как на Android)
+		var blur_copy: BackBufferCopy = BackBufferCopy.new()
+		blur_copy.copy_mode = BackBufferCopy.COPY_MODE_VIEWPORT
+		left_stage.add_child(blur_copy)
+		left_stage.move_child(blur_copy, 1)
+		r["feed_blur_copy"] = blur_copy
+
 		# Плавный градиент + ослабевающий блюр в верхней зоне (от выреза до нижнего края панели статуса модели) поверх ленты, но под left_vbox
 		var cutout_fade_bg: ColorRect = ColorRect.new()
 		cutout_fade_bg.visible = false
@@ -179,7 +186,7 @@ static func build(target: Control) -> Dictionary:
 		cutout_fade_bg.offset_top = 0.0
 		cutout_fade_bg.offset_bottom = 86.0
 		left_stage.add_child(cutout_fade_bg)
-		left_stage.move_child(cutout_fade_bg, 1)
+		left_stage.move_child(cutout_fade_bg, 2)
 		r["cutout_fade_bg"] = cutout_fade_bg
 
 		# Плавный градиент + ослабевающий блюр в нижней зоне (под полем ввода и блоками над ним до нижней границы ленты) поверх ленты, но под left_vbox
@@ -193,7 +200,7 @@ static func build(target: Control) -> Dictionary:
 		bottom_fade_bg.offset_top = -140.0
 		bottom_fade_bg.offset_bottom = 0.0
 		left_stage.add_child(bottom_fade_bg)
-		left_stage.move_child(bottom_fade_bg, 2)
+		left_stage.move_child(bottom_fade_bg, 3)
 		r["bottom_fade_bg"] = bottom_fade_bg
 
 		# Прозрачная прослойка в left_vbox пропускает клики/скролл к ленте и хранит welcome_scroll + sandbox_panel

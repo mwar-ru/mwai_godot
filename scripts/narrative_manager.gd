@@ -195,7 +195,7 @@ static func _style_context_status_button(btn: Button, in_ctx: bool) -> void:
 	btn.add_theme_color_override("font_pressed_color", fg)
 	btn.add_theme_color_override("font_focus_color", fg)
 
-static func _create_context_status_button(in_ctx: bool, font_size: int, entry_idx: int, is_user_msg: bool, on_toggle_context: Callable) -> Button:
+static func _create_context_status_button(in_ctx: bool, font_size: int, entry_idx_or_box: Variant, is_user_msg: bool, on_toggle_context: Callable) -> Button:
 	var btn: Button = Button.new()
 	btn.custom_minimum_size = Vector2(30, 28)
 	btn.size_flags_horizontal = Control.SIZE_SHRINK_END
@@ -205,7 +205,9 @@ static func _create_context_status_button(in_ctx: bool, font_size: int, entry_id
 	_style_context_status_button(btn, in_ctx)
 	btn.pressed.connect(func():
 		if on_toggle_context.is_valid():
-			on_toggle_context.call(entry_idx, is_user_msg)
+			var cur_idx: int = int((entry_idx_or_box as Dictionary).get("i", -1)) if entry_idx_or_box is Dictionary else int(entry_idx_or_box)
+			if cur_idx >= 0:
+				on_toggle_context.call(cur_idx, is_user_msg)
 	)
 	return btn
 
@@ -230,7 +232,7 @@ static func _style_temp_context_button(btn: Button, in_temp: bool) -> void:
 	btn.add_theme_color_override("font_pressed_color", fg)
 	btn.add_theme_color_override("font_focus_color", fg)
 
-static func _create_temp_context_button(in_temp: bool, font_size: int, entry_idx: int, is_user_msg: bool, on_toggle_temp_context: Callable) -> Button:
+static func _create_temp_context_button(in_temp: bool, font_size: int, entry_idx_or_box: Variant, is_user_msg: bool, on_toggle_temp_context: Callable) -> Button:
 	var btn: Button = Button.new()
 	btn.custom_minimum_size = Vector2(30, 28)
 	btn.size_flags_horizontal = Control.SIZE_SHRINK_END
@@ -240,7 +242,9 @@ static func _create_temp_context_button(in_temp: bool, font_size: int, entry_idx
 	_style_temp_context_button(btn, in_temp)
 	btn.pressed.connect(func():
 		if on_toggle_temp_context.is_valid():
-			on_toggle_temp_context.call(entry_idx, is_user_msg)
+			var cur_idx: int = int((entry_idx_or_box as Dictionary).get("i", -1)) if entry_idx_or_box is Dictionary else int(entry_idx_or_box)
+			if cur_idx >= 0:
+				on_toggle_temp_context.call(cur_idx, is_user_msg)
 	)
 	return btn
 
@@ -433,7 +437,7 @@ static func _make_rich_label(bbcode_text: String, font_size: int) -> RichTextLab
 static func _make_message_card_style(is_user: bool) -> StyleBoxFlat:
 	return ChatStyle.create_message_card_style(is_user)
 
-static func _create_delete_icon_button(entry_idx: int, is_user_msg: bool, font_size: int, on_delete: Callable) -> Button:
+static func _create_delete_icon_button(entry_idx_or_box: Variant, is_user_msg: bool, font_size: int, on_delete: Callable) -> Button:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
 	var btn: Button = Button.new()
@@ -463,15 +467,288 @@ static func _create_delete_icon_button(entry_idx: int, is_user_msg: bool, font_s
 	btn.add_theme_color_override("font_pressed_color", err_col)
 	btn.pressed.connect(func():
 		if on_delete.is_valid():
-			on_delete.call(entry_idx, is_user_msg)
+			var cur_idx: int = int((entry_idx_or_box as Dictionary).get("i", -1)) if entry_idx_or_box is Dictionary else int(entry_idx_or_box)
+			if cur_idx >= 0:
+				on_delete.call(cur_idx, is_user_msg)
 	)
 	return btn
+
+const INITIAL_TAIL_COUNT: int = 5
+
+static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, current_font_size: int, on_toggle_think: Callable, on_copy_text: Callable, on_toggle_context: Callable, on_toggle_temp_context: Callable, on_delete_message: Callable) -> Dictionary:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var muted_col: Color = pal["text_muted"]
+	var accent_col: Color = pal["accent"]
+	var idx_box: Dictionary = {"i": idx}
+	var entry_ref: Dictionary = {"idx_box": idx_box, "_entry_ref": e}
+	var user_wrap: MarginContainer = null
+	var asst_wrap: MarginContainer = null
+
+	var action_text: String = str(e.get("action", "")).strip_edges()
+	if action_text != "":
+		var u_in_ctx: bool = bool(e.get("user_in_context", true))
+		var u_in_tmp: bool = bool(e.get("user_temp_context", false))
+		var user_panel: PanelContainer = PanelContainer.new()
+		user_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var u_sb: StyleBoxFlat = _make_message_card_style(true)
+		if current_mode == "chat" and u_in_tmp:
+			var tmp_c_u: Color = Color("#f59e0b") if ThemeManager.is_dark() else Color("#d97706")
+			u_sb.border_color = Color(tmp_c_u.r, tmp_c_u.g, tmp_c_u.b, 0.62)
+		elif current_mode == "chat" and not u_in_ctx:
+			u_sb.border_color = Color(muted_col.r, muted_col.g, muted_col.b, 0.35)
+		user_panel.add_theme_stylebox_override("panel", u_sb)
+
+		var u_vbox: VBoxContainer = VBoxContainer.new()
+		u_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		u_vbox.add_theme_constant_override("separation", 4)
+		var u_bbcode: String = ""
+		if current_mode == "game":
+			u_bbcode = GameStyle.format_player_action(action_text, current_font_size).strip_edges()
+		else:
+			var u_col: String = "#38bdf8" if ThemeManager.is_dark() else "#1d4ed8"
+			u_bbcode = "[color=%s][b]Вы:[/b][/color] %s" % [u_col, CommonStyle.linkify_user_bbcode(action_text)]
+		var u_rtl: RichTextLabel = _make_rich_label(u_bbcode, current_font_size)
+		u_vbox.add_child(u_rtl)
+
+		var u_actions: HFlowContainer = HFlowContainer.new()
+		u_actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		u_actions.add_theme_constant_override("h_separation", 6)
+		u_actions.add_theme_constant_override("v_separation", 4)
+		var u_stats_v: Variant = e.get("user_stats", {})
+		if u_stats_v is Dictionary and int((u_stats_v as Dictionary).get("prompt_tokens", 0)) > 0:
+			var us_d: Dictionary = u_stats_v as Dictionary
+			var p_tot: int = int(us_d.get("prompt_tokens", 0))
+			var p_prev: int = int(us_d.get("prev_context_tokens", 0))
+			var p_msg: int = int(us_d.get("message_tokens", 0))
+			var u_tok_lbl: Label = Label.new()
+			u_tok_lbl.text = "📥 %d tok (%d + %d)" % [p_tot, p_prev, p_msg]
+			u_tok_lbl.tooltip_text = "Ушло в ИИ: %d tok = %d (старый контекст) + %d (это сообщение)" % [p_tot, p_prev, p_msg]
+			u_tok_lbl.add_theme_color_override("font_color", muted_col)
+			u_tok_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.82))))
+			u_tok_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			u_tok_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			u_actions.add_child(u_tok_lbl)
+		else:
+			var u_spacer: Control = Control.new()
+			u_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			u_actions.add_child(u_spacer)
+		var u_ts: String = str(e.get("user_timestamp", e.get("timestamp", ""))).strip_edges()
+		if u_ts != "":
+			var u_ts_lbl: Label = Label.new()
+			u_ts_lbl.text = u_ts
+			u_ts_lbl.add_theme_color_override("font_color", muted_col)
+			u_ts_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.84))))
+			u_ts_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			u_actions.add_child(u_ts_lbl)
+		entry_ref["user_panel"] = user_panel
+		if current_mode == "chat":
+			var u_ctx_b: Button = _create_context_status_button(u_in_ctx, current_font_size, idx_box, true, on_toggle_context)
+			var u_tmp_b: Button = _create_temp_context_button(u_in_tmp, current_font_size, idx_box, true, on_toggle_temp_context)
+			entry_ref["user_ctx_btn"] = u_ctx_b
+			entry_ref["user_tmp_btn"] = u_tmp_b
+			u_actions.add_child(u_ctx_b)
+			u_actions.add_child(u_tmp_b)
+		u_actions.add_child(_create_copy_icon_button(action_text, on_copy_text))
+		if on_delete_message.is_valid():
+			u_actions.add_child(_create_delete_icon_button(idx_box, true, current_font_size, on_delete_message))
+		u_vbox.add_child(u_actions)
+
+		user_panel.add_child(u_vbox)
+		user_wrap = MarginContainer.new()
+		user_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		user_wrap.add_theme_constant_override("margin_left", 18)
+		user_wrap.add_theme_constant_override("margin_right", 0)
+		user_wrap.add_child(user_panel)
+		entry_ref["user_wrap"] = user_wrap
+
+	var raw_narrative: String = str(e.get("narrative", "")).strip_edges()
+	if raw_narrative != "":
+		var a_in_ctx: bool = bool(e.get("assistant_in_context", true))
+		var a_in_tmp: bool = bool(e.get("assistant_temp_context", false))
+		var is_summary_card: bool = bool(e.get("is_summary", false))
+		var asst_panel: PanelContainer = PanelContainer.new()
+		asst_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var a_sb: StyleBoxFlat = _make_message_card_style(false)
+		if is_summary_card:
+			a_sb.border_color = Color(accent_col.r, accent_col.g, accent_col.b, 0.55)
+		elif current_mode == "chat" and a_in_tmp:
+			var tmp_c_a: Color = Color("#f59e0b") if ThemeManager.is_dark() else Color("#d97706")
+			a_sb.border_color = Color(tmp_c_a.r, tmp_c_a.g, tmp_c_a.b, 0.62)
+		elif current_mode == "chat" and not a_in_ctx:
+			a_sb.border_color = Color(muted_col.r, muted_col.g, muted_col.b, 0.30)
+		asst_panel.add_theme_stylebox_override("panel", a_sb)
+
+		var a_vbox: VBoxContainer = VBoxContainer.new()
+		a_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		a_vbox.add_theme_constant_override("separation", 6)
+
+		var mcp_calls_var: Variant = e.get("mcp_calls", [])
+		if mcp_calls_var is Array and (mcp_calls_var as Array).size() > 0:
+			var mcp_vbox: VBoxContainer = VBoxContainer.new()
+			mcp_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			mcp_vbox.add_theme_constant_override("separation", 6)
+			for mc_var in (mcp_calls_var as Array):
+				if mc_var is Dictionary:
+					mcp_vbox.add_child(_create_mcp_trace_card(mc_var as Dictionary, current_font_size, on_copy_text))
+			if mcp_vbox.get_child_count() > 0:
+				a_vbox.add_child(mcp_vbox)
+
+		var full_asst_ctx: String = build_entry_full_context(e, false)
+		if current_mode == "chat":
+			var hdr_row: HFlowContainer = HFlowContainer.new()
+			hdr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			hdr_row.add_theme_constant_override("h_separation", 6)
+			hdr_row.add_theme_constant_override("v_separation", 4)
+			var hdr_bb: String = "[color=#%s][b]🗜️ Сжатый контекст[/b][/color]" % accent_col.to_html(false) if is_summary_card else ChatStyle.format_assistant_header(current_font_size).strip_edges()
+			var hdr_rtl: RichTextLabel = _make_rich_label(hdr_bb, current_font_size)
+			hdr_rtl.autowrap_mode = TextServer.AUTOWRAP_OFF
+			hdr_row.add_child(hdr_rtl)
+			entry_ref["asst_panel"] = asst_panel
+			var a_ctx_b: Button = _create_context_status_button(a_in_ctx, current_font_size, idx_box, false, on_toggle_context)
+			var a_tmp_b: Button = _create_temp_context_button(a_in_tmp, current_font_size, idx_box, false, on_toggle_temp_context)
+			entry_ref["asst_ctx_btn"] = a_ctx_b
+			entry_ref["asst_tmp_btn"] = a_tmp_b
+			hdr_row.add_child(a_ctx_b)
+			hdr_row.add_child(a_tmp_b)
+			hdr_row.add_child(_create_copy_context_button(full_asst_ctx, current_font_size, on_copy_text))
+			hdr_row.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
+			if on_delete_message.is_valid():
+				hdr_row.add_child(_create_delete_icon_button(idx_box, false, current_font_size, on_delete_message))
+			a_vbox.add_child(hdr_row)
+			var segments: Array[Dictionary] = _split_markdown_segments(raw_narrative)
+			for seg in segments:
+				if str(seg.get("type", "prose")) == "code":
+					a_vbox.add_child(_create_code_block_panel(str(seg.get("content", "")), str(seg.get("lang", "")), current_font_size, on_copy_text))
+				else:
+					var prose_txt: String = str(seg.get("content", "")).strip_edges()
+					if prose_txt != "":
+						a_vbox.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(prose_txt, current_font_size), current_font_size))
+		else:
+			var g_hdr: HBoxContainer = HBoxContainer.new()
+			g_hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			g_hdr.add_theme_constant_override("separation", 6)
+			var g_sp: Control = Control.new()
+			g_sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			g_hdr.add_child(g_sp)
+			g_hdr.add_child(_create_copy_context_button(full_asst_ctx, current_font_size, on_copy_text))
+			g_hdr.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
+			if on_delete_message.is_valid():
+				g_hdr.add_child(_create_delete_icon_button(idx_box, false, current_font_size, on_delete_message))
+			a_vbox.add_child(g_hdr)
+			var formatted_narrative: String = CommonStyle.format_bbcode(raw_narrative)
+			var a_rtl: RichTextLabel = _make_rich_label(formatted_narrative, current_font_size)
+			a_vbox.add_child(a_rtl)
+
+		if mcp_calls_var is Array and (mcp_calls_var as Array).size() > 0:
+			var web_srcs: Array[Dictionary] = _extract_web_sources(mcp_calls_var as Array)
+			if not web_srcs.is_empty():
+				a_vbox.add_child(_create_web_sources_panel(web_srcs, current_font_size))
+
+		var saved_model: String = str(e.get("model", ""))
+		var saved_addr: String = str(e.get("address", ""))
+		var addr_badge: String = (" (" + saved_addr + ")") if saved_addr != "" else ""
+		var meta_line: String = ""
+		var stats_var: Variant = e.get("stats", {})
+		var thinking_str: String = str(e.get("thinking", "")).strip_edges()
+
+		if stats_var is Dictionary and (stats_var as Dictionary).size() > 0:
+			var st: Dictionary = stats_var
+			var st_cont: int = int(st.get("content_tokens", 0))
+			var st_th: int = int(st.get("thinking_tokens", 0))
+			var st_tot: int = int(st.get("total_tokens", st_cont + st_th))
+			var st_time: float = float(st.get("total_time", st.get("content_time", 0.0)))
+			var st_steps: int = int(st.get("agent_steps", 1))
+			var tok_part: String = "%d tok (ответ %d + мысли %d)" % [st_tot, st_cont, st_th] if st_th > 0 else "%d tok" % st_tot
+			var step_part: String = (" · %d ш." % st_steps) if st_steps > 1 else ""
+			meta_line = "🤖 %s%s | ⏱️ %.1fs | 🔢 %s%s" % [
+				saved_model,
+				addr_badge,
+				st_time,
+				tok_part,
+				step_part
+			]
+		elif str(e.get("meta", "")) != "":
+			meta_line = str(e.get("meta", ""))
+
+		var msg_ts: String = str(e.get("timestamp", "")).strip_edges()
+		if meta_line != "" or thinking_str != "" or msg_ts != "":
+			var footer_row: HBoxContainer = HBoxContainer.new()
+			footer_row.add_theme_constant_override("separation", 8)
+			if meta_line != "":
+				var meta_lbl: Label = Label.new()
+				meta_lbl.text = meta_line
+				meta_lbl.add_theme_color_override("font_color", muted_col)
+				meta_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.86))))
+				meta_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				meta_lbl.custom_minimum_size = Vector2(0, 0)
+				meta_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				footer_row.add_child(meta_lbl)
+			else:
+				var f_spacer: Control = Control.new()
+				f_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				footer_row.add_child(f_spacer)
+
+			if thinking_str != "":
+				var expanded: bool = bool(e.get("thinking_expanded", false))
+				var th_btn: Button = Button.new()
+				var th_tok: int = int((stats_var as Dictionary).get("thinking_tokens", 0)) if stats_var is Dictionary else 0
+				var th_time: float = float((stats_var as Dictionary).get("thinking_time", 0.0)) if stats_var is Dictionary else 0.0
+				th_btn.text = ("▲ Скрыть мысли" if expanded else "▼ Мысли (%.1fs · %d tok)" % [th_time, th_tok])
+				th_btn.flat = true
+				th_btn.focus_mode = Control.FOCUS_NONE
+				th_btn.add_theme_color_override("font_color", accent_col)
+				th_btn.add_theme_color_override("font_hover_color", accent_col)
+				th_btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.86))))
+				th_btn.pressed.connect(func():
+					if on_toggle_think.is_valid():
+						var cur_i: int = int(idx_box.get("i", -1))
+						if cur_i >= 0:
+							on_toggle_think.call(cur_i)
+				)
+				footer_row.add_child(th_btn)
+
+			if msg_ts != "":
+				var ts_lbl: Label = Label.new()
+				ts_lbl.text = msg_ts
+				ts_lbl.add_theme_color_override("font_color", muted_col)
+				ts_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.86))))
+				ts_lbl.size_flags_horizontal = Control.SIZE_SHRINK_END
+				ts_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+				footer_row.add_child(ts_lbl)
+
+			a_vbox.add_child(footer_row)
+
+		if thinking_str != "" and bool(e.get("thinking_expanded", false)):
+			var th_panel: PanelContainer = PanelContainer.new()
+			var th_sb: StyleBoxFlat = _make_message_card_style(true)
+			th_panel.add_theme_stylebox_override("panel", th_sb)
+			var th_col_hex: String = "#94a3b8" if ThemeManager.is_dark() else "#475569"
+			var th_rtl: RichTextLabel = _make_rich_label(
+				"[color=%s]💭 Ход мыслей:\n%s[/color]" % [th_col_hex, CommonStyle.escape_bbcode(thinking_str)],
+				maxi(13, int(roundf(float(current_font_size) * 0.90)))
+			)
+			th_panel.add_child(th_rtl)
+			a_vbox.add_child(th_panel)
+
+		asst_panel.add_child(a_vbox)
+		asst_wrap = MarginContainer.new()
+		asst_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		asst_wrap.add_theme_constant_override("margin_left", 0)
+		asst_wrap.add_theme_constant_override("margin_right", 6)
+		asst_wrap.add_child(asst_panel)
+		entry_ref["asst_wrap"] = asst_wrap
+
+	return {"user_wrap": user_wrap, "asst_wrap": asst_wrap, "ref": entry_ref}
 
 static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String, current_font_size: int, on_toggle_think: Callable, on_copy_text: Callable, on_toggle_context: Callable = Callable(), on_toggle_temp_context: Callable = Callable(), on_delete_message: Callable = Callable()) -> void:
 	if not ui.has("messages_list"):
 		if ui.has("narrative_box"):
 			render_log(ui["narrative_box"], log_arr, current_mode, current_font_size)
 		return
+
+	var gen: int = int(ui.get("_feed_render_gen", 0)) + 1
+	ui["_feed_render_gen"] = gen
+	ui.erase("_feed_render_job")
 
 	var list: VBoxContainer = ui["messages_list"]
 	var stream_box: RichTextLabel = ui.get("narrative_box", null)
@@ -488,274 +765,31 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 		stream_box.clear()
 		stream_box.visible = false
 
-	var pal: Dictionary = ThemeManager.get_palette()
-	var muted_col: Color = pal["text_muted"]
-	var accent_col: Color = pal["accent"]
 	var last_user_card: Control = null
 	var card_refs: Dictionary = {}
 	ui["msg_card_refs"] = card_refs
 
-	for i in range(log_arr.size()):
+	# Мгновенный рендер видимого хвоста (последние INITIAL_TAIL_COUNT записей),
+	# а всё, что выше экрана, плавно дорендеривается в фоне через step_background_render()
+	var total: int = log_arr.size()
+	var start_idx: int = maxi(0, total - INITIAL_TAIL_COUNT)
+
+	for i in range(start_idx, total):
 		var entry_var: Variant = log_arr[i]
 		if not (entry_var is Dictionary):
 			continue
-		var e: Dictionary = entry_var
-		var entry_ref: Dictionary = {}
-		card_refs[i] = entry_ref
-
-		var action_text: String = str(e.get("action", "")).strip_edges()
-		if action_text != "":
-			var u_in_ctx: bool = bool(e.get("user_in_context", true))
-			var u_in_tmp: bool = bool(e.get("user_temp_context", false))
-			var user_panel: PanelContainer = PanelContainer.new()
-			user_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			var u_sb: StyleBoxFlat = _make_message_card_style(true)
-			if current_mode == "chat" and u_in_tmp:
-				var tmp_c_u: Color = Color("#f59e0b") if ThemeManager.is_dark() else Color("#d97706")
-				u_sb.border_color = Color(tmp_c_u.r, tmp_c_u.g, tmp_c_u.b, 0.62)
-			elif current_mode == "chat" and not u_in_ctx:
-				u_sb.border_color = Color(muted_col.r, muted_col.g, muted_col.b, 0.35)
-			user_panel.add_theme_stylebox_override("panel", u_sb)
-
-			var u_vbox: VBoxContainer = VBoxContainer.new()
-			u_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			u_vbox.add_theme_constant_override("separation", 4)
-			var u_bbcode: String = ""
-			if current_mode == "game":
-				u_bbcode = GameStyle.format_player_action(action_text, current_font_size).strip_edges()
-			else:
-				var u_col: String = "#38bdf8" if ThemeManager.is_dark() else "#1d4ed8"
-				u_bbcode = "[color=%s][b]Вы:[/b][/color] %s" % [u_col, CommonStyle.linkify_user_bbcode(action_text)]
-			var u_rtl: RichTextLabel = _make_rich_label(u_bbcode, current_font_size)
-			u_vbox.add_child(u_rtl)
-
-			var u_actions: HFlowContainer = HFlowContainer.new()
-			u_actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			u_actions.add_theme_constant_override("h_separation", 6)
-			u_actions.add_theme_constant_override("v_separation", 4)
-			var u_stats_v: Variant = e.get("user_stats", {})
-			if u_stats_v is Dictionary and int((u_stats_v as Dictionary).get("prompt_tokens", 0)) > 0:
-				var us_d: Dictionary = u_stats_v as Dictionary
-				var p_tot: int = int(us_d.get("prompt_tokens", 0))
-				var p_prev: int = int(us_d.get("prev_context_tokens", 0))
-				var p_msg: int = int(us_d.get("message_tokens", 0))
-				var u_tok_lbl: Label = Label.new()
-				u_tok_lbl.text = "📥 %d tok (%d + %d)" % [p_tot, p_prev, p_msg]
-				u_tok_lbl.tooltip_text = "Ушло в ИИ: %d tok = %d (старый контекст) + %d (это сообщение)" % [p_tot, p_prev, p_msg]
-				u_tok_lbl.add_theme_color_override("font_color", muted_col)
-				u_tok_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.82))))
-				u_tok_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				u_tok_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-				u_actions.add_child(u_tok_lbl)
-			else:
-				var u_spacer: Control = Control.new()
-				u_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				u_actions.add_child(u_spacer)
-			var u_ts: String = str(e.get("user_timestamp", e.get("timestamp", ""))).strip_edges()
-			if u_ts != "":
-				var u_ts_lbl: Label = Label.new()
-				u_ts_lbl.text = u_ts
-				u_ts_lbl.add_theme_color_override("font_color", muted_col)
-				u_ts_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.84))))
-				u_ts_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-				u_actions.add_child(u_ts_lbl)
-			entry_ref["user_panel"] = user_panel
-			if current_mode == "chat":
-				var u_ctx_b: Button = _create_context_status_button(u_in_ctx, current_font_size, i, true, on_toggle_context)
-				var u_tmp_b: Button = _create_temp_context_button(u_in_tmp, current_font_size, i, true, on_toggle_temp_context)
-				entry_ref["user_ctx_btn"] = u_ctx_b
-				entry_ref["user_tmp_btn"] = u_tmp_b
-				u_actions.add_child(u_ctx_b)
-				u_actions.add_child(u_tmp_b)
-			u_actions.add_child(_create_copy_icon_button(action_text, on_copy_text))
-			if on_delete_message.is_valid():
-				u_actions.add_child(_create_delete_icon_button(i, true, current_font_size, on_delete_message))
-			u_vbox.add_child(u_actions)
-
-			user_panel.add_child(u_vbox)
-			var user_wrap: MarginContainer = MarginContainer.new()
-			user_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			user_wrap.add_theme_constant_override("margin_left", 18)
-			user_wrap.add_theme_constant_override("margin_right", 0)
-			user_wrap.add_child(user_panel)
-			list.add_child(user_wrap)
-			last_user_card = user_wrap
-
-		var raw_narrative: String = str(e.get("narrative", "")).strip_edges()
-		if raw_narrative != "":
-			var a_in_ctx: bool = bool(e.get("assistant_in_context", true))
-			var a_in_tmp: bool = bool(e.get("assistant_temp_context", false))
-			var is_summary_card: bool = bool(e.get("is_summary", false))
-			var asst_panel: PanelContainer = PanelContainer.new()
-			asst_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			var a_sb: StyleBoxFlat = _make_message_card_style(false)
-			if is_summary_card:
-				a_sb.border_color = Color(accent_col.r, accent_col.g, accent_col.b, 0.55)
-			elif current_mode == "chat" and a_in_tmp:
-				var tmp_c_a: Color = Color("#f59e0b") if ThemeManager.is_dark() else Color("#d97706")
-				a_sb.border_color = Color(tmp_c_a.r, tmp_c_a.g, tmp_c_a.b, 0.62)
-			elif current_mode == "chat" and not a_in_ctx:
-				a_sb.border_color = Color(muted_col.r, muted_col.g, muted_col.b, 0.30)
-			asst_panel.add_theme_stylebox_override("panel", a_sb)
-
-			var a_vbox: VBoxContainer = VBoxContainer.new()
-			a_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			a_vbox.add_theme_constant_override("separation", 6)
-
-			var mcp_calls_var: Variant = e.get("mcp_calls", [])
-			if mcp_calls_var is Array and (mcp_calls_var as Array).size() > 0:
-				var mcp_vbox: VBoxContainer = VBoxContainer.new()
-				mcp_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				mcp_vbox.add_theme_constant_override("separation", 6)
-				for mc_var in (mcp_calls_var as Array):
-					if mc_var is Dictionary:
-						mcp_vbox.add_child(_create_mcp_trace_card(mc_var as Dictionary, current_font_size, on_copy_text))
-				if mcp_vbox.get_child_count() > 0:
-					a_vbox.add_child(mcp_vbox)
-
-			var full_asst_ctx: String = build_entry_full_context(e, false)
-			if current_mode == "chat":
-				var hdr_row: HFlowContainer = HFlowContainer.new()
-				hdr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				hdr_row.add_theme_constant_override("h_separation", 6)
-				hdr_row.add_theme_constant_override("v_separation", 4)
-				var hdr_bb: String = "[color=#%s][b]🗜️ Сжатый контекст[/b][/color]" % accent_col.to_html(false) if is_summary_card else ChatStyle.format_assistant_header(current_font_size).strip_edges()
-				var hdr_rtl: RichTextLabel = _make_rich_label(hdr_bb, current_font_size)
-				hdr_rtl.autowrap_mode = TextServer.AUTOWRAP_OFF
-				hdr_row.add_child(hdr_rtl)
-				entry_ref["asst_panel"] = asst_panel
-				var a_ctx_b: Button = _create_context_status_button(a_in_ctx, current_font_size, i, false, on_toggle_context)
-				var a_tmp_b: Button = _create_temp_context_button(a_in_tmp, current_font_size, i, false, on_toggle_temp_context)
-				entry_ref["asst_ctx_btn"] = a_ctx_b
-				entry_ref["asst_tmp_btn"] = a_tmp_b
-				hdr_row.add_child(a_ctx_b)
-				hdr_row.add_child(a_tmp_b)
-				hdr_row.add_child(_create_copy_context_button(full_asst_ctx, current_font_size, on_copy_text))
-				hdr_row.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
-				if on_delete_message.is_valid():
-					hdr_row.add_child(_create_delete_icon_button(i, false, current_font_size, on_delete_message))
-				a_vbox.add_child(hdr_row)
-				var segments: Array[Dictionary] = _split_markdown_segments(raw_narrative)
-				for seg in segments:
-					if str(seg.get("type", "prose")) == "code":
-						a_vbox.add_child(_create_code_block_panel(str(seg.get("content", "")), str(seg.get("lang", "")), current_font_size, on_copy_text))
-					else:
-						var prose_txt: String = str(seg.get("content", "")).strip_edges()
-						if prose_txt != "":
-							a_vbox.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(prose_txt, current_font_size), current_font_size))
-			else:
-				var g_hdr: HBoxContainer = HBoxContainer.new()
-				g_hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				g_hdr.add_theme_constant_override("separation", 6)
-				var g_sp: Control = Control.new()
-				g_sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				g_hdr.add_child(g_sp)
-				g_hdr.add_child(_create_copy_context_button(full_asst_ctx, current_font_size, on_copy_text))
-				g_hdr.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
-				if on_delete_message.is_valid():
-					g_hdr.add_child(_create_delete_icon_button(i, false, current_font_size, on_delete_message))
-				a_vbox.add_child(g_hdr)
-				var formatted_narrative: String = CommonStyle.format_bbcode(raw_narrative)
-				var a_rtl: RichTextLabel = _make_rich_label(formatted_narrative, current_font_size)
-				a_vbox.add_child(a_rtl)
-
-			if mcp_calls_var is Array and (mcp_calls_var as Array).size() > 0:
-				var web_srcs: Array[Dictionary] = _extract_web_sources(mcp_calls_var as Array)
-				if not web_srcs.is_empty():
-					a_vbox.add_child(_create_web_sources_panel(web_srcs, current_font_size))
-
-			var saved_model: String = str(e.get("model", ""))
-			var saved_addr: String = str(e.get("address", ""))
-			var addr_badge: String = (" (" + saved_addr + ")") if saved_addr != "" else ""
-			var meta_line: String = ""
-			var stats_var: Variant = e.get("stats", {})
-			var thinking_str: String = str(e.get("thinking", "")).strip_edges()
-
-			if stats_var is Dictionary and (stats_var as Dictionary).size() > 0:
-				var st: Dictionary = stats_var
-				var st_cont: int = int(st.get("content_tokens", 0))
-				var st_th: int = int(st.get("thinking_tokens", 0))
-				var st_tot: int = int(st.get("total_tokens", st_cont + st_th))
-				var st_time: float = float(st.get("total_time", st.get("content_time", 0.0)))
-				var st_steps: int = int(st.get("agent_steps", 1))
-				var tok_part: String = "%d tok (ответ %d + мысли %d)" % [st_tot, st_cont, st_th] if st_th > 0 else "%d tok" % st_tot
-				var step_part: String = (" · %d ш." % st_steps) if st_steps > 1 else ""
-				meta_line = "🤖 %s%s | ⏱️ %.1fs | 🔢 %s%s" % [
-					saved_model,
-					addr_badge,
-					st_time,
-					tok_part,
-					step_part
-				]
-			elif str(e.get("meta", "")) != "":
-				meta_line = str(e.get("meta", ""))
-
-			var msg_ts: String = str(e.get("timestamp", "")).strip_edges()
-			if meta_line != "" or thinking_str != "" or msg_ts != "":
-				var footer_row: HBoxContainer = HBoxContainer.new()
-				footer_row.add_theme_constant_override("separation", 8)
-				if meta_line != "":
-					var meta_lbl: Label = Label.new()
-					meta_lbl.text = meta_line
-					meta_lbl.add_theme_color_override("font_color", muted_col)
-					meta_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.86))))
-					meta_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-					meta_lbl.custom_minimum_size = Vector2(0, 0)
-					meta_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-					footer_row.add_child(meta_lbl)
-				else:
-					var f_spacer: Control = Control.new()
-					f_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-					footer_row.add_child(f_spacer)
-
-				if thinking_str != "":
-					var expanded: bool = bool(e.get("thinking_expanded", false))
-					var th_btn: Button = Button.new()
-					var th_tok: int = int((stats_var as Dictionary).get("thinking_tokens", 0)) if stats_var is Dictionary else 0
-					var th_time: float = float((stats_var as Dictionary).get("thinking_time", 0.0)) if stats_var is Dictionary else 0.0
-					th_btn.text = ("▲ Скрыть мысли" if expanded else "▼ Мысли (%.1fs · %d tok)" % [th_time, th_tok])
-					th_btn.flat = true
-					th_btn.focus_mode = Control.FOCUS_NONE
-					th_btn.add_theme_color_override("font_color", accent_col)
-					th_btn.add_theme_color_override("font_hover_color", accent_col)
-					th_btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.86))))
-					var idx_capture: int = i
-					th_btn.pressed.connect(func():
-						if on_toggle_think.is_valid():
-							on_toggle_think.call(idx_capture)
-					)
-					footer_row.add_child(th_btn)
-
-				if msg_ts != "":
-					var ts_lbl: Label = Label.new()
-					ts_lbl.text = msg_ts
-					ts_lbl.add_theme_color_override("font_color", muted_col)
-					ts_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.86))))
-					ts_lbl.size_flags_horizontal = Control.SIZE_SHRINK_END
-					ts_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-					footer_row.add_child(ts_lbl)
-
-				a_vbox.add_child(footer_row)
-
-			if thinking_str != "" and bool(e.get("thinking_expanded", false)):
-				var th_panel: PanelContainer = PanelContainer.new()
-				var th_sb: StyleBoxFlat = _make_message_card_style(true)
-				th_panel.add_theme_stylebox_override("panel", th_sb)
-				var th_col_hex: String = "#94a3b8" if ThemeManager.is_dark() else "#475569"
-				var th_rtl: RichTextLabel = _make_rich_label(
-					"[color=%s]💭 Ход мыслей:\n%s[/color]" % [th_col_hex, CommonStyle.escape_bbcode(thinking_str)],
-					maxi(13, int(roundf(float(current_font_size) * 0.90)))
-				)
-				th_panel.add_child(th_rtl)
-				a_vbox.add_child(th_panel)
-
-			asst_panel.add_child(a_vbox)
-			var asst_wrap: MarginContainer = MarginContainer.new()
-			asst_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			asst_wrap.add_theme_constant_override("margin_left", 0)
-			asst_wrap.add_theme_constant_override("margin_right", 6)
-			asst_wrap.add_child(asst_panel)
-			list.add_child(asst_wrap)
+		var built: Dictionary = _build_entry_widgets(
+			entry_var as Dictionary, i, current_mode, current_font_size,
+			on_toggle_think, on_copy_text, on_toggle_context, on_toggle_temp_context, on_delete_message
+		)
+		card_refs[i] = built["ref"]
+		var uw: Control = built.get("user_wrap", null) as Control
+		var aw: Control = built.get("asst_wrap", null) as Control
+		if uw != null:
+			list.add_child(uw)
+			last_user_card = uw
+		if aw != null:
+			list.add_child(aw)
 
 	ui["last_user_card"] = last_user_card
 	if top_sp != null and top_sp.get_parent() == list:
@@ -766,6 +800,255 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 		list.move_child(bot_sp, list.get_child_count() - 1)
 
 	smart_scroll(ui)
+
+	if start_idx > 0:
+		ui["_feed_render_job"] = {
+			"gen": gen,
+			"log": log_arr,
+			"next_idx": start_idx - 1,
+			"mode": current_mode,
+			"font_size": current_font_size,
+			"on_toggle_think": on_toggle_think,
+			"on_copy_text": on_copy_text,
+			"on_toggle_context": on_toggle_context,
+			"on_toggle_temp_context": on_toggle_temp_context,
+			"on_delete_message": on_delete_message,
+			"phase": "insert",
+			"prev_max": 0.0,
+			"prev_val": 0.0,
+			"was_at_bottom": true
+		}
+
+static func step_background_render(ui: Dictionary) -> void:
+	if not ui.has("_feed_render_job"):
+		return
+	var job_var: Variant = ui["_feed_render_job"]
+	if not (job_var is Dictionary):
+		ui.erase("_feed_render_job")
+		return
+	var job: Dictionary = job_var as Dictionary
+	if int(job.get("gen", -1)) != int(ui.get("_feed_render_gen", -2)):
+		ui.erase("_feed_render_job")
+		return
+	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
+	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+	if list == null or not is_instance_valid(list) or sc == null or not is_instance_valid(sc):
+		ui.erase("_feed_render_job")
+		return
+	var vbar: VScrollBar = sc.get_v_scroll_bar()
+	var phase: String = str(job.get("phase", "insert"))
+
+	if phase == "adjust":
+		if vbar != null:
+			if bool(job.get("was_at_bottom", false)):
+				sc.scroll_vertical = int(maxf(0.0, vbar.max_value - vbar.page))
+			else:
+				var added_h: float = maxf(0.0, vbar.max_value - float(job.get("prev_max", vbar.max_value)))
+				sc.scroll_vertical = int(roundf(float(job.get("prev_val", 0.0)) + added_h))
+		if int(job.get("next_idx", -1)) < 0:
+			ui.erase("_feed_render_job")
+			return
+		job["phase"] = "insert"
+		return
+
+	var log_arr: Array = job.get("log", [])
+	var next_idx: int = mini(int(job.get("next_idx", -1)), log_arr.size() - 1)
+	if next_idx < 0:
+		ui.erase("_feed_render_job")
+		return
+
+	var card_refs: Dictionary = ui.get("msg_card_refs", {})
+	var top_sp: Control = ui.get("feed_top_spacer", null) as Control
+	var insert_at: int = (top_sp.get_index() + 1) if (top_sp != null and top_sp.get_parent() == list) else 0
+
+	var prev_max: float = vbar.max_value if vbar != null else 0.0
+	var prev_val: float = float(sc.scroll_vertical)
+	var was_at_bottom: bool = true
+	if vbar != null:
+		was_at_bottom = (vbar.max_value - vbar.page - vbar.value) <= 28.0
+
+	var t0_us: int = Time.get_ticks_usec()
+	var built_count: int = 0
+	var mode: String = str(job.get("mode", "chat"))
+	var fsz: int = int(job.get("font_size", 16))
+	var cb_th: Callable = job.get("on_toggle_think", Callable())
+	var cb_cp: Callable = job.get("on_copy_text", Callable())
+	var cb_ctx: Callable = job.get("on_toggle_context", Callable())
+	var cb_tmp: Callable = job.get("on_toggle_temp_context", Callable())
+	var cb_del: Callable = job.get("on_delete_message", Callable())
+
+	while next_idx >= 0 and built_count < 3:
+		var e_var: Variant = log_arr[next_idx]
+		if e_var is Dictionary and not card_refs.has(next_idx):
+			var built: Dictionary = _build_entry_widgets(
+				e_var as Dictionary, next_idx, mode, fsz,
+				cb_th, cb_cp, cb_ctx, cb_tmp, cb_del
+			)
+			card_refs[next_idx] = built["ref"]
+			var aw: Control = built.get("asst_wrap", null) as Control
+			var uw: Control = built.get("user_wrap", null) as Control
+			if aw != null:
+				list.add_child(aw)
+				list.move_child(aw, insert_at)
+			if uw != null:
+				list.add_child(uw)
+				list.move_child(uw, insert_at)
+			built_count += 1
+		next_idx -= 1
+		if Time.get_ticks_usec() - t0_us >= 4000:
+			break
+
+	job["next_idx"] = next_idx
+	job["prev_max"] = prev_max
+	job["prev_val"] = prev_val
+	job["was_at_bottom"] = was_at_bottom
+	job["phase"] = "adjust"
+
+static func append_entry_cards(ui: Dictionary, log_arr: Array, entry_idx: int, current_mode: String, current_font_size: int, on_toggle_think: Callable, on_copy_text: Callable, on_toggle_context: Callable = Callable(), on_toggle_temp_context: Callable = Callable(), on_delete_message: Callable = Callable()) -> void:
+	if not ui.has("messages_list"):
+		if ui.has("narrative_box"):
+			render_log(ui["narrative_box"], log_arr, current_mode, current_font_size)
+		return
+	if entry_idx < 0 or entry_idx >= log_arr.size():
+		return
+	var entry_var: Variant = log_arr[entry_idx]
+	if not (entry_var is Dictionary):
+		return
+	var e: Dictionary = entry_var as Dictionary
+	clear_live_stream_card(ui)
+	var list: VBoxContainer = ui["messages_list"]
+	var stream_box: RichTextLabel = ui.get("narrative_box", null)
+	var top_sp: Control = ui.get("feed_top_spacer", null) as Control
+	var bot_sp: Control = ui.get("feed_bottom_spacer", null) as Control
+	if stream_box != null:
+		stream_box.clear()
+		stream_box.visible = false
+
+	if not ui.has("msg_card_refs") or not (ui["msg_card_refs"] is Dictionary):
+		ui["msg_card_refs"] = {}
+	var card_refs: Dictionary = ui["msg_card_refs"]
+	if card_refs.has(entry_idx) and card_refs[entry_idx] is Dictionary:
+		var prev_ref: Dictionary = card_refs[entry_idx]
+		if prev_ref.get("_entry_ref", null) == e:
+			smart_scroll(ui)
+			return
+		var old_uw: Variant = prev_ref.get("user_wrap", null)
+		if old_uw is Node and is_instance_valid(old_uw):
+			(old_uw as Node).queue_free()
+		var old_aw: Variant = prev_ref.get("asst_wrap", null)
+		if old_aw is Node and is_instance_valid(old_aw):
+			(old_aw as Node).queue_free()
+
+	var built: Dictionary = _build_entry_widgets(
+		e, entry_idx, current_mode, current_font_size,
+		on_toggle_think, on_copy_text, on_toggle_context, on_toggle_temp_context, on_delete_message
+	)
+	card_refs[entry_idx] = built["ref"]
+	var uw: Control = built.get("user_wrap", null) as Control
+	var aw: Control = built.get("asst_wrap", null) as Control
+	if uw != null:
+		list.add_child(uw)
+		ui["last_user_card"] = uw
+	if aw != null:
+		list.add_child(aw)
+		if uw == null:
+			ui["last_user_card"] = aw
+
+	if top_sp != null and top_sp.get_parent() == list:
+		list.move_child(top_sp, 0)
+	if stream_box != null and stream_box.get_parent() == list:
+		list.move_child(stream_box, list.get_child_count() - 1)
+	if bot_sp != null and bot_sp.get_parent() == list:
+		list.move_child(bot_sp, list.get_child_count() - 1)
+
+	smart_scroll(ui)
+
+static func remove_entry_part_in_place(ui: Dictionary, idx: int, is_user_msg: bool, entry_removed: bool) -> void:
+	if not ui.has("msg_card_refs") or not (ui["msg_card_refs"] is Dictionary):
+		return
+	var refs_map: Dictionary = ui["msg_card_refs"]
+	if refs_map.has(idx) and refs_map[idx] is Dictionary:
+		var ref: Dictionary = refs_map[idx]
+		if is_user_msg:
+			var uw: Variant = ref.get("user_wrap", null)
+			if uw is Node and is_instance_valid(uw):
+				(uw as Node).queue_free()
+			ref.erase("user_wrap")
+			ref.erase("user_panel")
+			ref.erase("user_ctx_btn")
+			ref.erase("user_tmp_btn")
+		else:
+			var aw: Variant = ref.get("asst_wrap", null)
+			if aw is Node and is_instance_valid(aw):
+				(aw as Node).queue_free()
+			ref.erase("asst_wrap")
+			ref.erase("asst_panel")
+			ref.erase("asst_ctx_btn")
+			ref.erase("asst_tmp_btn")
+
+	if entry_removed:
+		var new_refs: Dictionary = {}
+		for k_var in refs_map.keys():
+			var k: int = int(k_var)
+			var r_val: Variant = refs_map[k_var]
+			if k == idx:
+				if r_val is Dictionary:
+					for wk in ["user_wrap", "asst_wrap"]:
+						var wn: Variant = (r_val as Dictionary).get(wk, null)
+						if wn is Node and is_instance_valid(wn):
+							(wn as Node).queue_free()
+				continue
+			var target_k: int = (k - 1) if k > idx else k
+			if r_val is Dictionary:
+				var ib: Variant = (r_val as Dictionary).get("idx_box", null)
+				if ib is Dictionary:
+					(ib as Dictionary)["i"] = target_k
+			new_refs[target_k] = r_val
+		ui["msg_card_refs"] = new_refs
+		if ui.has("_feed_render_job") and ui["_feed_render_job"] is Dictionary:
+			var job: Dictionary = ui["_feed_render_job"]
+			if idx <= int(job.get("next_idx", -1)):
+				job["next_idx"] = int(job["next_idx"]) - 1
+
+static func rebuild_single_entry_in_place(ui: Dictionary, log_arr: Array, idx: int, current_mode: String, current_font_size: int, on_toggle_think: Callable, on_copy_text: Callable, on_toggle_context: Callable = Callable(), on_toggle_temp_context: Callable = Callable(), on_delete_message: Callable = Callable()) -> bool:
+	if not ui.has("messages_list") or not ui.has("msg_card_refs") or not (ui["msg_card_refs"] is Dictionary):
+		return false
+	if idx < 0 or idx >= log_arr.size() or not (log_arr[idx] is Dictionary):
+		return false
+	var refs_map: Dictionary = ui["msg_card_refs"]
+	if not refs_map.has(idx) or not (refs_map[idx] is Dictionary):
+		return false
+	var list: VBoxContainer = ui["messages_list"]
+	var old_ref: Dictionary = refs_map[idx]
+	var old_uw: Control = old_ref.get("user_wrap", null) as Control
+	var old_aw: Control = old_ref.get("asst_wrap", null) as Control
+	var anchor_pos: int = -1
+	if old_uw != null and is_instance_valid(old_uw) and old_uw.get_parent() == list:
+		anchor_pos = old_uw.get_index()
+	elif old_aw != null and is_instance_valid(old_aw) and old_aw.get_parent() == list:
+		anchor_pos = old_aw.get_index()
+	if anchor_pos < 0:
+		return false
+	var built: Dictionary = _build_entry_widgets(
+		log_arr[idx] as Dictionary, idx, current_mode, current_font_size,
+		on_toggle_think, on_copy_text, on_toggle_context, on_toggle_temp_context, on_delete_message
+	)
+	refs_map[idx] = built["ref"]
+	var new_uw: Control = built.get("user_wrap", null) as Control
+	var new_aw: Control = built.get("asst_wrap", null) as Control
+	var cur_pos: int = anchor_pos
+	if new_uw != null:
+		list.add_child(new_uw)
+		list.move_child(new_uw, cur_pos)
+		cur_pos += 1
+	if new_aw != null:
+		list.add_child(new_aw)
+		list.move_child(new_aw, cur_pos)
+	if old_uw != null and is_instance_valid(old_uw):
+		old_uw.queue_free()
+	if old_aw != null and is_instance_valid(old_aw):
+		old_aw.queue_free()
+	return true
 
 static func _extract_web_sources(mcp_calls: Array) -> Array[Dictionary]:
 	var seen: Dictionary = {}

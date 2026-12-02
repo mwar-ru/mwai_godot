@@ -72,6 +72,9 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		var dpi_i: int = DisplayServer.screen_get_dpi(scr_i)
 		if dpi_i > 60:
 			est_density = maxf(est_density, float(dpi_i) / 96.0)
+		var cal_dpi: int = dpi_i if dpi_i > 48 else 96
+		if cal_dpi != ThemeManager._last_calibrated_dpi or absf(est_density - ThemeManager._last_calibrated_scale) > 0.08:
+			ThemeManager.recalibrate_fonts_for_display(cal_dpi, est_density)
 	var est_logical_w: float = float(win_size.x) / maxf(est_density, 1.0)
 	if is_touch_os:
 		# Защита от первого кадра на Android, пока окно ещё не приняло портретный размер экрана

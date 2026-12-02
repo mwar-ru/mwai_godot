@@ -25,13 +25,15 @@ static var _ui_font_bold: Font = null
 static var _ui_font_italic: Font = null
 static var _ui_font_bold_italic: Font = null
 static var _ui_font_mono: Font = null
+static var _last_calibrated_dpi: int = 96
+static var _last_calibrated_scale: float = 1.0
 
 const _DARK_PALETTE := {
 	"bg_canvas": Color("#0D121A"),
-	"bg_panel": Color(0.082, 0.110, 0.153, 0.94),
+	"bg_panel": Color(0.082, 0.110, 0.153, 0.88),
 	"bg_subtle": Color("#1C2535"),
 	"bg_hover": Color("#243147"),
-	"user_bubble": Color(0.106, 0.196, 0.322, 0.96),
+	"user_bubble": Color(0.106, 0.196, 0.322, 0.90),
 	"user_border": Color("#2E5282"),
 	"border": Color("#253145"),
 	"accent": Color("#38BDF8"),
@@ -39,15 +41,15 @@ const _DARK_PALETTE := {
 	"text_muted": Color("#8A9AB3"),
 	"map_line": Color(0.220, 0.741, 0.973, 0.58),
 	"map_node": Color("#1C2535"),
-	"map_label_bg": Color(0.05, 0.07, 0.10, 0.92),
+	"map_label_bg": Color(0.05, 0.07, 0.10, 0.90),
 }
 
 const _LIGHT_PALETTE := {
 	"bg_canvas": Color("#EEF2F6"),
-	"bg_panel": Color(1.0, 1.0, 1.0, 0.96),
+	"bg_panel": Color(1.0, 1.0, 1.0, 0.90),
 	"bg_subtle": Color("#E5EBF3"),
 	"bg_hover": Color("#D9E3F0"),
-	"user_bubble": Color(0.863, 0.922, 1.0, 0.97),
+	"user_bubble": Color(0.863, 0.922, 1.0, 0.92),
 	"user_border": Color("#B4D2FA"),
 	"border": Color("#CBD6E4"),
 	"accent": Color("#2563EB"),
@@ -55,7 +57,7 @@ const _LIGHT_PALETTE := {
 	"text_muted": Color("#4B5B73"),
 	"map_line": Color(0.145, 0.388, 0.922, 0.55),
 	"map_node": Color("#FFFFFF"),
-	"map_label_bg": Color(0.96, 0.97, 0.99, 0.95),
+	"map_label_bg": Color(0.96, 0.97, 0.99, 0.93),
 }
 
 static func load_prefs() -> void:
@@ -180,6 +182,13 @@ static func is_dark() -> bool:
 static func get_palette() -> Dictionary:
 	return _DARK_PALETTE if is_dark() else _LIGHT_PALETTE
 
+static func recalibrate_fonts_for_display(dpi: int, scale_f: float) -> void:
+	if dpi > 48:
+		_last_calibrated_dpi = dpi
+	_last_calibrated_scale = clampf(scale_f, 1.0, 3.0)
+	_desktop_fonts_ready = false
+	_ensure_desktop_fonts()
+
 static func _ensure_desktop_fonts() -> void:
 	if _desktop_fonts_ready:
 		return
@@ -188,6 +197,9 @@ static func _ensure_desktop_fonts() -> void:
 		return
 	if OS.has_feature("android") or OS.has_feature("ios"):
 		return
+	if _last_calibrated_dpi <= 48:
+		var scr_d: int = DisplayServer.screen_get_dpi(DisplayServer.SCREEN_PRIMARY)
+		_last_calibrated_dpi = scr_d if scr_d > 48 else 96
 	var ui_names: PackedStringArray = PackedStringArray(["Segoe UI", "Inter", "SF Pro Text", "Ubuntu", "Noto Sans", "DejaVu Sans"])
 	var mono_names: PackedStringArray = PackedStringArray(["Cascadia Mono", "Cascadia Code", "Consolas", "JetBrains Mono", "SF Mono", "DejaVu Sans Mono", "Noto Sans Mono"])
 	_ui_font = _make_crisp_system_font(ui_names, 400, false)
@@ -201,14 +213,21 @@ static func _make_crisp_system_font(names: PackedStringArray, weight: int, itali
 	sf.font_names = names
 	sf.font_weight = weight
 	sf.font_italic = italic
-	# В gl_compatibility (OpenGL) LCD-сглаживание инвертирует цветные эмодзи/пиктограммы и портит Segoe UI — используем GRAY + LIGHT + AUTO
+	# В gl_compatibility (OpenGL) LCD-сглаживание инвертирует цветные эмодзи/пиктограммы — всегда используем GRAY.
+	# Для стандартных 96-DPI мониторов берём HINTING_NORMAL + целую сетку (без мыла), для HiDPI — HINTING_LIGHT + AUTO + oversampling.
 	sf.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
-	sf.hinting = TextServer.HINTING_LIGHT
-	sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
+	var is_hidpi: bool = (_last_calibrated_dpi > 110) or (_last_calibrated_scale > 1.15)
+	if is_hidpi:
+		sf.hinting = TextServer.HINTING_LIGHT
+		sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
+		sf.oversampling = clampf(_last_calibrated_scale, 1.0, 3.0)
+	else:
+		sf.hinting = TextServer.HINTING_NORMAL
+		sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+		sf.oversampling = 1.0
 	sf.allow_system_fallback = true
 	sf.multichannel_signed_distance_field = false
 	sf.generate_mipmaps = false
-	sf.oversampling = 0.0
 	return sf
 
 static func create_theme(font_size: int = 16) -> Theme:

@@ -58,52 +58,56 @@ func _create_choice_card(icon_prefix: String, title_text: String, preview_text: 
 	rtl.text = bb
 	card.add_child(rtl)
 
-	card.mouse_entered.connect(func():
+	var empty_sb: StyleBoxEmpty = StyleBoxEmpty.new()
+	var hit_btn: Button = Button.new()
+	hit_btn.flat = true
+	hit_btn.text = ""
+	hit_btn.focus_mode = Control.FOCUS_NONE
+	hit_btn.mouse_filter = Control.MOUSE_FILTER_PASS
+	hit_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	hit_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hit_btn.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	hit_btn.custom_minimum_size = Vector2(0, 0)
+	hit_btn.add_theme_stylebox_override("normal", empty_sb)
+	hit_btn.add_theme_stylebox_override("hover", empty_sb)
+	hit_btn.add_theme_stylebox_override("pressed", empty_sb)
+	hit_btn.add_theme_stylebox_override("focus", empty_sb)
+	hit_btn.add_theme_stylebox_override("disabled", empty_sb)
+	card.add_child(hit_btn)
+
+	var press_state: Dictionary = {"pos": Vector2.ZERO, "has_down": false, "fired_ms": 0}
+	hit_btn.mouse_entered.connect(func():
 		if is_instance_valid(card):
 			card.add_theme_stylebox_override("panel", hov_sb)
 	)
-	card.mouse_exited.connect(func():
+	hit_btn.mouse_exited.connect(func():
 		if is_instance_valid(card):
 			card.add_theme_stylebox_override("panel", norm_sb)
 	)
-
-	var press_state: Dictionary = {"down": false, "pos": Vector2.ZERO, "fired_ms": 0}
-	card.gui_input.connect(func(ev: InputEvent):
-		if ev is InputEventMouseButton:
-			var mb: InputEventMouseButton = ev as InputEventMouseButton
-			if mb.button_index == MOUSE_BUTTON_LEFT:
-				if mb.pressed:
-					press_state["down"] = true
-					press_state["pos"] = mb.global_position
-					card.add_theme_stylebox_override("panel", hov_sb)
-				else:
-					var was_down: bool = bool(press_state.get("down", false))
-					var p0: Vector2 = press_state.get("pos", mb.global_position)
-					press_state["down"] = false
-					card.add_theme_stylebox_override("panel", norm_sb)
-					if was_down and p0.distance_to(mb.global_position) <= 10.0 and card.get_global_rect().has_point(mb.global_position):
-						var now_ms: int = Time.get_ticks_msec()
-						if now_ms - int(press_state.get("fired_ms", 0)) >= 260:
-							press_state["fired_ms"] = now_ms
-							if callback.is_valid():
-								callback.call()
-		elif ev is InputEventScreenTouch:
-			var st: InputEventScreenTouch = ev as InputEventScreenTouch
-			if st.pressed:
-				press_state["down"] = true
-				press_state["pos"] = st.position
-				card.add_theme_stylebox_override("panel", hov_sb)
-			else:
-				var was_down_t: bool = bool(press_state.get("down", false))
-				var pt0: Vector2 = press_state.get("pos", st.position)
-				press_state["down"] = false
-				card.add_theme_stylebox_override("panel", norm_sb)
-				if was_down_t and pt0.distance_to(st.position) <= 12.0:
-					var now_ms_t: int = Time.get_ticks_msec()
-					if now_ms_t - int(press_state.get("fired_ms", 0)) >= 260:
-						press_state["fired_ms"] = now_ms_t
-						if callback.is_valid():
-							callback.call()
+	hit_btn.button_down.connect(func():
+		press_state["has_down"] = true
+		press_state["pos"] = hit_btn.get_global_mouse_position()
+		if is_instance_valid(card):
+			card.add_theme_stylebox_override("panel", hov_sb)
+	)
+	hit_btn.button_up.connect(func():
+		if is_instance_valid(card):
+			card.add_theme_stylebox_override("panel", norm_sb)
+	)
+	hit_btn.pressed.connect(func():
+		if is_instance_valid(card):
+			card.add_theme_stylebox_override("panel", norm_sb)
+		var cur_pos: Vector2 = hit_btn.get_global_mouse_position()
+		var p0: Vector2 = press_state.get("pos", cur_pos)
+		var was_drag: bool = bool(press_state.get("has_down", false)) and p0.distance_to(cur_pos) > 18.0
+		press_state["has_down"] = false
+		if was_drag:
+			return
+		var now_ms: int = Time.get_ticks_msec()
+		if now_ms - int(press_state.get("fired_ms", 0)) >= 220:
+			press_state["fired_ms"] = now_ms
+			if callback.is_valid():
+				callback.call()
 	)
 	return card
 
