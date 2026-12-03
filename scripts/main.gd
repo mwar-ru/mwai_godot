@@ -2740,13 +2740,16 @@ func _refresh_free_vendors_models_async() -> void:
 		if v.is_empty() or not bool(v.get("enabled", false)):
 			continue
 		var v_url: String = str(v.get("base_url", "")).strip_edges()
-		var v_key: String = str(v.get("api_key", "")).strip_edges()
 		if v_url == "":
 			continue
 		var probe: ApiClient = ApiClient.new()
-		var fetched: Array = await probe.fetch_models(v_url, v_key, tree)
-		if fetched.size() > 0:
-			var merged: Array[String] = VendorManager.merge_known_models(vid, v_url, fetched)
+		probe.base_url = v_url
+		probe.provider = str(v.get("protocol", "openai"))
+		probe.auth_token = str(v.get("auth_token", v.get("api_key", ""))).strip_edges()
+		var res: Dictionary = await probe.fetch_models(tree)
+		if res.has("models") and res["models"] is Array and (res["models"] as Array).size() > 0:
+			var fetched: Array = res["models"] as Array
+			var merged: Array = VendorManager.merge_known_models(v, fetched)
 			vendor_manager.set_vendor_models(vid, merged)
 			if model_switcher != null and model_switcher.is_open:
 				model_switcher.refresh_list()
