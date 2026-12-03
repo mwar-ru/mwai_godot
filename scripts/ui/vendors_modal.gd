@@ -330,8 +330,10 @@ func _populate_vendor_dropdown(vid: String, v_url: String, is_active: bool, mode
 		var row: HBoxContainer = HBoxContainer.new()
 		row.add_theme_constant_override("separation", 4)
 
+		var st_m: String = vendor_manager.get_model_status(vid, m_name) if vendor_manager != null else ""
+		var st_ico: String = "🟢 " if st_m == "ok" else ("⏳ " if st_m == "limit" else ("🆓 " if VendorManager.is_free_model_by_id(vid, v_url, m_name) else ""))
 		var pick_btn: Button = Button.new()
-		pick_btn.text = ("✓ " if is_cur else "") + ("🆓 " if VendorManager.is_free_model_by_id(vid, v_url, m_name) else "") + m_name
+		pick_btn.text = ("✓ " if is_cur else "") + st_ico + m_name
 		pick_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		pick_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		pick_btn.clip_text = true
@@ -580,9 +582,8 @@ func refresh_list() -> void:
 		row4.add_child(timeout_box)
 		cv.add_child(row4)
 
-		# Строка 5: Выпадающий список моделей с поиском + блок ТОЛЬКО избранных ниже
-		var models_var: Variant = v_dict.get("models", [])
-		var models_arr: Array = models_var if models_var is Array else []
+		# Строка 5: Выпадающий список моделей с поиском + блок ТОЛЬКО избранных ниже (скрываем модели без обязательного приватного ключа)
+		var models_arr: Array = vendor_manager.get_display_models_for_vendor(v_dict)
 		var favs_host: VBoxContainer = VBoxContainer.new()
 		favs_host.add_theme_constant_override("separation", 5)
 

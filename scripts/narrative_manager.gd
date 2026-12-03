@@ -620,7 +620,8 @@ static func _on_messages_list_sorted(ui: Dictionary) -> void:
 	if now_ms < int(ui.get("_initial_snap_until_ms", 0)):
 		var anchor_var: Variant = ui.get("last_user_card", null)
 		var anchor: Control = anchor_var as Control if anchor_var is Control else null
-		_apply_smart_scroll(sc, anchor)
+		var rest_b: float = float(ui.get("_restore_scroll_from_bottom", 0.0))
+		_apply_smart_scroll(sc, anchor, rest_b)
 		if ui.has("_sync_feed_vbar_cb") and ui["_sync_feed_vbar_cb"] is Callable:
 			(ui["_sync_feed_vbar_cb"] as Callable).call()
 
@@ -910,20 +911,20 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 
 	for child in list.get_children():
 		if child != stream_box and child != top_sp and child != bot_sp and child != live_u and child != live_a:
+			list.remove_child(child)
 			child.queue_free()
 
 	if stream_box != null:
 		stream_box.clear()
 		stream_box.visible = false
 
-	var last_user_card: Control = null
 	var card_refs: Dictionary = {}
 	ui["msg_card_refs"] = card_refs
 
-	# Мгновенный рендер видимого хвоста (последние INITIAL_TAIL_COUNT записей),
-	# а всё, что выше экрана, плавно дорендеривается в фоне через step_background_render()
+	# Мгновенный рендер видимого хвоста (учитываем _restore_tail_count при возврате в сцену с прокрученной лентой)
 	var total: int = log_arr.size()
-	var start_idx: int = maxi(0, total - INITIAL_TAIL_COUNT)
+	var tail_count: int = maxi(INITIAL_TAIL_COUNT, int(ui.get("_restore_tail_count", INITIAL_TAIL_COUNT)))
+	var start_idx: int = maxi(0, total - tail_count)
 
 	for i in range(start_idx, total):
 		var entry_var: Variant = log_arr[i]
@@ -938,11 +939,11 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 		var aw: Control = built.get("asst_wrap", null) as Control
 		if uw != null:
 			list.add_child(uw)
-			last_user_card = uw
 		if aw != null:
 			list.add_child(aw)
 
-	ui["last_user_card"] = last_user_card
+	# При загрузке/смене сцены никогда не якоримся к верху карточки вопроса — всегда восстанавливаем позицию от низа или скроллим до самого конца последнего сообщения
+	ui["last_user_card"] = null
 	if top_sp != null and top_sp.get_parent() == list:
 		list.move_child(top_sp, 0)
 	if stream_box != null and stream_box.get_parent() == list:
@@ -1092,11 +1093,10 @@ static func append_entry_cards(ui: Dictionary, log_arr: Array, entry_idx: int, c
 	var aw: Control = built.get("asst_wrap", null) as Control
 	if uw != null:
 		list.add_child(uw)
-		ui["last_user_card"] = uw
 	if aw != null:
 		list.add_child(aw)
-		if uw == null:
-			ui["last_user_card"] = aw
+	ui["last_user_card"] = null
+	ui["_restore_scroll_from_bottom"] = 0.0
 
 	if top_sp != null and top_sp.get_parent() == list:
 		list.move_child(top_sp, 0)
@@ -1358,14 +1358,35 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	)
 	return panel
 
-static func _apply_smart_scroll(sc: ScrollContainer, anchor: Control) -> void:
+static func get_max_scroll(sc: ScrollContainer) -> float:
+	if sc == null or not is_instance_valid(sc):
+		return 0.0
+	var vbar: VScrollBar = sc.get_v_scroll_bar()
+	var content_h: float = 0.0
+	if sc.get_child_count() > 0 and sc.get_child(0) is Control:
+		var lc: Control = sc.get_child(0) as Control
+		content_h = maxf(lc.size.y, lc.get_combined_minimum_size().y)
+	var max_scroll: float = maxf(0.0, content_h - sc.size.y)
+	if vbar != null:
+		max_scroll = maxf(max_scroll, maxf(0.0, vbar.max_value - vbar.page))
+	return max_scroll
+
+static func _apply_smart_scroll(sc: ScrollContainer, anchor: Control, restore_from_bottom: float = 0.0) -> void:
 	if not is_instance_valid(sc):
 		return
 	var vbar: VScrollBar = sc.get_v_scroll_bar()
-	var max_scroll: float = maxf(0.0, vbar.max_value - vbar.page) if vbar != null else 0.0
+	var content_h: float = 0.0
 	if sc.get_child_count() > 0 and sc.get_child(0) is Control:
-		max_scroll = maxf(max_scroll, maxf(0.0, (sc.get_child(0) as Control).size.y - sc.size.y))
-	if anchor != null and is_instance_valid(anchor) and anchor.is_visible_in_tree():
+		var lc: Control = sc.get_child(0) as Control
+		content_h = maxf(lc.size.y, lc.get_combined_minimum_size().y)
+	if vbar != null and content_h > vbar.max_value:
+		vbar.max_value = content_h
+	var max_scroll: float = maxf(0.0, content_h - sc.size.y)
+	if vbar != null:
+		max_scroll = maxf(max_scroll, maxf(0.0, vbar.max_value - vbar.page))
+	if restore_from_bottom > 2.0:
+		sc.scroll_vertical = int(roundf(clampf(max_scroll - restore_from_bottom, 0.0, max_scroll)))
+	elif anchor != null and is_instance_valid(anchor) and anchor.is_visible_in_tree():
 		var top_pad: float = 8.0
 		var m_list: Node = anchor.get_parent()
 		if m_list != null and m_list.get_child_count() > 0 and m_list.get_child(0) is Control:
@@ -1374,34 +1395,34 @@ static func _apply_smart_scroll(sc: ScrollContainer, anchor: Control) -> void:
 				top_pad = first_ch.custom_minimum_size.y + 6.0
 		var anchor_top: float = anchor.global_position.y - sc.global_position.y + float(sc.scroll_vertical)
 		var cap_top: float = maxf(0.0, anchor_top - top_pad)
-		sc.scroll_vertical = int(round(minf(max_scroll, cap_top)))
+		sc.scroll_vertical = int(roundf(minf(max_scroll, cap_top)))
 	else:
-		sc.scroll_vertical = int(round(max_scroll))
+		sc.scroll_vertical = int(roundf(max_scroll))
 
-static func _apply_smart_scroll_async(sc: ScrollContainer, anchor: Control, my_gen: int = 0) -> void:
+static func _apply_smart_scroll_async(sc: ScrollContainer, anchor: Control, my_gen: int = 0, restore_from_bottom: float = 0.0) -> void:
 	if not is_instance_valid(sc):
 		return
 	if my_gen > 0 and int(sc.get_meta("_mw_scroll_gen", 0)) != my_gen:
 		return
-	_apply_smart_scroll(sc, anchor)
+	_apply_smart_scroll(sc, anchor, restore_from_bottom)
 	var tree: SceneTree = sc.get_tree()
 	if tree == null:
 		return
 	await tree.process_frame
 	if not is_instance_valid(sc) or (my_gen > 0 and int(sc.get_meta("_mw_scroll_gen", 0)) != my_gen):
 		return
-	_apply_smart_scroll(sc, anchor)
+	_apply_smart_scroll(sc, anchor, restore_from_bottom)
 	await tree.process_frame
 	if not is_instance_valid(sc) or (my_gen > 0 and int(sc.get_meta("_mw_scroll_gen", 0)) != my_gen):
 		return
-	_apply_smart_scroll(sc, anchor)
+	_apply_smart_scroll(sc, anchor, restore_from_bottom)
 
 static func smart_scroll_container(sc: ScrollContainer, anchor: Control) -> void:
 	if not is_instance_valid(sc):
 		return
 	var next_gen: int = int(sc.get_meta("_mw_scroll_gen", 0)) + 1
 	sc.set_meta("_mw_scroll_gen", next_gen)
-	_apply_smart_scroll_async(sc, anchor, next_gen)
+	_apply_smart_scroll_async(sc, anchor, next_gen, 0.0)
 
 static func smart_scroll(ui: Dictionary) -> void:
 	if not ui.has("messages_scroll"):
@@ -1414,7 +1435,8 @@ static func smart_scroll(ui: Dictionary) -> void:
 	sc.set_meta("_mw_scroll_gen", next_gen)
 	var anchor_var: Variant = ui.get("last_user_card", null)
 	var anchor: Control = anchor_var as Control if anchor_var is Control else null
-	_apply_smart_scroll_async(sc, anchor, next_gen)
+	var rest_b: float = float(ui.get("_restore_scroll_from_bottom", 0.0))
+	_apply_smart_scroll_async(sc, anchor, next_gen, rest_b)
 
 static func scroll_to_bottom(ui: Dictionary) -> void:
 	smart_scroll(ui)

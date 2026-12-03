@@ -13,32 +13,73 @@ const Z_AI_FREE_MODELS: Array[String] = [
 	"glm-4.6v-flash",
 ]
 const OPENCODE_FREE_MODELS: Array[String] = [
+	"big-pickle",
+	"iceman-free",
+	"deepseek-v4.1-flash-free",
+	"mimo-v2.6-flash-free",
+	"flint-40b-free",
+	"nemotron-3.5-super-vl-free",
+	"nemotron-3.5-lightning-free",
+	"jev-1.13-free",
+	"hy4-flash-free",
+	"seaglass-alpha-free",
+]
+const OPENCODE_RETIRED_MODELS: Array[String] = [
 	"glm-4.7-free",
 	"minimax-m2.5-free",
 	"deepseek-r1-0528-free",
 	"deepseek-v3-0324-free",
 	"qwen3-coder-free",
-	"big-pickle",
 ]
 const POLLINATIONS_FREE_MODELS: Array[String] = [
-	"openai",
 	"openai-fast",
+	"openai",
+]
+const POLLINATIONS_KEY_ONLY_MODELS: Array[String] = [
 	"openai-large",
 	"qwen-coder",
 	"deepseek",
 	"deepseek-reasoning",
 	"mistral",
 	"gemini",
+	"llama",
 ]
 
 var vendors: Array[Dictionary] = []
 var favorites: Array[Dictionary] = []
 var recent_models: Array[Dictionary] = []
-var active_vendor_id: String = "opencode_free"
-var active_model: String = "glm-4.7-free"
+var model_status: Dictionary = {}
+var active_vendor_id: String = "pollinations_free"
+var active_model: String = "openai-fast"
 
 func _init() -> void:
 	load_config()
+
+func set_model_status(vid: String, model_name: String, status: String) -> void:
+	var k: String = vid.strip_edges() + "::" + model_name.strip_edges()
+	if status == "":
+		model_status.erase(k)
+	else:
+		model_status[k] = status
+
+func get_model_status(vid: String, model_name: String) -> String:
+	var k: String = vid.strip_edges() + "::" + model_name.strip_edges()
+	return str(model_status.get(k, ""))
+
+static func has_non_public_key(v: Dictionary) -> bool:
+	var tok: String = str(v.get("auth_token", v.get("api_key", ""))).strip_edges()
+	return tok != "" and tok.to_lower() != "public"
+
+static func vendor_requires_private_key(v: Dictionary) -> bool:
+	var v_url: String = str(v.get("base_url", "")).strip_edges()
+	var vid: String = str(v.get("id", "")).strip_edges()
+	if is_local_url(v_url) or str(v.get("protocol", "")).to_lower() == "ollama":
+		return false
+	if is_pollinations_vendor_fields(vid, v_url):
+		return false
+	if is_opencode_vendor_fields(vid, v_url):
+		return false
+	return true
 
 static func is_z_ai_vendor_fields(vid: String, base_url: String) -> bool:
 	var id_low: String = vid.strip_edges().to_lower()
@@ -66,9 +107,9 @@ static func is_pollinations_vendor(v: Dictionary) -> bool:
 
 static func detect_local_opencode_token() -> String:
 	if OS.has_feature("android") or OS.has_feature("ios") or OS.has_feature("web"):
-		return "public"
+		return ""
 	var env_key: String = OS.get_environment("OPENCODE_API_KEY").strip_edges()
-	if env_key != "":
+	if env_key != "" and env_key.to_lower() != "public":
 		return env_key
 	var home: String = OS.get_environment("USERPROFILE").strip_edges()
 	if home == "":
@@ -96,20 +137,22 @@ static func detect_local_opencode_token() -> String:
 						if d.get(k) is Dictionary:
 							var sub: Dictionary = d[k]
 							var found_k: String = str(sub.get("key", sub.get("apiKey", sub.get("token", "")))).strip_edges()
-							if found_k != "":
+							if found_k != "" and found_k.to_lower() != "public":
 								return found_k
 					var top_k: String = str(d.get("apiKey", d.get("key", ""))).strip_edges()
-					if top_k != "":
+					if top_k != "" and top_k.to_lower() != "public":
 						return top_k
-	return "public"
+	return ""
 
 static func get_vendor_limit_hint(v: Dictionary) -> String:
 	var vid: String = str(v.get("id", ""))
 	var v_url: String = str(v.get("base_url", ""))
 	if is_opencode_vendor_fields(vid, v_url):
-		return "🆓 Работает из коробки без регистрации (ключ public или авто-подхват из OpenCode CLI на ПК) · Лимит: общий дневной пул OpenCode Zen по IP (~50–100 запр./сутки на модели *-free и big-pickle; при HTTP 429 выберите другую модель или провайдера)"
+		if has_non_public_key(v):
+			return "🆓 Ключ OpenCode Zen подключён · Доступны бесплатные модели *-free и big-pickle по персональному лимиту opencode.ai"
+		return "🔑 Для работы вне OpenCode CLI сервер opencode.ai/zen требует бесплатный персональный ключ с https://opencode.ai/auth (без него возвращается HTTP 429 FreeUsageLimitError)"
 	if is_pollinations_vendor_fields(vid, v_url):
-		return "🆓 Работает из коробки по всему миру без ключей и регистрации · Лимит: анонимный пул ~1 запрос каждые 5–8 сек (до ~15 запр./мин по IP, контекст до 16K–32K токенов)"
+		return "🆓 Работает из коробки по всему миру без ключей и регистрации (GPT-6 Luna / openai-fast) · Лимит без ключа: до 16 000 символов контекста и ~1 запрос раз в 45 сек по IP"
 	if is_z_ai_vendor_fields(vid, v_url):
 		return "🆓 Модели GLM-*-Flash бесплатны после ввода бесплатного API-ключа Z.AI · Лимит: до 5 одновременных потоков (concurrency 5) без списания баланса"
 	var u_low: String = v_url.to_lower()
@@ -125,25 +168,28 @@ static func get_vendor_limit_hint_short(v: Dictionary) -> String:
 	var vid: String = str(v.get("id", ""))
 	var v_url: String = str(v.get("base_url", ""))
 	if is_opencode_vendor_fields(vid, v_url):
-		return "ℹ️ Без регистрации · Лимит: дневной пул OpenCode Zen по IP (~50–100 запр./день на *-free)"
+		if has_non_public_key(v):
+			return "🆓 Персональный ключ OpenCode · Модели *-free и big-pickle"
+		return "⏳ Анонимный пул ограничен · Укажите бесплатный ключ с opencode.ai/auth"
 	if is_pollinations_vendor_fields(vid, v_url):
-		return "ℹ️ Без ключа по всему миру · Лимит: ~1 запрос / 5–8 сек (до 15 RPM по IP)"
+		return "🟢 Без ключа по всему миру · До 16K символов, ~1 запрос / 45 сек"
 	if is_z_ai_vendor_fields(vid, v_url):
-		return "ℹ️ GLM-*-Flash бесплатны с ключом Z.AI · Лимит: до 5 одновременных запросов"
+		return "ℹ️ GLM-*-Flash бесплатны с ключом Z.AI · До 5 потоков"
 	return ""
 
 static func is_free_model_by_id(vid: String, v_url: String, model_name: String) -> bool:
 	var m: String = model_name.strip_edges().to_lower()
 	if m == "":
 		return false
-	if m.ends_with(":free") or m.ends_with("-free") or m == "big-pickle" or m == "opencode/big-pickle":
-		return true
 	if is_pollinations_vendor_fields(vid, v_url):
-		return true
+		return POLLINATIONS_FREE_MODELS.has(m)
 	if is_opencode_vendor_fields(vid, v_url):
 		var clean_oc: String = m.trim_prefix("opencode/")
-		if OPENCODE_FREE_MODELS.has(clean_oc) or clean_oc.ends_with("-free") or clean_oc == "big-pickle":
-			return true
+		if OPENCODE_RETIRED_MODELS.has(clean_oc):
+			return false
+		return OPENCODE_FREE_MODELS.has(clean_oc) or clean_oc.ends_with("-free") or clean_oc == "big-pickle"
+	if m.ends_with(":free") or m.ends_with("-free") or m == "big-pickle" or m == "opencode/big-pickle":
+		return true
 	if is_z_ai_vendor_fields(vid, v_url):
 		if Z_AI_FREE_MODELS.has(m):
 			return true
@@ -158,34 +204,85 @@ static func merge_known_models(v: Dictionary, raw_models: Array) -> Array[String
 	var clean_list: Array[String] = []
 	var vid: String = str(v.get("id", ""))
 	var v_url: String = str(v.get("base_url", ""))
+	var has_key: bool = has_non_public_key(v)
 	if is_z_ai_vendor(v):
 		for fm in Z_AI_FREE_MODELS:
 			if not clean_list.has(fm):
 				clean_list.append(fm)
-	elif is_opencode_vendor(v):
-		# Сначала добавляем все бесплатные модели из свежего ответа API и базового списка, чтобы они всегда были наверху
 		for m in raw_models:
-			var s: String = str(m).strip_edges().trim_prefix("opencode/")
-			if s != "" and is_free_model_by_id(vid, v_url, s) and not clean_list.has(s):
-				clean_list.append(s)
+			var s_z: String = str(m).strip_edges()
+			if s_z != "" and not clean_list.has(s_z):
+				clean_list.append(s_z)
+		return clean_list
+	elif is_opencode_vendor(v):
+		for m in raw_models:
+			var s_oc: String = str(m).strip_edges().trim_prefix("opencode/")
+			if s_oc == "" or OPENCODE_RETIRED_MODELS.has(s_oc.to_lower()):
+				continue
+			if is_free_model_by_id(vid, v_url, s_oc) and not clean_list.has(s_oc):
+				clean_list.append(s_oc)
 		for fm in OPENCODE_FREE_MODELS:
 			if not clean_list.has(fm):
 				clean_list.append(fm)
+		# Платные модели OpenCode Zen добавляем ТОЛЬКО если указан непубличный API-ключ
+		if has_key:
+			for m in raw_models:
+				var s_paid: String = str(m).strip_edges().trim_prefix("opencode/")
+				if s_paid != "" and not OPENCODE_RETIRED_MODELS.has(s_paid.to_lower()) and not clean_list.has(s_paid):
+					clean_list.append(s_paid)
+		return clean_list
 	elif is_pollinations_vendor(v):
-		for m in raw_models:
-			var s: String = str(m).strip_edges()
-			if s != "" and not clean_list.has(s):
-				clean_list.append(s)
 		for fm in POLLINATIONS_FREE_MODELS:
 			if not clean_list.has(fm):
 				clean_list.append(fm)
+		for m in raw_models:
+			var s_p: String = str(m).strip_edges()
+			if s_p == "":
+				continue
+			if not has_key and POLLINATIONS_KEY_ONLY_MODELS.has(s_p.to_lower()):
+				continue
+			if not clean_list.has(s_p):
+				clean_list.append(s_p)
+		return clean_list
 	for m in raw_models:
 		var s: String = str(m).strip_edges()
-		if is_opencode_vendor(v):
-			s = s.trim_prefix("opencode/")
 		if s != "" and not clean_list.has(s):
 			clean_list.append(s)
 	return clean_list
+
+func get_display_models_for_vendor(v: Dictionary) -> Array[String]:
+	var out: Array[String] = []
+	if v.is_empty():
+		return out
+	var has_key: bool = has_non_public_key(v)
+	# Провайдеры, которым обязательно нужен непубличный API-ключ, без ключа не показывают модели
+	if vendor_requires_private_key(v) and not has_key:
+		return out
+	var vid: String = str(v.get("id", ""))
+	var models_var: Variant = v.get("models", [])
+	if not (models_var is Array):
+		return out
+	var is_oc: bool = is_opencode_vendor(v)
+	var is_poll: bool = is_pollinations_vendor(v)
+	for m_var in (models_var as Array):
+		var ms: String = str(m_var).strip_edges()
+		if ms == "":
+			continue
+		var st: String = get_model_status(vid, ms)
+		if st == "unavailable":
+			continue
+		if is_oc:
+			if OPENCODE_RETIRED_MODELS.has(ms.to_lower()):
+				continue
+			# Без непубличного ключа платные модели OpenCode Zen и модели, требующие CLI-авторизацию, не показываем
+			if not has_key and (not is_free_model(v, ms) or st != "ok"):
+				continue
+		elif is_poll and not has_key:
+			if POLLINATIONS_KEY_ONLY_MODELS.has(ms.to_lower()) or not is_free_model(v, ms):
+				continue
+		if not out.has(ms):
+			out.append(ms)
+	return out
 
 static func is_local_url(url: String) -> bool:
 	var s: String = url.strip_edges().to_lower()
@@ -214,17 +311,6 @@ func _default_vendors() -> Array[Dictionary]:
 	var oc_tok: String = detect_local_opencode_token()
 	return [
 		{
-			"id": "opencode_free",
-			"name": "OpenCode Zen (🆓 Бесплатно из коробки)",
-			"protocol": "openai",
-			"base_url": "https://opencode.ai/zen/v1",
-			"auth_token": oc_tok,
-			"enabled": true,
-			"safe_12b_mode": false,
-			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
-			"models": OPENCODE_FREE_MODELS.duplicate()
-		},
-		{
 			"id": "pollinations_free",
 			"name": "Pollinations AI (🆓 Бесплатно без ключа)",
 			"protocol": "openai",
@@ -234,6 +320,17 @@ func _default_vendors() -> Array[Dictionary]:
 			"safe_12b_mode": false,
 			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
 			"models": POLLINATIONS_FREE_MODELS.duplicate()
+		},
+		{
+			"id": "opencode_free",
+			"name": "OpenCode Zen (🆓 Бесплатные модели)",
+			"protocol": "openai",
+			"base_url": "https://opencode.ai/zen/v1",
+			"auth_token": oc_tok,
+			"enabled": true,
+			"safe_12b_mode": false,
+			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
+			"models": OPENCODE_FREE_MODELS.duplicate()
 		},
 		{
 			"id": "ollama_local",
@@ -280,57 +377,68 @@ func _default_vendors() -> Array[Dictionary]:
 			"models": ["deepseek-chat", "deepseek-reasoner"]
 		},
 		{
-			"id": "groq",
-			"name": "Groq",
-			"protocol": "openai",
-			"base_url": "https://api.groq.com/openai/v1",
-			"auth_token": "",
-			"enabled": false,
-			"safe_12b_mode": false,
-			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
-			"models": []
-		},
-		{
 			"id": "z_ai",
-			"name": "Z.AI (GLM Free / API)",
+			"name": "Z.AI / Zhipu GLM (🆓 Free Flash)",
 			"protocol": "openai",
 			"base_url": "https://api.z.ai/api/paas/v4",
 			"auth_token": "",
 			"enabled": false,
 			"safe_12b_mode": false,
 			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
-			"models": ["glm-4.7-flash", "glm-4.5-flash", "glm-4-flash", "glm-4-flash-250414", "glm-4.6v-flash", "glm-4.5", "glm-4.6"]
+			"models": Z_AI_FREE_MODELS.duplicate()
 		},
 		{
-			"id": "openai",
-			"name": "OpenAI",
+			"id": "groq",
+			"name": "Groq Cloud",
 			"protocol": "openai",
-			"base_url": "https://api.openai.com/v1",
+			"base_url": "https://api.groq.com/openai/v1",
 			"auth_token": "",
 			"enabled": false,
 			"safe_12b_mode": false,
 			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
-			"models": ["gpt-4o-mini", "gpt-4o"]
+			"models": ["llama-3.3-70b-versatile", "qwen-qwq-32b"]
 		},
 		{
-			"id": "anthropic",
-			"name": "Anthropic Claude",
-			"protocol": "anthropic",
-			"base_url": "https://api.anthropic.com",
+			"id": "mistral",
+			"name": "Mistral AI",
+			"protocol": "openai",
+			"base_url": "https://api.mistral.ai/v1",
 			"auth_token": "",
 			"enabled": false,
 			"safe_12b_mode": false,
 			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
-			"models": ["claude-sonnet-4-20250514", "claude-3-5-haiku-latest"]
+			"models": ["mistral-small-latest", "mistral-large-latest", "codestral-latest"]
+		},
+		{
+			"id": "together",
+			"name": "Together AI",
+			"protocol": "openai",
+			"base_url": "https://api.together.xyz/v1",
+			"auth_token": "",
+			"enabled": false,
+			"safe_12b_mode": false,
+			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
+			"models": ["meta-llama/Llama-3.3-70B-Instruct-Turbo", "deepseek-ai/DeepSeek-R1"]
+		},
+		{
+			"id": "lmstudio_local",
+			"name": "LM Studio (Локальный)",
+			"protocol": "openai",
+			"base_url": "http://localhost:1234/v1",
+			"auth_token": "",
+			"enabled": false,
+			"safe_12b_mode": true,
+			"timeout_sec": DEFAULT_LOCAL_TIMEOUT_SEC,
+			"models": []
 		}
 	]
 
 func get_enabled_vendors() -> Array[Dictionary]:
-	var res: Array[Dictionary] = []
+	var list: Array[Dictionary] = []
 	for v in vendors:
 		if bool(v.get("enabled", false)):
-			res.append(v)
-	return res
+			list.append(v)
+	return list
 
 func get_vendor_by_id(vid: String) -> Dictionary:
 	for v in vendors:
@@ -338,27 +446,37 @@ func get_vendor_by_id(vid: String) -> Dictionary:
 			return v
 	return {}
 
+func get_active_vendor() -> Dictionary:
+	var v: Dictionary = get_vendor_by_id(active_vendor_id)
+	if not v.is_empty():
+		return v
+	var en: Array[Dictionary] = get_enabled_vendors()
+	if en.size() > 0:
+		return en[0]
+	if vendors.size() > 0:
+		return vendors[0]
+	return {}
+
 func find_vendor_by_url(url: String) -> Dictionary:
-	var norm: String = url.strip_edges().rstrip("/").to_lower()
-	if norm == "":
+	var target: String = url.strip_edges().rstrip("/").to_lower()
+	if target == "":
 		return {}
 	for v in vendors:
-		var v_norm: String = str(v.get("base_url", "")).strip_edges().rstrip("/").to_lower()
-		if v_norm == norm:
+		if str(v.get("base_url", "")).strip_edges().rstrip("/").to_lower() == target:
 			return v
 	return {}
 
 func _resolve_vendor_key_matches(stored_key: String, query_key: String) -> bool:
 	if stored_key == query_key:
 		return true
-	var v_by_q: Dictionary = get_vendor_by_id(query_key)
-	if not v_by_q.is_empty():
-		var v_url: String = str(v_by_q.get("base_url", "")).strip_edges().rstrip("/").to_lower()
+	var v_by_id: Dictionary = get_vendor_by_id(query_key)
+	if not v_by_id.is_empty():
+		var v_url: String = str(v_by_id.get("base_url", "")).strip_edges().rstrip("/").to_lower()
 		if v_url != "" and stored_key.strip_edges().rstrip("/").to_lower() == v_url:
 			return true
-	var v_by_s: Dictionary = get_vendor_by_id(stored_key)
-	if not v_by_s.is_empty():
-		var s_url: String = str(v_by_s.get("base_url", "")).strip_edges().rstrip("/").to_lower()
+	var v_by_stored: Dictionary = get_vendor_by_id(stored_key)
+	if not v_by_stored.is_empty():
+		var s_url: String = str(v_by_stored.get("base_url", "")).strip_edges().rstrip("/").to_lower()
 		if s_url != "" and query_key.strip_edges().rstrip("/").to_lower() == s_url:
 			return true
 	return false
@@ -515,6 +633,9 @@ func get_favorite_entries_for_enabled() -> Array[Dictionary]:
 			var vid: String = str(v.get("id", ""))
 			if not _resolve_vendor_key_matches(f_key, vid):
 				continue
+			var allowed: Array[String] = get_display_models_for_vendor(v)
+			if not allowed.has(f_model):
+				continue
 			var dedup: String = vid + "::" + f_model
 			if seen.has(dedup):
 				continue
@@ -535,6 +656,9 @@ func get_recent_entries_for_enabled() -> Array[Dictionary]:
 		for v in enabled_list:
 			var vid: String = str(v.get("id", ""))
 			if not _resolve_vendor_key_matches(r_key, vid):
+				continue
+			var allowed: Array[String] = get_display_models_for_vendor(v)
+			if not allowed.has(r_model):
 				continue
 			var dedup: String = vid + "::" + r_model
 			if seen.has(dedup):
@@ -557,8 +681,18 @@ func save_config() -> void:
 		f.store_string(JSON.stringify(data, "  "))
 
 func load_config() -> void:
+	# По умолчанию отмечаем безключевые модели Pollinations как проверенные и доступные
+	set_model_status("pollinations_free", "openai-fast", "ok")
+	set_model_status("pollinations_free", "openai", "ok")
 	if not FileAccess.file_exists(VENDORS_PATH):
 		vendors = _default_vendors()
+		var oc_v0: Dictionary = get_vendor_by_id("opencode_free")
+		if has_non_public_key(oc_v0):
+			active_vendor_id = "opencode_free"
+			active_model = "big-pickle"
+		else:
+			active_vendor_id = "pollinations_free"
+			active_model = "openai-fast"
 		save_config()
 		return
 	var f: FileAccess = FileAccess.open(VENDORS_PATH, FileAccess.READ)
@@ -579,19 +713,18 @@ func load_config() -> void:
 		for rec in parsed.get("recent_models", []):
 			if rec is Dictionary:
 				recent_models.append(rec)
-		active_vendor_id = str(parsed.get("active_vendor_id", "opencode_free"))
-		active_model = str(parsed.get("active_model", "glm-4.7-free"))
+		active_vendor_id = str(parsed.get("active_vendor_id", "pollinations_free"))
+		active_model = str(parsed.get("active_model", "openai-fast"))
 	if vendors.is_empty():
 		vendors = _default_vendors()
 	else:
-		# Дополняем встроенные пресеты (включая OpenCode Zen Free и Pollinations Free в начале списка) и timeout_sec
 		var changed: bool = false
 		var defaults: Array[Dictionary] = _default_vendors()
 		for idx in range(defaults.size()):
 			var def_v: Dictionary = defaults[idx]
 			var def_id: String = str(def_v["id"])
 			if get_vendor_by_id(def_id).is_empty():
-				if def_id == "opencode_free" or def_id == "pollinations_free":
+				if def_id == "pollinations_free" or def_id == "opencode_free":
 					vendors.insert(mini(idx, vendors.size()), def_v)
 				else:
 					vendors.append(def_v)
@@ -600,14 +733,32 @@ func load_config() -> void:
 			if not v.has("timeout_sec") or int(v.get("timeout_sec", 0)) < 15:
 				v["timeout_sec"] = default_timeout_for_url(str(v.get("base_url", "")))
 				changed = true
-			if is_opencode_vendor(v) and str(v.get("auth_token", "")).strip_edges() == "":
-				v["auth_token"] = detect_local_opencode_token()
-				changed = true
+			if is_opencode_vendor(v):
+				var cur_tok: String = str(v.get("auth_token", "")).strip_edges()
+				if cur_tok == "" or cur_tok.to_lower() == "public":
+					var det_tok: String = detect_local_opencode_token()
+					if cur_tok != det_tok:
+						v["auth_token"] = det_tok
+						changed = true
 			if is_z_ai_vendor(v) or is_opencode_vendor(v) or is_pollinations_vendor(v):
 				var cur_models: Array = v.get("models", []) if v.get("models", []) is Array else []
 				var merged_models: Array[String] = merge_known_models(v, cur_models)
-				if merged_models.size() != cur_models.size():
+				if merged_models != cur_models:
 					v["models"] = merged_models
+					changed = true
+		# Если выбранная модель или провайдер недоступны без ключа (например старый glm-4.7-free или opencode_free без ключа), переключаем на рабочий pollinations_free (openai-fast)
+		var act_v: Dictionary = get_vendor_by_id(active_vendor_id)
+		var allowed_act: Array[String] = get_display_models_for_vendor(act_v)
+		if act_v.is_empty() or not allowed_act.has(active_model):
+			if not allowed_act.is_empty():
+				active_model = allowed_act[0]
+				changed = true
+			else:
+				var poll_v: Dictionary = get_vendor_by_id("pollinations_free")
+				if not poll_v.is_empty():
+					poll_v["enabled"] = true
+					active_vendor_id = "pollinations_free"
+					active_model = "openai-fast"
 					changed = true
 		if changed:
 			save_config()

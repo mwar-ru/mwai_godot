@@ -54,6 +54,9 @@ var _cutout_clock_accum: float = 0.0
 var no_context_mode: bool = false
 var temp_context_mode: bool = false
 var _pending_plain_chat: Dictionary = {}
+var _mode_scroll_from_bottom: Dictionary = {}
+var _mode_rendered_count: Dictionary = {}
+var _mode_initialized: bool = false
 var _is_compressing_context: bool = false
 var _live_stream_text: String = ""
 var _live_stream_status: String = ""
@@ -902,9 +905,17 @@ func _submit_input() -> void:
 		active_pending_task = {"type": "chat_message", "content": text}
 		_trigger_auto_save()
 		_pending_user_timestamp = _format_now_timestamp()
+		story.pending_user_action = text
+		_mode_scroll_from_bottom["chat"] = 0.0
+		ui["_restore_scroll_from_bottom"] = 0.0
 		var has_tools: bool = (mcp_manager != null and mcp_manager.has_active_tools()) or (custom_api_manager != null and custom_api_manager.has_active_apis()) or (web_search_manager != null and web_search_manager.enabled)
 		if has_tools and mcp_agent != null:
-			_pending_plain_chat.clear()
+			_pending_plain_chat = {
+				"user_text": text,
+				"user_ts": _pending_user_timestamp,
+				"no_context": no_context_mode,
+				"temp_context": temp_context_mode
+			}
 			mcp_agent.start_chat(text, _pending_user_timestamp, no_context_mode, temp_context_mode)
 		else:
 			if mcp_agent != null:
@@ -1001,6 +1012,8 @@ func handle_choice(choice_text: String) -> void:
 
 func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictionary) -> void:
 	active_pending_task.clear()
+	if vendor_manager != null and api != null:
+		vendor_manager.set_model_status(vendor_manager.active_vendor_id, api.model_name, "ok")
 	if api != null and (api.detect_provider() == "ollama" or ApiClient.is_local_host(str(api._parse_url(api.base_url).get("host", "")))):
 		api.fetch_active_model_context_limit(get_tree())
 
@@ -1013,6 +1026,8 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		return
 
 	if story.current_mode == "chat" and mcp_agent != null and mcp_agent.is_active():
+		_pending_plain_chat.clear()
+		story.pending_user_action = ""
 		mcp_agent.handle_turn(narrative, thinking, stats_data)
 		return
 
@@ -1106,20 +1121,59 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 
 func _on_stream_error(msg: String) -> void:
 	active_pending_task.clear()
-	clear_live_stream()
-	var err_action_fallback: String = str(_pending_plain_chat.get("user_text", ""))
+	if vendor_manager != null and api != null:
+		if "HTTP 429" in msg or "HTTP 402" in msg or "FreeUsageLimitError" in msg or "FREE_LIMIT" in msg:
+			vendor_manager.set_model_status(vendor_manager.active_vendor_id, api.model_name, "limit")
+		elif "HTTP 401" in msg or "HTTP 403" in msg or "HTTP 404" in msg or "ModelNotFoundError" in msg:
+			vendor_manager.set_model_status(vendor_manager.active_vendor_id, api.model_name, "unavailable")
+		if model_switcher != null and model_switcher.is_open:
+			model_switcher.refresh_list()
+	var pc_copy: Dictionary = _pending_plain_chat.duplicate(true)
 	_pending_plain_chat.clear()
-	if story.pending_user_action == "" and err_action_fallback != "":
-		story.pending_user_action = err_action_fallback
+	var err_action: String = str(pc_copy.get("user_text", "")).strip_edges()
+	var err_ts: String = str(pc_copy.get("user_ts", _pending_user_timestamp)).strip_edges()
+	var err_no_ctx: bool = bool(pc_copy.get("no_context", no_context_mode))
+	var err_tmp_ctx: bool = bool(pc_copy.get("temp_context", temp_context_mode))
 	if mcp_agent != null:
+		if err_action == "" and mcp_agent.has_method("get_pending_user_text"):
+			err_action = str(mcp_agent.call("get_pending_user_text")).strip_edges()
+		if err_ts == "" and mcp_agent.has_method("get_pending_user_timestamp"):
+			err_ts = str(mcp_agent.call("get_pending_user_timestamp")).strip_edges()
 		mcp_agent.on_stream_error()
+	if err_action == "":
+		err_action = story.pending_user_action.strip_edges()
+	clear_live_stream()
 
 	if sandbox_manager and sandbox_manager.is_generating_game:
 		sandbox_manager.on_stream_error(msg)
 		set_ui_locked(false)
 		return
 
-	story.add_story_entry(story.pending_user_action, "[color=#f87171]❌ Ошибка обращения к модели:\n" + msg + "[/color]")
+	if story.current_mode == "chat":
+		var err_entry: Dictionary = {
+			"action": err_action,
+			"user_timestamp": err_ts if err_ts != "" else _format_now_timestamp(),
+			"narrative": "[color=#f87171]❌ Ошибка обращения к модели:\n" + msg + "[/color]",
+			"timestamp": _format_now_timestamp(),
+			"model": api.model_name if api != null else "",
+			"address": api.base_url if api != null else "",
+			"user_in_context": (not err_no_ctx) and (not err_tmp_ctx),
+			"assistant_in_context": false,
+			"user_temp_context": err_tmp_ctx,
+			"assistant_temp_context": false
+		}
+		story.chat_story_log.append(err_entry)
+		_pending_user_timestamp = ""
+		story.pending_user_action = ""
+		if not err_no_ctx and not err_tmp_ctx:
+			_recalculate_chat_context_tokens()
+		update_smartbar_ui()
+		append_latest_narrative_entry()
+		set_ui_locked(false)
+		_trigger_auto_save()
+		return
+
+	story.add_story_entry(err_action, "[color=#f87171]❌ Ошибка обращения к модели:\n" + msg + "[/color]")
 	_stamp_latest_log_entry(_pending_user_timestamp)
 	_pending_user_timestamp = ""
 	story.pending_user_action = ""
@@ -2209,9 +2263,21 @@ func _on_web_search_toggled() -> void:
 	show_toast("🌐 Поиск в сети включён" if web_search_manager.enabled else "🌐 Поиск в сети выключен")
 
 func set_mode(mode: String) -> void:
+	if _mode_initialized and ui.has("messages_scroll"):
+		var sc_prev: ScrollContainer = ui["messages_scroll"] as ScrollContainer
+		if sc_prev != null and is_instance_valid(sc_prev) and sc_prev.visible:
+			var prev_max: float = NarrativeManager.get_max_scroll(sc_prev)
+			var dist_b: float = maxf(0.0, prev_max - float(sc_prev.scroll_vertical))
+			_mode_scroll_from_bottom[story.current_mode] = 0.0 if dist_b <= 24.0 else dist_b
+			var refs_d: Variant = ui.get("msg_card_refs", {})
+			if refs_d is Dictionary and (refs_d as Dictionary).size() > 0:
+				_mode_rendered_count[story.current_mode] = (refs_d as Dictionary).size()
+	_mode_initialized = true
 	if mode != "game" and sandbox_manager != null:
 		sandbox_manager.set_game_focus(false)
 	story.current_mode = mode
+	ui["_restore_scroll_from_bottom"] = float(_mode_scroll_from_bottom.get(mode, 0.0))
+	ui["_restore_tail_count"] = int(_mode_rendered_count.get(mode, 5))
 	var sb_on: bool = sandbox_manager != null and sandbox_manager.is_active
 	layout.apply_mode_visibility(mode, is_generating, quest.is_game_active, sb_on)
 	if mcp_agent != null:
@@ -2728,6 +2794,44 @@ func _cleanup_windows_dpi_compat_layer() -> void:
 	# Удаляем устаревший ключ ~ HIGHDPIAWARE из реестра (записанный в 0.5.11), который переводил окно в System-DPI и вызывал DWM-растяжение на втором мониторе
 	OS.create_process("reg.exe", ["delete", "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", "/v", exe_path, "/f"])
 
+func _probe_model_chat_status_async(tree: SceneTree, v_url: String, tok: String, model_id: String) -> String:
+	if tree == null or tree.root == null:
+		return ""
+	var req: HTTPRequest = HTTPRequest.new()
+	req.timeout = 7.0
+	tree.root.add_child(req)
+	var u_clean: String = v_url.strip_edges().rstrip("/")
+	var ep: String = u_clean + "/chat/completions"
+	var eff_tok: String = tok.strip_edges()
+	if eff_tok == "" and ("opencode.ai" in u_clean.to_lower()):
+		eff_tok = "public"
+	var hdrs: Array[String] = ["Content-Type: application/json", "Accept: application/json"]
+	if eff_tok != "":
+		hdrs.append("Authorization: Bearer " + eff_tok)
+	var body: String = JSON.stringify({
+		"model": model_id,
+		"messages": [{"role": "user", "content": "ok"}],
+		"max_tokens": 1,
+		"stream": false
+	})
+	var err: int = req.request(ep, PackedStringArray(hdrs), HTTPClient.METHOD_POST, body)
+	if err != OK:
+		req.queue_free()
+		return ""
+	var res: Array = await req.request_completed
+	req.queue_free()
+	var r_res: int = int(res[0])
+	var r_code: int = int(res[1])
+	if r_res != HTTPRequest.RESULT_SUCCESS:
+		return ""
+	if r_code >= 200 and r_code < 300:
+		return "ok"
+	if r_code == 429 or r_code == 402:
+		return "limit"
+	if r_code == 401 or r_code == 403 or r_code == 404:
+		return "unavailable"
+	return ""
+
 func _refresh_free_vendors_models_async() -> void:
 	if vendor_manager == null or api == null:
 		return
@@ -2735,22 +2839,40 @@ func _refresh_free_vendors_models_async() -> void:
 	if tree == null:
 		return
 	await tree.create_timer(1.2).timeout
-	for vid in ["opencode_free", "pollinations_free"]:
+	for vid in ["pollinations_free", "opencode_free"]:
 		var v: Dictionary = vendor_manager.get_vendor_by_id(vid)
 		if v.is_empty() or not bool(v.get("enabled", false)):
 			continue
 		var v_url: String = str(v.get("base_url", "")).strip_edges()
 		if v_url == "":
 			continue
+		var v_tok: String = str(v.get("auth_token", v.get("api_key", ""))).strip_edges()
 		var probe: ApiClient = ApiClient.new()
 		probe.base_url = v_url
 		probe.provider = str(v.get("protocol", "openai"))
-		probe.auth_token = str(v.get("auth_token", v.get("api_key", ""))).strip_edges()
+		probe.auth_token = v_tok
 		var res: Dictionary = await probe.fetch_models(tree)
 		if res.has("models") and res["models"] is Array and (res["models"] as Array).size() > 0:
 			var fetched: Array = res["models"] as Array
 			var merged: Array = VendorManager.merge_known_models(v, fetched)
 			vendor_manager.set_vendor_models(vid, merged)
+			if vid == "pollinations_free":
+				for pm in merged:
+					if VendorManager.is_free_model(v, str(pm)):
+						vendor_manager.set_model_status(vid, str(pm), "ok")
+			elif vid == "opencode_free":
+				var test_m: String = "big-pickle" if merged.has("big-pickle") else str(merged[0])
+				var oc_st: String = await _probe_model_chat_status_async(tree, v_url, v_tok, test_m)
+				if oc_st != "":
+					for om in merged:
+						if VendorManager.is_free_model(v, str(om)):
+							vendor_manager.set_model_status(vid, str(om), oc_st)
+					# Если активен opencode_free без ключа и сервер вернул 429 limit, автоматически переключаем на доступный pollinations_free
+					if oc_st != "ok" and vendor_manager.active_vendor_id == "opencode_free" and not is_generating:
+						var pv: Dictionary = vendor_manager.get_vendor_by_id("pollinations_free")
+						if not pv.is_empty():
+							vendor_manager.set_active("pollinations_free", "openai-fast")
+							_on_vendor_applied(pv, "openai-fast")
 			if model_switcher != null and model_switcher.is_open:
 				model_switcher.refresh_list()
 			if vendors_modal != null and vendors_modal.visible:
