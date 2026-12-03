@@ -136,7 +136,7 @@ func _ready() -> void:
 
 	_resize_timer = Timer.new()
 	_resize_timer.one_shot = true
-	_resize_timer.wait_time = 0.18
+	_resize_timer.wait_time = 0.04 if (OS.has_feature("android") or OS.has_feature("ios")) else 0.12
 	_resize_timer.timeout.connect(_apply_debounced_resize)
 	add_child(_resize_timer)
 
@@ -170,8 +170,6 @@ func _ready() -> void:
 		settings_drawer.web_search_toggled.connect(_on_web_search_toggled)
 	if settings_drawer.has_signal("top_inset_changed"):
 		settings_drawer.top_inset_changed.connect(_on_top_inset_changed)
-	if settings_drawer.has_signal("calibrate_display_requested"):
-		settings_drawer.calibrate_display_requested.connect(_on_calibrate_display_requested)
 	if settings_drawer.has_signal("install_update_requested"):
 		settings_drawer.install_update_requested.connect(_on_update_now_pressed)
 	if settings_drawer.has_signal("open_last_sandbox_requested"):
@@ -326,6 +324,19 @@ func _bind_events() -> void:
 	for sp_key in ["smart_bar_panel", "bottom_dock_panel", "choices_scroll", "top_safe_spacer", "left_stage"]:
 		if ui.has(sp_key) and ui[sp_key] is Control:
 			(ui[sp_key] as Control).resized.connect(_sync_feed_spacers)
+	if ui.has("choices_container") and ui["choices_container"] is Control:
+		var cc_w: Control = ui["choices_container"] as Control
+		cc_w.resized.connect(func():
+			if layout != null:
+				layout.update_choices_scroll_height()
+			_sync_feed_spacers()
+		)
+		if cc_w is Container:
+			(cc_w as Container).sort_children.connect(func():
+				if layout != null:
+					layout.update_choices_scroll_height()
+				_sync_feed_spacers()
+			)
 	if ui.has("messages_scroll") and ui["messages_scroll"] is ScrollContainer and ui.has("feed_vscrollbar") and ui["feed_vscrollbar"] is VScrollBar:
 		var m_sc_w: ScrollContainer = ui["messages_scroll"] as ScrollContainer
 		var f_vb_w: VScrollBar = ui["feed_vscrollbar"] as VScrollBar
@@ -1692,9 +1703,13 @@ func _sync_feed_spacers() -> void:
 				continue
 			if ch_n is Control and (ch_n as Control).visible:
 				var ch_ctrl: Control = ch_n as Control
-				var ch_h: float = maxf(ch_ctrl.size.y, ch_ctrl.get_combined_minimum_size().y)
-				if ch_ctrl == choices_c and ls_c != null and ls_c.size.y > 120.0:
-					ch_h = minf(ch_h, LayoutStyle.get_choices_max_height(ls_c.size.y))
+				var ch_h: float = maxf(ch_ctrl.size.y, maxf(ch_ctrl.custom_minimum_size.y, ch_ctrl.get_combined_minimum_size().y))
+				if ch_ctrl == choices_c:
+					var cc_in: Control = ui.get("choices_container", null) as Control
+					if cc_in != null and cc_in.visible and cc_in.get_child_count() > 0:
+						var ref_h: float = ls_c.size.y if (ls_c != null and ls_c.size.y > 120.0) else get_viewport_rect().size.y
+						var max_ch_h: float = LayoutStyle.get_choices_max_height(ref_h)
+						ch_h = maxf(ch_h, minf(ceilf(cc_in.get_combined_minimum_size().y + 6.0), max_ch_h))
 				if ch_ctrl != edge_b:
 					any_bot_vis = true
 				bot_reserve_h += ch_h
@@ -1702,7 +1717,7 @@ func _sync_feed_spacers() -> void:
 	if vis_bot_count > 1:
 		bot_reserve_h += lv_sep * float(vis_bot_count - 1)
 	if ls_c != null and ls_c.size.y > 160.0:
-		bot_reserve_h = minf(bot_reserve_h, ls_c.size.y * 0.56)
+		bot_reserve_h = minf(bot_reserve_h, ls_c.size.y * 0.68)
 
 	# Лента ВСЕГДА остаётся на всю высоту left_stage (фоновый слой без резкой обрезки!)
 	if ui.has("messages_scroll") and ui["messages_scroll"] is ScrollContainer:
@@ -1711,7 +1726,19 @@ func _sync_feed_spacers() -> void:
 		m_sc.offset_bottom = 0.0
 	_last_bot_reserve_h = bot_reserve_h
 	if ui.has("feed_bottom_spacer") and ui["feed_bottom_spacer"] is Control:
-		(ui["feed_bottom_spacer"] as Control).custom_minimum_size.y = roundf(bot_reserve_h + 14.0)
+		var bot_sp_ctrl: Control = ui["feed_bottom_spacer"] as Control
+		var prev_sp_h: float = bot_sp_ctrl.custom_minimum_size.y
+		var next_sp_h: float = roundf(bot_reserve_h + 26.0)
+		bot_sp_ctrl.custom_minimum_size.y = next_sp_h
+		# Если нижний спейсер вырос (например, появились или перенеслись строки вариантов действий),
+		# доскролливаем ленту так, чтобы блок со сценой никогда не заезжал под варианты действий
+		if next_sp_h > prev_sp_h + 1.0 and not (_has_virtual_keyboard and Time.get_ticks_msec() < _kb_anim_lock_until_ms):
+			var m_sc2: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+			if m_sc2 != null and is_instance_valid(m_sc2) and m_sc2.visible:
+				var vb2: VScrollBar = m_sc2.get_v_scroll_bar()
+				var old_max2: float = maxf(0.0, vb2.max_value - vb2.page) if vb2 != null else 0.0
+				if Time.get_ticks_msec() < int(ui.get("_initial_snap_until_ms", 0)) + 220 or (old_max2 - float(m_sc2.scroll_vertical)) <= 40.0:
+					ui["_initial_snap_until_ms"] = maxi(int(ui.get("_initial_snap_until_ms", 0)), Time.get_ticks_msec() + 120)
 
 	# Нижняя полупрозрачная подложка-градиент с блюром под всеми нижними блоками
 	if ui.has("bottom_fade_bg") and ui["bottom_fade_bg"] is Control:
@@ -1747,6 +1774,20 @@ func _apply_debounced_resize() -> void:
 	_apply_viewport_resize_now(force)
 
 func _on_viewport_resized() -> void:
+	var win: Window = get_window()
+	var cur_sz: Vector2i = win.size if win != null else Vector2i.ZERO
+	# При повороте экрана (смена портрет <-> альбом) фиксируем текущую видимую карточку и применяем макет мгновенно без ожидания таймера
+	var was_port: bool = (_last_win_size.x < _last_win_size.y)
+	var now_port: bool = (cur_sz.x < cur_sz.y)
+	if _last_win_size != Vector2i.ZERO and cur_sz != Vector2i.ZERO and was_port != now_port:
+		var rot_snap: Dictionary = NarrativeManager.capture_visible_scroll_anchor(ui)
+		if not rot_snap.is_empty():
+			rot_snap["until_ms"] = Time.get_ticks_msec() + 240
+			ui["_rotation_anchor"] = rot_snap
+		if _resize_timer != null:
+			_resize_timer.stop()
+		_apply_viewport_resize_now(true)
+		return
 	_schedule_viewport_resize(true)
 
 func _reposition_open_overlays() -> void:
@@ -1803,54 +1844,43 @@ func _on_ui_scale_changed() -> void:
 	# Объединяем быстрые нажатия +/- в один плавный пересчёт без фризов
 	_schedule_viewport_resize(true)
 
-func _on_calibrate_display_requested() -> void:
-	var win: Window = get_window()
-	var scr: int = win.current_screen if win != null else DisplayServer.SCREEN_PRIMARY
-	var scr_sz: Vector2i = DisplayServer.screen_get_size(scr)
-	var scr_dpi: int = DisplayServer.screen_get_dpi(scr)
-	if scr_dpi <= 48:
-		scr_dpi = 96
-	var scr_scale: float = maxf(1.0, DisplayServer.screen_get_scale(scr))
-	var win_dpi_patched: bool = false
-	if OS.get_name() == "Windows" and not OS.has_feature("editor"):
-		var exe_win: String = OS.get_executable_path().replace("/", "\\")
-		if not exe_win.is_empty():
-			var reg_out: Array = []
-			var rc: int = OS.execute("reg.exe", PackedStringArray([
-				"add",
-				"HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
-				"/v", exe_win,
-				"/t", "REG_SZ",
-				"/d", "~ HIGHDPIAWARE",
-				"/f"
-			]), reg_out, true)
-			win_dpi_patched = (rc == 0)
-	if win != null:
-		win.snap_2d_transforms_to_pixel = true
-		win.snap_2d_vertices_to_pixel = true
-	var is_mob: bool = layout != null and layout.is_mobile_view
-	if is_mob:
-		ThemeManager.set_ui_scale_portrait(1.0)
-	else:
-		ThemeManager.set_ui_scale_landscape(1.0)
-	var eff_scale: float = layout.compute_effective_scale(win, win.size if win != null else scr_sz, is_mob) if layout != null else scr_scale
-	ThemeManager.recalibrate_fonts_for_display(scr_dpi, maxf(scr_scale, eff_scale))
-	_last_screen_idx = scr
-	_last_screen_dpi = scr_dpi
-	_apply_theme_to_ui()
-	_apply_viewport_resize_now(true)
-	if settings_drawer != null:
-		settings_drawer.refresh_dynamic_labels()
-		if settings_drawer.is_open:
-			settings_drawer.schedule_rebuild()
-	if win_dpi_patched:
-		show_toast("🖥 Windows HIGHDPIAWARE включён (%dx%d · %d DPI) — перезапустите приложение для 100%% чёткости" % [
-			scr_sz.x, scr_sz.y, scr_dpi
-		])
-	else:
-		show_toast("🖥 Дисплей #%d · %dx%d · %d DPI · %d%% — чёткость перекалибрована" % [
-			scr + 1, scr_sz.x, scr_sz.y, scr_dpi, int(roundf(eff_scale * 100.0))
-		])
+func _sync_android_window_background(bg_col: Color) -> void:
+	if not OS.has_feature("android") or not Engine.has_singleton("AndroidRuntime"):
+		return
+	var rt: Object = Engine.get_singleton("AndroidRuntime")
+	if rt == null:
+		return
+	var act: Variant = rt.call("getActivity")
+	if act == null or not (act is JavaObject):
+		return
+	var r_i: int = clampi(int(roundf(bg_col.r * 255.0)), 0, 255)
+	var g_i: int = clampi(int(roundf(bg_col.g * 255.0)), 0, 255)
+	var b_i: int = clampi(int(roundf(bg_col.b * 255.0)), 0, 255)
+	# Знаковый 32-bit ARGB int для Android Color (0xFFRRGGBB -> отрицательный int32)
+	var argb_u: int = (0xFF << 24) | (r_i << 16) | (g_i << 8) | b_i
+	var argb_s: int = argb_u - 0x100000000 if argb_u >= 0x80000000 else argb_u
+	var apply_cb: Callable = func():
+		var win_j: Variant = (act as JavaObject).call("getWindow")
+		if JavaClassWrapper.get_exception() != null or win_j == null:
+			return
+		(win_j as JavaObject).call("setNavigationBarColor", argb_s)
+		JavaClassWrapper.get_exception()
+		(win_j as JavaObject).call("setStatusBarColor", argb_s)
+		JavaClassWrapper.get_exception()
+		(win_j as JavaObject).call("setNavigationBarContrastEnforced", false)
+		JavaClassWrapper.get_exception()
+		var decor_j: Variant = (win_j as JavaObject).call("getDecorView")
+		if JavaClassWrapper.get_exception() == null and decor_j != null:
+			(decor_j as JavaObject).call("setBackgroundColor", argb_s)
+			JavaClassWrapper.get_exception()
+			var root_v: Variant = (decor_j as JavaObject).call("getRootView")
+			if JavaClassWrapper.get_exception() == null and root_v != null:
+				(root_v as JavaObject).call("setBackgroundColor", argb_s)
+				JavaClassWrapper.get_exception()
+	var runnable: Variant = rt.call("createRunnableFromGodotCallable", apply_cb)
+	if JavaClassWrapper.get_exception() == null and runnable != null:
+		(act as JavaObject).call("runOnUiThread", runnable)
+		JavaClassWrapper.get_exception()
 
 func _on_top_inset_changed() -> void:
 	_update_root_margins()
@@ -2227,6 +2257,9 @@ func append_latest_narrative_entry() -> void:
 	if log_arr.is_empty():
 		rebuild_narrative()
 		return
+	# Сначала обновляем варианты действий и нижний спейсер, чтобы smart_scroll сразу учитывал высоту кнопок выбора!
+	refresh_choices()
+	_sync_feed_spacers()
 	NarrativeManager.append_entry_cards(
 		ui,
 		log_arr,
@@ -2239,13 +2272,15 @@ func append_latest_narrative_entry() -> void:
 		_on_toggle_temp_context_index,
 		_on_delete_message_index
 	)
-	refresh_choices()
 	call_deferred("_sync_feed_spacers")
 
 func rebuild_narrative() -> void:
 	_kb_anim_lock_until_ms = 0
 	_kb_locked_bottom_y = -1.0
 	ui["_kb_anim_lock_until_ms"] = 0
+	# Сначала обновляем варианты действий и нижний спейсер, чтобы smart_scroll сразу учитывал высоту кнопок выбора!
+	refresh_choices()
+	_sync_feed_spacers()
 	NarrativeManager.render_messages(
 		ui,
 		story.get_active_log(),
@@ -2257,7 +2292,6 @@ func rebuild_narrative() -> void:
 		_on_toggle_temp_context_index,
 		_on_delete_message_index
 	)
-	refresh_choices()
 	call_deferred("_sync_feed_spacers")
 
 func _on_toggle_think_index(idx: int) -> void:
@@ -2512,6 +2546,10 @@ func _apply_theme_to_ui() -> void:
 	var font_sz: int = layout.current_font_size if layout != null else 16
 	theme = ThemeManager.create_theme(font_sz)
 	var pal: Dictionary = ThemeManager.get_palette()
+	if ui.has("base_bg_rect") and ui["base_bg_rect"] is ColorRect:
+		(ui["base_bg_rect"] as ColorRect).color = pal["bg_canvas"]
+	RenderingServer.set_default_clear_color(pal["bg_canvas"])
+	_sync_android_window_background(pal["bg_canvas"])
 	if ui.has("theme_btn"):
 		var _compact_t: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
 		ui["theme_btn"].text = ThemeManager.get_mode_label().substr(0, 2).strip_edges() if _compact_t else ThemeManager.get_mode_label()

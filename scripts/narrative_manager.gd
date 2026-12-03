@@ -473,16 +473,88 @@ static func _create_delete_icon_button(entry_idx_or_box: Variant, is_user_msg: b
 	)
 	return btn
 
-const INITIAL_TAIL_COUNT: int = 8
+const INITIAL_TAIL_COUNT: int = 10
+
+static func _find_first_visible_card(ui: Dictionary) -> Control:
+	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
+	if sc == null or not is_instance_valid(sc) or list == null or not is_instance_valid(list):
+		return null
+	var top_sp: Control = ui.get("feed_top_spacer", null) as Control
+	var bot_sp: Control = ui.get("feed_bottom_spacer", null) as Control
+	var stream_box: Control = ui.get("narrative_box", null) as Control
+	var top_pad: float = top_sp.custom_minimum_size.y if (top_sp != null and is_instance_valid(top_sp)) else 48.0
+	var view_top_y: float = float(sc.scroll_vertical) + top_pad * 0.65
+	var fallback_card: Control = null
+	for ch in list.get_children():
+		if ch == top_sp or ch == bot_sp or ch == stream_box or not (ch is Control):
+			continue
+		var c: Control = ch as Control
+		if not c.visible:
+			continue
+		fallback_card = c
+		if c.position.y + c.size.y > view_top_y + 4.0:
+			return c
+	return fallback_card
+
+static func capture_visible_scroll_anchor(ui: Dictionary) -> Dictionary:
+	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
+	if sc == null or not is_instance_valid(sc) or list == null or not is_instance_valid(list) or not sc.visible:
+		return {}
+	var vbar: VScrollBar = sc.get_v_scroll_bar()
+	var max_s: float = maxf(0.0, list.size.y - sc.size.y)
+	if vbar != null:
+		max_s = maxf(max_s, maxf(0.0, vbar.max_value - vbar.page))
+	var at_bottom: bool = (max_s - float(sc.scroll_vertical)) <= 32.0
+	var card: Control = _find_first_visible_card(ui)
+	var screen_offset: float = 0.0
+	if card != null:
+		screen_offset = card.position.y - float(sc.scroll_vertical)
+	return {
+		"card": card,
+		"screen_offset": screen_offset,
+		"at_bottom": at_bottom,
+		"last_h": list.size.y
+	}
+
+static func apply_visible_scroll_anchor(ui: Dictionary, snap: Dictionary) -> void:
+	if snap.is_empty():
+		return
+	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
+	if sc == null or not is_instance_valid(sc) or list == null or not is_instance_valid(list):
+		return
+	var vbar: VScrollBar = sc.get_v_scroll_bar()
+	var max_s: float = maxf(0.0, list.size.y - sc.size.y)
+	if vbar != null:
+		max_s = maxf(max_s, maxf(0.0, vbar.max_value - vbar.page))
+	if bool(snap.get("at_bottom", false)):
+		sc.scroll_vertical = int(roundf(max_s))
+	else:
+		var card_var: Variant = snap.get("card", null)
+		var card: Control = card_var as Control if (card_var is Control and is_instance_valid(card_var)) else null
+		if card != null and card.get_parent() == list:
+			var target_s: float = card.position.y - float(snap.get("screen_offset", 0.0))
+			sc.scroll_vertical = clampi(int(roundf(target_s)), 0, int(roundf(max_s)))
+		else:
+			var delta_h: float = list.size.y - float(snap.get("last_h", list.size.y))
+			if absf(delta_h) > 0.5:
+				sc.scroll_vertical = clampi(int(roundf(float(sc.scroll_vertical) + delta_h)), 0, int(roundf(max_s)))
+	if ui.has("_sync_feed_vbar_cb") and ui["_sync_feed_vbar_cb"] is Callable:
+		(ui["_sync_feed_vbar_cb"] as Callable).call()
 
 static func _ensure_sort_children_hook(ui: Dictionary) -> void:
 	if bool(ui.get("_sort_children_hooked", false)):
 		return
 	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
-	if list == null or not is_instance_valid(list):
+	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+	if list == null or not is_instance_valid(list) or sc == null or not is_instance_valid(sc):
 		return
 	ui["_sort_children_hooked"] = true
+	# Подписываемся и на list.sort_children, и на sc.sort_children (в sc.sort_children VScrollBar.max_value УЖЕ обновлён ДО отрисовки кадра!)
 	list.sort_children.connect(func(): NarrativeManager._on_messages_list_sorted(ui))
+	sc.sort_children.connect(func(): NarrativeManager._on_messages_list_sorted(ui))
 
 static func _on_messages_list_sorted(ui: Dictionary) -> void:
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
@@ -490,25 +562,22 @@ static func _on_messages_list_sorted(ui: Dictionary) -> void:
 	if sc == null or not is_instance_valid(sc) or list == null or not is_instance_valid(list):
 		return
 	var now_ms: int = Time.get_ticks_msec()
-	# 1) Синхронная компенсация высоты в том же кадре ДО отрисовки при фоновой подгрузке старых сообщений сверху
+	# 1) Фиксация позиции чтения при повороте экрана / смене ориентации (0 скачков)
+	if ui.has("_rotation_anchor") and ui["_rotation_anchor"] is Dictionary:
+		var rot_lk: Dictionary = ui["_rotation_anchor"] as Dictionary
+		apply_visible_scroll_anchor(ui, rot_lk)
+		if now_ms >= int(rot_lk.get("until_ms", 0)):
+			ui.erase("_rotation_anchor")
+		return
+	# 2) Синхронная компенсация позиции видимой карточки в том же кадре ДО отрисовки при фоновой подгрузке старых сообщений сверху
 	if ui.has("_prepend_lock") and ui["_prepend_lock"] is Dictionary:
 		var lk: Dictionary = ui["_prepend_lock"] as Dictionary
-		var new_h: float = list.size.y
-		var last_h: float = float(lk.get("last_h", new_h))
-		var delta_h: float = new_h - last_h
-		lk["last_h"] = new_h
-		if delta_h > 0.5:
-			var vbar: VScrollBar = sc.get_v_scroll_bar()
-			var max_s: float = maxf(0.0, new_h - sc.size.y)
-			if vbar != null:
-				max_s = maxf(max_s, maxf(0.0, vbar.max_value - vbar.page))
-			sc.scroll_vertical = clampi(int(roundf(float(sc.scroll_vertical) + delta_h)), 0, int(roundf(max_s)))
-			if ui.has("_sync_feed_vbar_cb") and ui["_sync_feed_vbar_cb"] is Callable:
-				(ui["_sync_feed_vbar_cb"] as Callable).call()
+		apply_visible_scroll_anchor(ui, lk)
+		lk["last_h"] = list.size.y
 		if now_ms >= int(lk.get("until_ms", 0)):
 			ui.erase("_prepend_lock")
 		return
-	# 2) Мгновенная привязка скролла на 0-м кадре при переключении сцен (исключает вспышку верха ленты)
+	# 3) Мгновенная привязка скролла на 0-м кадре при загрузке сцены или росте нижнего спейсера под варианты действий
 	if now_ms < int(ui.get("_initial_snap_until_ms", 0)):
 		var anchor_var: Variant = ui.get("last_user_card", null)
 		var anchor: Control = anchor_var as Control if anchor_var is Control else null
@@ -842,7 +911,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 	if bot_sp != null and bot_sp.get_parent() == list:
 		list.move_child(bot_sp, list.get_child_count() - 1)
 
-	ui["_initial_snap_until_ms"] = Time.get_ticks_msec() + 140
+	ui["_initial_snap_until_ms"] = Time.get_ticks_msec() + 260
 	smart_scroll(ui)
 
 	if start_idx > 0:
@@ -897,11 +966,10 @@ static func step_background_render(ui: Dictionary) -> void:
 	var top_sp: Control = ui.get("feed_top_spacer", null) as Control
 	var insert_at: int = (top_sp.get_index() + 1) if (top_sp != null and top_sp.get_parent() == list) else 0
 
-	# Фиксируем текущую высоту до вставки; _on_messages_list_sorted компенсирует delta_h ДО отрисовки кадра (без скачков и морганий)
-	ui["_prepend_lock"] = {
-		"last_h": list.size.y,
-		"until_ms": now_ms + 90
-	}
+	# Фиксируем экранную координату первой видимой карточки до вставки; sc.sort_children удерживает её на том же пикселе экрана ДО отрисовки кадра
+	var snap_lk: Dictionary = capture_visible_scroll_anchor(ui)
+	snap_lk["until_ms"] = now_ms + 110
+	ui["_prepend_lock"] = snap_lk
 
 	var t0_us: int = Time.get_ticks_usec()
 	var built_count: int = 0
@@ -1255,6 +1323,8 @@ static func _apply_smart_scroll(sc: ScrollContainer, anchor: Control) -> void:
 		return
 	var vbar: VScrollBar = sc.get_v_scroll_bar()
 	var max_scroll: float = maxf(0.0, vbar.max_value - vbar.page) if vbar != null else 0.0
+	if sc.get_child_count() > 0 and sc.get_child(0) is Control:
+		max_scroll = maxf(max_scroll, maxf(0.0, (sc.get_child(0) as Control).size.y - sc.size.y))
 	if anchor != null and is_instance_valid(anchor) and anchor.is_visible_in_tree():
 		var top_pad: float = 8.0
 		var m_list: Node = anchor.get_parent()

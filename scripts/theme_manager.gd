@@ -213,12 +213,19 @@ static func _make_crisp_system_font(names: PackedStringArray, weight: int, itali
 	sf.font_names = names
 	sf.font_weight = weight
 	sf.font_italic = italic
-	# 1:1 нативная FreeType-растеризация: oversampling ВСЕГДА 0.0 (иначе при content_scale_factor=1.0
-	# Godot рендерит глиф крупнее и билинейно размывает его обратно!). HINTING_NORMAL + DISABLED subpixel
-	# привязывают штрихи строго к целым физическим пикселям без мыла и без инверсии цветных пиктограмм.
-	sf.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
-	sf.hinting = TextServer.HINTING_NORMAL
-	sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+	# На настольном Vulkan включаем настоящее субпиксельное сглаживание ClearType (LCD HRGB + HINTING_LIGHT + 1/4 subpixel),
+	# что даёт 3-кратную горизонтальную чёткость глифов без мыла. На OpenGL-фолбэке оставляем GRAY, чтобы не ломать альфа-канал.
+	var drv: String = RenderingServer.get_current_rendering_driver_name().to_lower()
+	var is_gl: bool = drv.contains("opengl") or drv.contains("gl")
+	if not is_gl:
+		sf.antialiasing = TextServer.FONT_ANTIALIASING_LCD
+		sf.hinting = TextServer.HINTING_LIGHT
+		sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_ONE_QUARTER
+	else:
+		sf.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+		sf.hinting = TextServer.HINTING_NORMAL
+		sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+	sf.force_autohinter = false
 	sf.oversampling = 0.0
 	sf.allow_system_fallback = true
 	sf.multichannel_signed_distance_field = false

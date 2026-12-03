@@ -30,10 +30,13 @@ func compute_effective_scale(win: Window, win_size: Vector2i, mobile_layout: boo
 	var screen_dpi: int = DisplayServer.screen_get_dpi(scr)
 	var base_auto: float = 1.0
 	if is_touch_os:
-		# На смартфоне/планшете комбинируем физическую плотность экрана (DPI/160) и целевую логическую ширину
+		# На смартфоне/планшете базовый масштаб зависит ТОЛЬКО от инвариантной короткой стороны экрана и DPI.
+		# Благодаря этому поворот портрет <-> альбом НЕ меняет content_scale_factor и размер шрифта (если пользовательские % равны),
+		# полностью устраняя сброс FreeType-атласа, пересборку всей ленты и многосекундные фризы при смене ориентации!
 		var dpi_scale: float = clampf(float(screen_dpi) / 160.0, 1.0, 3.5) if screen_dpi > 60 else 2.0
-		var target_logical_w: float = 400.0 if mobile_layout else 820.0
-		var fit_scale: float = float(win_size.x) / target_logical_w
+		var scr_sz: Vector2i = DisplayServer.screen_get_size(scr)
+		var short_side: float = float(mini(scr_sz.x, scr_sz.y)) if (scr_sz.x > 0 and scr_sz.y > 0) else float(mini(win_size.x, win_size.y))
+		var fit_scale: float = short_side / 400.0
 		base_auto = clampf(lerpf(fit_scale, dpi_scale, 0.35), 1.0, 3.25)
 	else:
 		# На ПК учитываем реальный масштаб ОС и DPI монитора + размер окна, привязывая к чётким шагам 0.25 (без мыла!)
@@ -138,8 +141,8 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 	if ui.has("left_vbox"):
 		ui["left_vbox"].custom_minimum_size = Vector2(0, 0)
 
-	# 2. ЦЕЛЫЙ НАТИВНЫЙ РАЗМЕР ШРИФТА (чёткая FreeType-растеризация на любом % масштаба Windows)
-	var base_pt: float = 15.0 if is_mobile_view else 14.0
+	# 2. ЦЕЛЫЙ НАТИВНЫЙ РАЗМЕР ШРИФТА (на мобильных инвариантен к повороту экрана — без фриза и без пересборки ленты!)
+	var base_pt: float = 15.0 if (is_touch_os or is_mobile_view) else 14.0
 	current_font_size = clampi(int(roundf(base_pt * ui_pixel_mult)), 13, 40)
 	var font_changed: bool = (current_font_size != _last_font_size)
 	if font_changed:
@@ -290,16 +293,25 @@ func update_choices_scroll_height() -> void:
 		return
 	var sc: ScrollContainer = ui["choices_scroll"]
 	var cc: Control = ui["choices_container"]
-	var vp_h: float = host.get_viewport_rect().size.y
-	if vp_h < 120.0:
+	# Прижимаем кнопки вариантов к нижней границе области (над полем ввода), оставляя свободное пространство сверху
+	cc.size_flags_vertical = Control.SIZE_EXPAND | Control.SIZE_SHRINK_END
+	if cc is BoxContainer:
+		(cc as BoxContainer).alignment = BoxContainer.ALIGNMENT_END
+	var ref_h: float = host.get_viewport_rect().size.y
+	if ui.has("left_stage") and ui["left_stage"] is Control:
+		var ls_h: float = (ui["left_stage"] as Control).size.y
+		if ls_h > 120.0:
+			ref_h = ls_h
+	if ref_h < 120.0:
 		return
-	var max_h: float = LayoutStyle.get_choices_max_height(vp_h)
+	var max_h: float = LayoutStyle.get_choices_max_height(ref_h)
 	var content_h: float = cc.get_combined_minimum_size().y
-	if content_h <= 1.0:
+	if not cc.visible or cc.get_child_count() == 0 or content_h <= 1.0:
 		sc.custom_minimum_size.y = 0.0
 	else:
-		sc.custom_minimum_size.y = minf(content_h + 4.0, max_h)
+		sc.custom_minimum_size.y = minf(ceilf(content_h + 6.0), max_h)
 	if host != null and host.has_method("_sync_feed_spacers"):
+		host.call("_sync_feed_spacers")
 		host.call_deferred("_sync_feed_spacers")
 
 func update_setting_input_height() -> void:

@@ -17,7 +17,6 @@ signal theme_mode_changed(mode: int)
 signal fast_mode_toggled
 signal web_search_toggled
 signal top_inset_changed
-signal calibrate_display_requested
 
 var current_anchor: Control = null
 var toggle_button: Control = null
@@ -381,17 +380,6 @@ func build_ui() -> void:
 		ui_scale_changed.emit()
 	)
 	scale_flow.add_child(reset_scale_btn)
-
-	var cal_btn: Button = Button.new()
-	cal_btn.text = "🖥 Исправить чёткость (DPI)"
-	cal_btn.tooltip_text = "Включить нативный 1:1 DPI (на Windows отключает системное размытие HIGHDPIAWARE в реестре пользователя) и перекалибровать шрифты под текущий дисплей"
-	cal_btn.custom_minimum_size = Vector2(0, 30)
-	cal_btn.add_theme_font_size_override("font_size", small_f)
-	CommonStyle.apply_accent_button_style(cal_btn, true, 8, 10, 3)
-	cal_btn.pressed.connect(func():
-		calibrate_display_requested.emit()
-	)
-	scale_flow.add_child(cal_btn)
 
 	# Верхний отступ под шторку / вырез (раздельно для вертикали и горизонтали)
 	var inset_flow: HFlowContainer = _make_flow(sec_scale, 8, 5)
