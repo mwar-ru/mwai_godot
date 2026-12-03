@@ -8,6 +8,10 @@ const COLOR_BORDER       = Color("#2a2d4a")
 const COLOR_ACCENT       = Color("#4facfe")
 const COLOR_TEXT_PRIMARY = Color("#ffffff")
 const COLOR_TEXT_MUTED   = Color("#94a3b8")
+const UI_ANIM_DURATION: float = 0.22
+
+static var _center_map_icon_cache: Dictionary = {}
+static var _blur_fade_shader: Shader = null
 
 static var _re_item: RegEx
 static var _re_loc: RegEx
@@ -18,6 +22,8 @@ static var _re_bold_md: RegEx
 static var _re_multi_space: RegEx
 static var _re_md_code: RegEx
 static var _re_md_link: RegEx
+static var _re_bare_url: RegEx
+static var _re_bbcode_protect: RegEx
 static var _re_md_strike: RegEx
 static var _re_md_italic: RegEx
 static var _regex_ready: bool = false
@@ -34,12 +40,68 @@ static func _ensure_regexes() -> void:
 	_re_multi_space = RegEx.create_from_string("\\s{2,}")
 	_re_md_code = RegEx.create_from_string("\\x60([^\\x60\\n]+)\\x60")
 	_re_md_link = RegEx.create_from_string("\\[lb\\]([^\\]]+)\\]\\((https?://[^)\\s]+)\\)")
+	_re_bare_url = RegEx.create_from_string("(?i)(?:https?://|(?<![\\w/])www\\.)[^\\s<>\"'\\x60]+")
+	_re_bbcode_protect = RegEx.create_from_string("\\[(?:url=[^\\]]+\\][\\s\\S]*?\\[/url|code\\][\\s\\S]*?\\[/code)\\]")
 	_re_md_strike = RegEx.create_from_string("~~([^~\\n]+)~~")
 	_re_md_italic = RegEx.create_from_string("(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)")
 	_regex_ready = true
 
 static func escape_bbcode(text: String) -> String:
 	return text.replace("[", "[lb]")
+
+static func _split_url_trailing(raw_url: String) -> Array[String]:
+	var u: String = raw_url
+	var tail: String = ""
+	while u.length() > 0:
+		var last: String = u.substr(u.length() - 1, 1)
+		if last == "." or last == "," or last == ";" or last == ":" or last == "!" or last == "?" or last == "]" or last == "}" or last == ">":
+			tail = last + tail
+			u = u.substr(0, u.length() - 1)
+			continue
+		if last == ")":
+			if u.count(")") > u.count("("):
+				tail = last + tail
+				u = u.substr(0, u.length() - 1)
+				continue
+		break
+	return [u, tail]
+
+static func _linkify_bare_urls(text: String, c_link: String) -> String:
+	_ensure_regexes()
+	var saved: Array[String] = []
+	var s: String = text
+	var prot_matches: Array[RegExMatch] = _re_bbcode_protect.search_all(s)
+	for i in range(prot_matches.size() - 1, -1, -1):
+		var pm: RegExMatch = prot_matches[i]
+		var tok: String = "%%MWPROT_%d%%" % saved.size()
+		saved.append(pm.get_string(0))
+		s = s.substr(0, pm.get_start()) + tok + s.substr(pm.get_end())
+
+	var url_matches: Array[RegExMatch] = _re_bare_url.search_all(s)
+	for i in range(url_matches.size() - 1, -1, -1):
+		var um: RegExMatch = url_matches[i]
+		var raw_u: String = um.get_string(0)
+		var parts: Array[String] = _split_url_trailing(raw_u)
+		var clean_u: String = parts[0]
+		var tail: String = parts[1]
+		if clean_u == "":
+			continue
+		var href: String = ("https://" + clean_u) if clean_u.to_lower().begins_with("www.") else clean_u
+		var repl: String = "[url=%s][color=%s][u]%s[/u][/color][/url]%s" % [href, c_link, clean_u, tail]
+		s = s.substr(0, um.get_start()) + repl + s.substr(um.get_end())
+
+	for idx in range(saved.size()):
+		s = s.replace("%%MWPROT_%d%%" % idx, saved[idx])
+	return s
+
+static func linkify_user_bbcode(raw_text: String) -> String:
+	_ensure_regexes()
+	var dark: bool = ThemeManager.is_dark()
+	var c_link: String = "#38bdf8" if dark else "#1d4ed8"
+	var s: String = escape_bbcode(raw_text)
+	s = _re_md_link.sub(s, "[url=$2][color=" + c_link + "][u]$1[/u][/color][/url]", true)
+	s = _linkify_bare_urls(s, c_link)
+	return s
 
 static func strip_entity_tags(text: String) -> String:
 	_ensure_regexes()
@@ -48,6 +110,9 @@ static func strip_entity_tags(text: String) -> String:
 	res = _re_multi_space.sub(res, " ", true)
 	return res.strip_edges()
 
+static func emoji_gap() -> String:
+	return "  " if OS.has_feature("android") else " "
+
 static func format_bbcode(text: String) -> String:
 	_ensure_regexes()
 	var dark: bool = ThemeManager.is_dark()
@@ -55,11 +120,13 @@ static func format_bbcode(text: String) -> String:
 	var c_loc: String = "#38bdf8" if dark else "#1d5d9b"
 	var c_char: String = "#c084fc" if dark else "#7e22ce"
 	var c_danger: String = "#f87171" if dark else "#b91c1c"
+	var gap: String = emoji_gap()
 	var res: String = text
-	res = _re_item.sub(res, "[color=" + c_item + "][b]📦 $1[/b][/color]", true)
-	res = _re_loc.sub(res, "[color=" + c_loc + "][b]📍 $1[/b][/color]", true)
-	res = _re_char.sub(res, "[color=" + c_char + "][b]👤 $1[/b][/color]", true)
-	res = _re_danger.sub(res, "[color=" + c_danger + "][b]⚠️ $1[/b][/color]", true)
+	res = _re_item.sub(res, "[color=" + c_item + "]📦" + gap + "[b]$1[/b][/color]", true)
+	res = _re_loc.sub(res, "[color=" + c_loc + "]📍" + gap + "[b]$1[/b][/color]", true)
+	res = _re_char.sub(res, "[color=" + c_char + "]👤" + gap + "[b]$1[/b][/color]", true)
+	res = _re_danger.sub(res, "[color=" + c_danger + "]⚠️" + gap + "[b]$1[/b][/color]", true)
+	res = _re_bold_md.sub(res, "[b]$1[/b]", true)
 	return res
 
 static func _format_md_inline(line: String, dark: bool) -> String:
@@ -69,6 +136,7 @@ static func _format_md_inline(line: String, dark: bool) -> String:
 	var s: String = escape_bbcode(line)
 	s = _re_md_link.sub(s, "[url=$2][color=" + c_link + "][u]$1[/u][/color][/url]", true)
 	s = _re_md_code.sub(s, "[code][color=" + c_code + "]$1[/color][/code]", true)
+	s = _linkify_bare_urls(s, c_link)
 	s = _re_bold_md.sub(s, "[b]$1[/b]", true)
 	s = _re_md_strike.sub(s, "[s]$1[/s]", true)
 	s = _re_md_italic.sub(s, "[i]$1[/i]", true)
@@ -111,8 +179,276 @@ static func markdown_to_bbcode(text: String, base_font_size: int = 16) -> String
 		out.append(_format_md_inline(raw_ln, dark))
 	return "\n".join(out)
 
+static func _get_lang_keywords(fam: String) -> Dictionary:
+	var words: PackedStringArray = PackedStringArray()
+	if fam == "gdscript":
+		words = PackedStringArray(["func", "var", "const", "class", "class_name", "extends", "signal", "enum", "static", "if", "elif", "else", "for", "while", "match", "break", "continue", "pass", "return", "and", "or", "not", "in", "is", "as", "await", "yield", "self", "super", "true", "false", "null", "preload", "load", "void", "int", "float", "bool"])
+	elif fam == "python":
+		words = PackedStringArray(["def", "class", "if", "elif", "else", "for", "while", "try", "except", "finally", "with", "as", "import", "from", "return", "yield", "pass", "break", "continue", "lambda", "and", "or", "not", "in", "is", "None", "True", "False", "async", "await", "raise", "del", "global", "self", "match", "case"])
+	elif fam == "js":
+		words = PackedStringArray(["function", "const", "let", "var", "class", "extends", "new", "return", "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "try", "catch", "finally", "throw", "import", "export", "from", "as", "async", "await", "typeof", "instanceof", "in", "of", "void", "true", "false", "null", "undefined", "this", "super", "interface", "type", "enum", "implements", "public", "private", "protected", "readonly", "string", "number", "boolean"])
+	elif fam == "cfamily":
+		words = PackedStringArray(["if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "return", "class", "struct", "enum", "namespace", "using", "public", "private", "protected", "static", "const", "virtual", "override", "async", "await", "new", "delete", "this", "try", "catch", "finally", "throw", "void", "int", "float", "double", "bool", "char", "long", "auto", "var", "string", "true", "false", "null", "nullptr", "fn", "let", "mut", "impl", "trait", "pub", "mod", "use", "match", "func", "package", "import", "defer", "go", "chan", "map", "range", "nil", "include", "define"])
+	elif fam == "sql":
+		words = PackedStringArray(["select", "from", "where", "join", "inner", "left", "right", "outer", "on", "as", "and", "or", "not", "in", "is", "null", "insert", "into", "values", "update", "set", "delete", "create", "table", "alter", "drop", "group", "by", "order", "asc", "desc", "having", "limit", "offset", "distinct", "union", "case", "when", "then", "else", "end", "exists", "primary", "key", "true", "false", "with", "returning"])
+	elif fam == "shell":
+		words = PackedStringArray(["if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while", "case", "esac", "function", "return", "exit", "export", "local", "echo", "git", "npm", "npx", "node", "python", "python3", "docker", "curl", "true", "false", "foreach", "param"])
+	elif fam == "lua":
+		words = PackedStringArray(["local", "function", "end", "if", "then", "elseif", "else", "for", "in", "do", "while", "repeat", "until", "return", "break", "and", "or", "not", "true", "false", "nil", "self"])
+	else:
+		words = PackedStringArray(["if", "else", "elif", "for", "while", "do", "switch", "case", "match", "return", "break", "continue", "func", "function", "def", "fn", "class", "struct", "enum", "interface", "var", "let", "const", "static", "public", "private", "import", "export", "from", "try", "catch", "finally", "throw", "new", "async", "await", "yield", "pass", "end", "true", "false", "null", "nil", "None", "self", "this", "and", "or", "not", "in", "is", "as"])
+	var d: Dictionary = {}
+	for w in words:
+		d[w] = true
+	return d
+
+static func _is_ascii_alpha(ch: String) -> bool:
+	var c: int = ch.unicode_at(0)
+	return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c == 36
+
+static func _is_ascii_digit(ch: String) -> bool:
+	var c: int = ch.unicode_at(0)
+	return c >= 48 and c <= 57
+
+static func _is_pascal_type(word: String) -> bool:
+	if word.length() < 2:
+		return false
+	var first: int = word.unicode_at(0)
+	if first < 65 or first > 90:
+		return false
+	for idx in range(1, word.length()):
+		var cc: int = word.unicode_at(idx)
+		if cc >= 97 and cc <= 122:
+			return true
+	return false
+
+static func _is_upper_const(word: String) -> bool:
+	if word.length() < 3:
+		return false
+	for idx in range(word.length()):
+		var cc: int = word.unicode_at(idx)
+		var ok: bool = (cc >= 65 and cc <= 90) or (cc >= 48 and cc <= 57) or cc == 95
+		if not ok:
+			return false
+	return true
+
+static func highlight_code_bbcode(code: String, lang: String = "") -> String:
+	var l: String = lang.strip_edges().to_lower()
+	var fam: String = "generic"
+	var hash_comm: bool = true
+	var slash_comm: bool = true
+	var dash_comm: bool = false
+	var ci_kw: bool = false
+	var is_json: bool = false
+	var is_yaml: bool = false
+	var is_html: bool = false
+	if l == "gdscript" or l == "gd" or l == "godot":
+		fam = "gdscript"
+		slash_comm = false
+	elif l == "python" or l == "py":
+		fam = "python"
+		slash_comm = false
+	elif l == "js" or l == "javascript" or l == "ts" or l == "typescript" or l == "jsx" or l == "tsx":
+		fam = "js"
+		hash_comm = false
+	elif l == "c" or l == "cpp" or l == "c++" or l == "cs" or l == "csharp" or l == "c#" or l == "java" or l == "kt" or l == "kotlin" or l == "rs" or l == "rust" or l == "go" or l == "golang" or l == "glsl" or l == "gdshader" or l == "shader":
+		fam = "cfamily"
+		hash_comm = (l == "c" or l == "cpp" or l == "c++")
+	elif l == "sql" or l == "postgres" or l == "postgresql" or l == "sqlite" or l == "mysql":
+		fam = "sql"
+		hash_comm = false
+		dash_comm = true
+		ci_kw = true
+	elif l == "sh" or l == "bash" or l == "zsh" or l == "shell" or l == "ps1" or l == "powershell" or l == "pwsh":
+		fam = "shell"
+		slash_comm = false
+		ci_kw = (l == "ps1" or l == "powershell" or l == "pwsh")
+	elif l == "lua":
+		fam = "lua"
+		hash_comm = false
+		slash_comm = false
+		dash_comm = true
+	elif l == "json" or l == "jsonc":
+		is_json = true
+		hash_comm = false
+	elif l == "yaml" or l == "yml" or l == "toml" or l == "ini" or l == "cfg" or l == "css" or l == "scss":
+		is_yaml = true
+		slash_comm = (l == "css" or l == "scss")
+		hash_comm = not slash_comm
+	elif l == "html" or l == "xml" or l == "svg" or l == "vue":
+		is_html = true
+		hash_comm = false
+		slash_comm = false
+
+	var dark: bool = ThemeManager.is_dark()
+	var c_kw: String = "#c084fc" if dark else "#7c3aed"
+	var c_str: String = "#6ee7b7" if dark else "#0f766e"
+	var c_num: String = "#fbbf24" if dark else "#b45309"
+	var c_com: String = "#64748b" if dark else "#64748b"
+	var c_fn: String = "#60a5fa" if dark else "#1d4ed8"
+	var c_type: String = "#38bdf8" if dark else "#0369a1"
+	var c_dec: String = "#f472b6" if dark else "#be185d"
+	var c_prop: String = "#22d3ee" if dark else "#0e7490"
+
+	var kw_dict: Dictionary = _get_lang_keywords(fam)
+	var src: String = code.replace("\r\n", "\n")
+	var n: int = src.length()
+	var i: int = 0
+	var out: PackedStringArray = PackedStringArray()
+
+	while i < n:
+		var ch: String = src.substr(i, 1)
+		var nxt: String = src.substr(i + 1, 1) if i + 1 < n else ""
+
+		# HTML/XML теги и комментарии
+		if is_html:
+			if src.substr(i, 4) == "<!--":
+				var cend: int = src.find("-->", i + 4)
+				var cstop: int = n if cend == -1 else cend + 3
+				out.append("[color=%s][i]%s[/i][/color]" % [c_com, escape_bbcode(src.substr(i, cstop - i))])
+				i = cstop
+				continue
+			if ch == "<":
+				var gt: int = src.find(">", i + 1)
+				if gt != -1:
+					out.append("[color=%s]%s[/color]" % [c_kw, escape_bbcode(src.substr(i, gt - i + 1))])
+					i = gt + 1
+					continue
+
+		# Блочные комментарии /* ... */
+		if slash_comm and ch == "/" and nxt == "*":
+			var bend: int = src.find("*/", i + 2)
+			var bstop: int = n if bend == -1 else bend + 2
+			out.append("[color=%s][i]%s[/i][/color]" % [c_com, escape_bbcode(src.substr(i, bstop - i))])
+			i = bstop
+			continue
+
+		# Строчные комментарии //, #, --
+		if (slash_comm and ch == "/" and nxt == "/") or (hash_comm and ch == "#") or (dash_comm and ch == "-" and nxt == "-"):
+			var nl: int = src.find("\n", i)
+			var lstop: int = n if nl == -1 else nl
+			out.append("[color=%s][i]%s[/i][/color]" % [c_com, escape_bbcode(src.substr(i, lstop - i))])
+			i = lstop
+			continue
+
+		# Строки "...", '...', backtick
+		if ch == "\"" or ch == "'" or ch.unicode_at(0) == 96:
+			var j: int = i + 1
+			while j < n:
+				var jc: String = src.substr(j, 1)
+				if jc == "\\":
+					j += 2
+					continue
+				if jc == ch:
+					j += 1
+					break
+				if jc == "\n" and ch.unicode_at(0) != 96:
+					break
+				j += 1
+			var lit: String = src.substr(i, j - i)
+			var col_s: String = c_str
+			if is_json and ch == "\"":
+				var kk: int = j
+				while kk < n and (src.substr(kk, 1) == " " or src.substr(kk, 1) == "\t"):
+					kk += 1
+				if kk < n and src.substr(kk, 1) == ":":
+					col_s = c_prop
+			out.append("[color=%s]%s[/color]" % [col_s, escape_bbcode(lit)])
+			i = j
+			continue
+
+		# Декораторы @export, @onready, @Component
+		if ch == "@" and nxt != "" and _is_ascii_alpha(nxt):
+			var j2: int = i + 1
+			while j2 < n:
+				var c2: String = src.substr(j2, 1)
+				if not (_is_ascii_alpha(c2) or _is_ascii_digit(c2) or c2 == "."):
+					break
+				j2 += 1
+			out.append("[color=%s]%s[/color]" % [c_dec, escape_bbcode(src.substr(i, j2 - i))])
+			i = j2
+			continue
+
+		# Числа
+		if _is_ascii_digit(ch):
+			var j3: int = i + 1
+			while j3 < n:
+				var c3: String = src.substr(j3, 1)
+				if not (_is_ascii_digit(c3) or c3 == "." or c3 == "_" or c3 == "x" or c3 == "X" or (c3 >= "a" and c3 <= "f") or (c3 >= "A" and c3 <= "F")):
+					break
+				j3 += 1
+			out.append("[color=%s]%s[/color]" % [c_num, escape_bbcode(src.substr(i, j3 - i))])
+			i = j3
+			continue
+
+		# Идентификаторы, ключевые слова, функции, типы
+		if _is_ascii_alpha(ch):
+			var j4: int = i + 1
+			while j4 < n:
+				var c4: String = src.substr(j4, 1)
+				if not (_is_ascii_alpha(c4) or _is_ascii_digit(c4) or (is_yaml and c4 == "-")):
+					break
+				j4 += 1
+			var word: String = src.substr(i, j4 - i)
+			var look: String = word.to_lower() if ci_kw else word
+			var pk: int = j4
+			while pk < n and (src.substr(pk, 1) == " " or src.substr(pk, 1) == "\t"):
+				pk += 1
+			var next_non_ws: String = src.substr(pk, 1) if pk < n else ""
+			if is_yaml and next_non_ws == ":":
+				out.append("[color=%s]%s[/color]" % [c_prop, escape_bbcode(word)])
+			elif kw_dict.has(look):
+				out.append("[color=%s][b]%s[/b][/color]" % [c_kw, escape_bbcode(word)])
+			elif next_non_ws == "(":
+				out.append("[color=%s]%s[/color]" % [c_fn, escape_bbcode(word)])
+			elif _is_pascal_type(word):
+				out.append("[color=%s]%s[/color]" % [c_type, escape_bbcode(word)])
+			elif _is_upper_const(word):
+				out.append("[color=%s]%s[/color]" % [c_num, escape_bbcode(word)])
+			else:
+				out.append(escape_bbcode(word))
+			i = j4
+			continue
+
+		out.append(escape_bbcode(ch))
+		i += 1
+
+	return "".join(out)
+
 static func create_base_theme(font_size: int = 16) -> Theme:
 	return ThemeManager.create_theme(font_size)
+
+static func make_flat_stylebox(bg: Color, border: Color, border_w: int = 1, radius: int = 10, pad_h: int = 10, pad_v: int = 4, shadow_sz: int = 0, shadow_alpha: float = 0.0) -> StyleBoxFlat:
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(border_w)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = pad_h
+	sb.content_margin_right = pad_h
+	sb.content_margin_top = pad_v
+	sb.content_margin_bottom = pad_v
+	if shadow_sz > 0 and shadow_alpha > 0.0:
+		sb.shadow_color = Color(0, 0, 0, shadow_alpha)
+		sb.shadow_size = shadow_sz
+	return sb
+
+static func apply_accent_button_style(btn: Button, active: bool, radius: int = 8, pad_h: int = 10, pad_v: int = 4) -> void:
+	if btn == null:
+		return
+	var p: Dictionary = ThemeManager.get_palette()
+	var accent: Color = p["accent"]
+	if active:
+		var sb: StyleBoxFlat = make_flat_stylebox(Color(accent.r, accent.g, accent.b, 0.22), accent, 1, radius, pad_h, pad_v)
+		btn.add_theme_stylebox_override("normal", sb)
+		btn.add_theme_stylebox_override("hover", make_flat_stylebox(Color(accent.r, accent.g, accent.b, 0.30), accent, 1, radius, pad_h, pad_v))
+		btn.add_theme_color_override("font_color", accent)
+		btn.add_theme_color_override("font_hover_color", accent)
+	else:
+		btn.remove_theme_stylebox_override("normal")
+		btn.remove_theme_stylebox_override("hover")
+		btn.remove_theme_color_override("font_color")
+		btn.remove_theme_color_override("font_hover_color")
 
 static func _on_touch_gui_input(event: InputEvent, node: Variant) -> void:
 	if event.get_class() == "InputEventScreenDrag":
@@ -132,6 +468,251 @@ static func enable_touch_scroll(node: Variant) -> void:
 	var ctrl: Control = node
 	ctrl.gui_input.connect(_on_touch_gui_input.bind(node))
 
+# ===== АДАПТИВНЫЕ ШРИФТЫ, КЛАВИАТУРА, ВЕРХНИЙ ВЫРЕЗ И ПЛАВНЫЕ АНИМАЦИИ =====
+
+static func ui_font_size(delta: int = 0, min_sz: int = 13) -> int:
+	return maxi(min_sz, ThemeManager.last_font_size + delta)
+
+static func caption_font_size() -> int:
+	return maxi(13, int(roundf(float(ThemeManager.last_font_size) * 0.88)))
+
+static func heading_font_size() -> int:
+	return maxi(15, int(roundf(float(ThemeManager.last_font_size) * 1.15)))
+
+static func get_virtual_keyboard_height_ui(node: Node) -> float:
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
+		return 0.0
+	var kb_px: int = DisplayServer.virtual_keyboard_get_height()
+	if kb_px <= 0:
+		return 0.0
+	var scale_f: float = 1.0
+	if node != null and node.is_inside_tree():
+		var win: Window = node.get_window()
+		if win != null:
+			scale_f = maxf(win.content_scale_factor, 1.0)
+	return ceilf(float(kb_px) / scale_f)
+
+static func get_top_safe_inset_ui(node: Node) -> int:
+	var scale_f: float = 1.0
+	var is_port: bool = false
+	if node != null and node.is_inside_tree():
+		var win: Window = node.get_window()
+		if win != null:
+			scale_f = maxf(win.content_scale_factor, 1.0)
+			is_port = (win.size.x < win.size.y)
+	var want_top: bool = ThemeManager.top_inset_portrait if is_port else ThemeManager.top_inset_landscape
+	if not want_top:
+		return 6
+	var safe_r: Rect2i = DisplayServer.get_display_safe_area()
+	var safe_top_px: int = int(ceilf(float(safe_r.position.y) / scale_f))
+	return clampi(safe_top_px, 28, 56) if safe_top_px > 6 else 30
+
+static func is_press_event(ev: InputEvent) -> bool:
+	if ev is InputEventMouseButton:
+		var mb: InputEventMouseButton = ev as InputEventMouseButton
+		return mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT
+	if ev is InputEventScreenTouch:
+		return (ev as InputEventScreenTouch).pressed
+	return false
+
+static func get_event_global_pos(ev: InputEvent) -> Vector2:
+	if ev is InputEventMouseButton:
+		return (ev as InputEventMouseButton).global_position
+	if ev is InputEventScreenTouch:
+		return (ev as InputEventScreenTouch).position
+	return Vector2(-99999.0, -99999.0)
+
+static func _kill_anim_tween(ctrl: Control) -> void:
+	if ctrl == null or not is_instance_valid(ctrl):
+		return
+	if ctrl.has_meta("_mw_anim_tween"):
+		var old_tw: Variant = ctrl.get_meta("_mw_anim_tween")
+		if old_tw is Tween and (old_tw as Tween).is_valid():
+			(old_tw as Tween).kill()
+		ctrl.remove_meta("_mw_anim_tween")
+
+static func animate_popup_open(ctrl: Control, _slide_px: float = 0.0, duration: float = UI_ANIM_DURATION) -> void:
+	if ctrl == null or not is_instance_valid(ctrl) or not ctrl.is_inside_tree():
+		return
+	_kill_anim_tween(ctrl)
+	ctrl.pivot_offset = Vector2(ctrl.size.x * 0.5, 0.0)
+	ctrl.scale = Vector2(0.96, 0.84)
+	ctrl.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	var tw: Tween = ctrl.create_tween()
+	tw.set_trans(Tween.TRANS_CUBIC)
+	tw.set_ease(Tween.EASE_OUT)
+	tw.tween_interval(0.016)
+	tw.tween_callback(func():
+		if is_instance_valid(ctrl):
+			ctrl.pivot_offset = Vector2(ctrl.size.x * 0.5, 0.0)
+	)
+	tw.tween_property(ctrl, "scale", Vector2.ONE, duration)
+	tw.parallel().tween_property(ctrl, "modulate:a", 1.0, duration)
+	ctrl.set_meta("_mw_anim_tween", tw)
+
+static func animate_popup_close(ctrl: Control, on_done: Callable, _slide_px: float = 0.0, duration: float = UI_ANIM_DURATION) -> void:
+	if ctrl == null or not is_instance_valid(ctrl) or not ctrl.is_inside_tree() or not ctrl.visible:
+		if on_done.is_valid():
+			on_done.call()
+		return
+	_kill_anim_tween(ctrl)
+	ctrl.pivot_offset = Vector2(ctrl.size.x * 0.5, 0.0)
+	var tw: Tween = ctrl.create_tween()
+	tw.set_parallel(true)
+	tw.set_trans(Tween.TRANS_CUBIC)
+	tw.set_ease(Tween.EASE_IN)
+	tw.tween_property(ctrl, "scale", Vector2(0.96, 0.84), duration)
+	tw.tween_property(ctrl, "modulate:a", 0.0, duration)
+	tw.finished.connect(func():
+		if is_instance_valid(ctrl):
+			ctrl.scale = Vector2.ONE
+			ctrl.modulate.a = 1.0
+		if on_done.is_valid():
+			on_done.call()
+	)
+	ctrl.set_meta("_mw_anim_tween", tw)
+
+static func animate_modal_open(backdrop: Control, card: Control, duration: float = UI_ANIM_DURATION) -> void:
+	if card == null or not is_instance_valid(card) or not card.is_inside_tree():
+		return
+	_kill_anim_tween(card)
+	if backdrop != null and is_instance_valid(backdrop):
+		_kill_anim_tween(backdrop)
+		backdrop.modulate.a = 0.0
+		var btw: Tween = backdrop.create_tween()
+		btw.set_trans(Tween.TRANS_CUBIC)
+		btw.set_ease(Tween.EASE_OUT)
+		btw.tween_interval(0.016)
+		btw.tween_property(backdrop, "modulate:a", 1.0, duration)
+		backdrop.set_meta("_mw_anim_tween", btw)
+	var target_y: float = card.position.y
+	card.pivot_offset = card.size * 0.5
+	card.scale = Vector2(0.93, 0.93)
+	card.position.y = target_y + 18.0
+	card.modulate.a = 0.0
+	var tw: Tween = card.create_tween()
+	tw.set_trans(Tween.TRANS_CUBIC)
+	tw.set_ease(Tween.EASE_OUT)
+	tw.tween_interval(0.016)
+	tw.tween_callback(func():
+		if is_instance_valid(card):
+			card.pivot_offset = card.size * 0.5
+	)
+	tw.tween_property(card, "scale", Vector2.ONE, duration)
+	tw.parallel().tween_property(card, "position:y", target_y, duration)
+	tw.parallel().tween_property(card, "modulate:a", 1.0, duration)
+	card.set_meta("_mw_anim_tween", tw)
+
+static func animate_modal_close(backdrop: Control, card: Control, on_done: Callable, duration: float = UI_ANIM_DURATION) -> void:
+	if card == null or not is_instance_valid(card) or not card.is_inside_tree():
+		if on_done.is_valid():
+			on_done.call()
+		return
+	_kill_anim_tween(card)
+	if backdrop != null and is_instance_valid(backdrop):
+		_kill_anim_tween(backdrop)
+		var btw: Tween = backdrop.create_tween()
+		btw.set_trans(Tween.TRANS_CUBIC)
+		btw.set_ease(Tween.EASE_IN)
+		btw.tween_property(backdrop, "modulate:a", 0.0, duration)
+		backdrop.set_meta("_mw_anim_tween", btw)
+	var orig_y: float = card.position.y
+	card.pivot_offset = card.size * 0.5
+	var tw: Tween = card.create_tween()
+	tw.set_parallel(true)
+	tw.set_trans(Tween.TRANS_CUBIC)
+	tw.set_ease(Tween.EASE_IN)
+	tw.tween_property(card, "scale", Vector2(0.94, 0.94), duration)
+	tw.tween_property(card, "position:y", orig_y + 16.0, duration)
+	tw.tween_property(card, "modulate:a", 0.0, duration)
+	tw.finished.connect(func():
+		if is_instance_valid(card):
+			card.scale = Vector2.ONE
+			card.position.y = orig_y
+			card.modulate.a = 1.0
+		if backdrop != null and is_instance_valid(backdrop):
+			backdrop.modulate.a = 1.0
+		if on_done.is_valid():
+			on_done.call()
+	)
+	card.set_meta("_mw_anim_tween", tw)
+
+static func animate_collapsible(ctrl: Control, show_it: bool, duration: float = UI_ANIM_DURATION) -> void:
+	if ctrl == null or not is_instance_valid(ctrl):
+		return
+	_kill_anim_tween(ctrl)
+	if not ctrl.is_inside_tree():
+		ctrl.visible = show_it
+		ctrl.scale = Vector2.ONE
+		ctrl.modulate.a = 1.0
+		return
+	if show_it:
+		ctrl.visible = true
+		ctrl.pivot_offset = Vector2(ctrl.size.x * 0.5, 0.0)
+		ctrl.scale = Vector2(1.0, 0.82)
+		ctrl.modulate.a = 0.0
+		var tw: Tween = ctrl.create_tween()
+		tw.set_trans(Tween.TRANS_CUBIC)
+		tw.set_ease(Tween.EASE_OUT)
+		tw.tween_interval(0.016)
+		tw.tween_callback(func():
+			if is_instance_valid(ctrl):
+				ctrl.pivot_offset = Vector2(ctrl.size.x * 0.5, 0.0)
+		)
+		tw.tween_property(ctrl, "scale", Vector2.ONE, duration)
+		tw.parallel().tween_property(ctrl, "modulate:a", 1.0, duration)
+		ctrl.set_meta("_mw_anim_tween", tw)
+	else:
+		if not ctrl.visible:
+			return
+		ctrl.pivot_offset = Vector2(ctrl.size.x * 0.5, 0.0)
+		var tw: Tween = ctrl.create_tween()
+		tw.set_parallel(true)
+		tw.set_trans(Tween.TRANS_CUBIC)
+		tw.set_ease(Tween.EASE_IN)
+		tw.tween_property(ctrl, "scale", Vector2(1.0, 0.82), duration)
+		tw.tween_property(ctrl, "modulate:a", 0.0, duration)
+		tw.finished.connect(func():
+			if is_instance_valid(ctrl):
+				ctrl.visible = false
+				ctrl.scale = Vector2.ONE
+				ctrl.modulate.a = 1.0
+		)
+		ctrl.set_meta("_mw_anim_tween", tw)
+
+static func create_center_map_icon(col: Color) -> ImageTexture:
+	var key: String = col.to_html(true)
+	if _center_map_icon_cache.has(key):
+		return _center_map_icon_cache[key] as ImageTexture
+	var sz: int = 16
+	var img: Image = Image.create_empty(sz, sz, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var cx: float = 7.5
+	var cy: float = 7.5
+	for y in range(sz):
+		for x in range(sz):
+			var dx: float = float(x) - cx
+			var dy: float = float(y) - cy
+			var d: float = sqrt(dx * dx + dy * dy)
+			var a: float = 0.0
+			# Внешнее кольцо прицела (радиус ~4.7)
+			var ring_d: float = absf(d - 4.7)
+			if ring_d < 1.15:
+				a = maxf(a, clampf(1.0 - maxf(0.0, ring_d - 0.35) / 0.80, 0.0, 1.0))
+			# Центральная точка (радиус ~1.7)
+			if d < 2.1:
+				a = maxf(a, clampf(1.0 - maxf(0.0, d - 1.25) / 0.85, 0.0, 1.0))
+			# 4 короткие засечки (север, юг, запад, восток)
+			if (x == 7 or x == 8) and (y <= 1 or y >= 14):
+				a = maxf(a, 0.92)
+			if (y == 7 or y == 8) and (x <= 1 or x >= 14):
+				a = maxf(a, 0.92)
+			if a > 0.01:
+				img.set_pixel(x, y, Color(col.r, col.g, col.b, col.a * a))
+	var tex: ImageTexture = ImageTexture.create_from_image(img)
+	_center_map_icon_cache[key] = tex
+	return tex
+
 static func apply_lime_icon_border(src: Image, limit_window_size: bool = false) -> Image:
 	if src == null or src.is_empty():
 		return src
@@ -147,51 +728,212 @@ static func apply_lime_icon_border(src: Image, limit_window_size: bool = false) 
 	var s: float = float(mini(w, h))
 	if s < 8.0:
 		return img
-	var probe_y: int = mini(h - 1, maxi(1, int(round(s * 0.035))))
-	var probe: Color = img.get_pixel(w >> 1, probe_y)
-	if probe.a > 0.9 and probe.g > 0.85 and probe.r > 0.35 and probe.r < 0.72 and probe.b < 0.25:
-		return img
-	var thick: float = maxf(3.0, s * 0.085)
-	var r_out: float = s * 0.19
-	var inset: int = maxi(2, int(round(thick * 0.72)))
-	var inner_w: int = maxi(1, w - inset * 2)
-	var inner_h: int = maxi(1, h - inset * 2)
-	var inner: Image = img.duplicate()
-	inner.resize(inner_w, inner_h, Image.INTERPOLATE_LANCZOS)
-	var out: Image = Image.create_empty(w, h, false, Image.FORMAT_RGBA8)
-	out.blit_rect(inner, Rect2i(0, 0, inner_w, inner_h), Vector2i(inset, inset))
-	var cx: float = (float(w) - 1.0) * 0.5
-	var cy: float = (float(h) - 1.0) * 0.5
-	var hx: float = float(w) * 0.5 - 0.5
-	var hy: float = float(h) * 0.5 - 0.5
-	var bx: float = hx - r_out
-	var by: float = hy - r_out
-	var skip_x: float = bx - thick - 2.5
-	var skip_y: float = by - thick - 2.5
-	var lime_outer: Color = Color("#9BFF2A")
-	var lime_inner: Color = Color("#6CE600")
-	var seam_dark: Color = Color(0.06, 0.16, 0.04, 1.0)
+
+	# Идемпотентность: если яркая салатовая подсветка контура уже нанесена — не дублируем
+	var lime_hits: int = 0
+	var transparent_cnt: int = 0
+	var total: int = w * h
+	var dist: PackedFloat32Array = PackedFloat32Array()
+	dist.resize(total)
+	var big_d: float = 100000.0
 	for y in range(h):
-		var dy: float = absf(float(y) - cy)
-		var qy: float = dy - by
-		var oy: float = maxf(qy, 0.0)
-		var y_inner: bool = dy < skip_y
+		var row: int = y * w
 		for x in range(w):
-			var dx: float = absf(float(x) - cx)
-			if y_inner and dx < skip_x:
-				continue
-			var qx: float = dx - bx
-			var ox: float = maxf(qx, 0.0)
-			var d: float = sqrt(ox * ox + oy * oy) + minf(maxf(qx, qy), 0.0) - r_out
-			if d > 0.5:
-				out.set_pixel(x, y, Color(0.0, 0.0, 0.0, 0.0))
-			elif d >= -thick:
-				var t_band: float = clampf(-d / thick, 0.0, 1.0)
-				var col: Color = lime_outer.lerp(lime_inner, t_band)
-				col.a = clampf(0.5 - d, 0.0, 1.0)
-				out.set_pixel(x, y, col)
-			elif d >= -thick - 1.5:
-				var blend: float = clampf((d + thick + 1.5) / 1.5, 0.0, 1.0) * 0.65
-				var base_col: Color = out.get_pixel(x, y)
-				out.set_pixel(x, y, base_col.lerp(Color(seam_dark.r, seam_dark.g, seam_dark.b, maxf(base_col.a, 0.9)), blend))
+			var c: Color = img.get_pixel(x, y)
+			if c.a < 0.2:
+				transparent_cnt += 1
+			if c.a > 0.78 and c.g > 0.88 and c.r > 0.35 and c.r < 0.74 and c.b < 0.25:
+				lime_hits += 1
+			dist[row + x] = 0.0 if c.a >= 0.45 else big_d
+
+	if lime_hits >= maxi(12, int(s * 0.45)):
+		return img
+
+	var out: Image = img.duplicate()
+	var lime_bright: Color = Color("#8CFF1A")
+	var lime_glow: Color = Color("#7CFF00")
+
+	if transparent_cnt > maxi(8, int(float(total) * 0.025)):
+		# 2-проходное точное преобразование расстояний (Chamfer 8-connected) по силуэту существующей иконки
+		for y in range(h):
+			var row: int = y * w
+			for x in range(w):
+				var d: float = dist[row + x]
+				if d == 0.0:
+					continue
+				if x > 0:
+					d = minf(d, dist[row + x - 1] + 1.0)
+				if y > 0:
+					var prow: int = (y - 1) * w
+					d = minf(d, dist[prow + x] + 1.0)
+					if x > 0:
+						d = minf(d, dist[prow + x - 1] + 1.4142)
+					if x < w - 1:
+						d = minf(d, dist[prow + x + 1] + 1.4142)
+				dist[row + x] = d
+		for y in range(h - 1, -1, -1):
+			var row: int = y * w
+			for x in range(w - 1, -1, -1):
+				var d: float = dist[row + x]
+				if d == 0.0:
+					continue
+				if x < w - 1:
+					d = minf(d, dist[row + x + 1] + 1.0)
+				if y < h - 1:
+					var nrow: int = (y + 1) * w
+					d = minf(d, dist[nrow + x] + 1.0)
+					if x > 0:
+						d = minf(d, dist[nrow + x - 1] + 1.4142)
+					if x < w - 1:
+						d = minf(d, dist[nrow + x + 1] + 1.4142)
+				dist[row + x] = d
+
+		var stroke_w: float = maxf(2.0, s * 0.03)
+		var glow_r: float = maxf(5.0, s * 0.072)
+		var rim_w: float = maxf(1.5, s * 0.022)
+		for y in range(h):
+			var row: int = y * w
+			for x in range(w):
+				var src_c: Color = img.get_pixel(x, y)
+				var d: float = dist[row + x]
+				if d > 0.0 and d <= glow_r:
+					var ga: float = 0.0
+					var gc: Color = lime_bright
+					if d <= stroke_w:
+						ga = 0.96
+					else:
+						var t_f: float = clampf(1.0 - (d - stroke_w) / maxf(0.5, glow_r - stroke_w), 0.0, 1.0)
+						ga = pow(t_f, 1.55) * 0.85
+						gc = lime_bright.lerp(lime_glow, 1.0 - t_f)
+					# Оригинальная иконка рисуется ПОВЕРХ подсветки (размер иконки 100% неизменен!)
+					var sa: float = src_c.a
+					var out_a: float = sa + ga * (1.0 - sa)
+					if out_a > 0.001:
+						var nr: float = (src_c.r * sa + gc.r * ga * (1.0 - sa)) / out_a
+						var ng: float = (src_c.g * sa + gc.g * ga * (1.0 - sa)) / out_a
+						var nb: float = (src_c.b * sa + gc.b * ga * (1.0 - sa)) / out_a
+						out.set_pixel(x, y, Color(nr, ng, nb, out_a))
+				elif d == 0.0:
+					var edge_d: float = float(mini(mini(x, w - 1 - x), mini(y, h - 1 - y)))
+					if edge_d < rim_w:
+						var rim_t: float = clampf(1.0 - edge_d / rim_w, 0.0, 1.0) * 0.82
+						out.set_pixel(x, y, src_c.lerp(Color(lime_bright.r, lime_bright.g, lime_bright.b, src_c.a), rim_t))
+		return out
+
+	# Если иконка полностью непрозрачная до самых краёв — мягкая салатовая подсветка по внешнему контуру без сжатия
+	var edge_solid: float = maxf(2.0, s * 0.028)
+	var edge_glow: float = maxf(5.0, s * 0.07)
+	for y in range(h):
+		for x in range(w):
+			var edge_d: float = float(mini(mini(x, w - 1 - x), mini(y, h - 1 - y)))
+			if edge_d <= edge_glow:
+				var src_c: Color = img.get_pixel(x, y)
+				var blend: float = 0.92 if edge_d <= edge_solid else pow(clampf(1.0 - (edge_d - edge_solid) / maxf(0.5, edge_glow - edge_solid), 0.0, 1.0), 1.6) * 0.65
+				out.set_pixel(x, y, src_c.lerp(Color(lime_bright.r, lime_bright.g, lime_bright.b, src_c.a), blend))
 	return out
+
+static func _measure_text_px(text: String, font: Font, font_size: int) -> float:
+	if font != null:
+		return font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	return float(text.length()) * float(font_size) * 0.56
+
+static func wrap_tooltip_to_width(text: String, font: Font, font_size: int, max_width_px: float) -> String:
+	var raw: String = text.replace("\r\n", "\n").replace("\r", "\n")
+	if raw.strip_edges() == "":
+		return raw
+	var limit_w: float = maxf(140.0, max_width_px)
+	var out_lines: Array[String] = []
+	var paras: PackedStringArray = raw.split("\n", true)
+	for para in paras:
+		if para == "":
+			out_lines.append("")
+			continue
+		if _measure_text_px(para, font, font_size) <= limit_w:
+			out_lines.append(para)
+			continue
+		var words: PackedStringArray = para.split(" ", false)
+		var cur: String = ""
+		for w in words:
+			var candidate: String = w if cur == "" else (cur + " " + w)
+			if _measure_text_px(candidate, font, font_size) <= limit_w:
+				cur = candidate
+			else:
+				if cur != "":
+					out_lines.append(cur)
+					cur = ""
+				if _measure_text_px(w, font, font_size) <= limit_w:
+					cur = w
+				else:
+					# Принудительный перенос сверхдлинного URL/токена без пробелов
+					var chunk: String = ""
+					for ci in range(w.length()):
+						var ch: String = w.substr(ci, 1)
+						if chunk != "" and _measure_text_px(chunk + ch, font, font_size) > limit_w:
+							out_lines.append(chunk)
+							chunk = ch
+						else:
+							chunk += ch
+					cur = chunk
+		if cur != "":
+			out_lines.append(cur)
+	return "\n".join(out_lines)
+
+static func _get_progressive_blur_fade_shader() -> Shader:
+	if _blur_fade_shader != null:
+		return _blur_fade_shader
+	var sh: Shader = Shader.new()
+	sh.code = """shader_type canvas_item;
+
+uniform sampler2D screen_tex : hint_screen_texture, repeat_disable, filter_linear;
+uniform vec4 tint_color : source_color = vec4(0.03, 0.05, 0.09, 0.84);
+uniform float max_blur_px = 7.5;
+uniform float from_top = 1.0;
+
+void fragment() {
+	float t = mix(UV.y, 1.0 - UV.y, from_top);
+	float blur_w = smoothstep(0.0, 1.0, t);
+	float tint_w = pow(blur_w, 1.15);
+	float r = max_blur_px * blur_w;
+
+	vec2 px = SCREEN_PIXEL_SIZE;
+	vec2 uv = SCREEN_UV;
+	vec3 col = texture(screen_tex, uv).rgb * 0.20;
+	if (r > 0.25) {
+		float r1 = r * 0.55;
+		float d1 = r1 * 0.7071;
+		float d2 = r * 0.7071;
+		col += texture(screen_tex, clamp(uv + vec2(r1, 0.0) * px, vec2(0.001), vec2(0.999))).rgb * 0.08;
+		col += texture(screen_tex, clamp(uv + vec2(-r1, 0.0) * px, vec2(0.001), vec2(0.999))).rgb * 0.08;
+		col += texture(screen_tex, clamp(uv + vec2(0.0, r1) * px, vec2(0.001), vec2(0.999))).rgb * 0.08;
+		col += texture(screen_tex, clamp(uv + vec2(0.0, -r1) * px, vec2(0.001), vec2(0.999))).rgb * 0.08;
+		col += texture(screen_tex, clamp(uv + vec2(d1, d1) * px, vec2(0.001), vec2(0.999))).rgb * 0.06;
+		col += texture(screen_tex, clamp(uv + vec2(-d1, d1) * px, vec2(0.001), vec2(0.999))).rgb * 0.06;
+		col += texture(screen_tex, clamp(uv + vec2(d1, -d1) * px, vec2(0.001), vec2(0.999))).rgb * 0.06;
+		col += texture(screen_tex, clamp(uv + vec2(-d1, -d1) * px, vec2(0.001), vec2(0.999))).rgb * 0.06;
+		col += texture(screen_tex, clamp(uv + vec2(r, 0.0) * px, vec2(0.001), vec2(0.999))).rgb * 0.04;
+		col += texture(screen_tex, clamp(uv + vec2(-r, 0.0) * px, vec2(0.001), vec2(0.999))).rgb * 0.04;
+		col += texture(screen_tex, clamp(uv + vec2(0.0, r) * px, vec2(0.001), vec2(0.999))).rgb * 0.04;
+		col += texture(screen_tex, clamp(uv + vec2(0.0, -r) * px, vec2(0.001), vec2(0.999))).rgb * 0.04;
+		col += texture(screen_tex, clamp(uv + vec2(d2, d2) * px, vec2(0.001), vec2(0.999))).rgb * 0.02;
+		col += texture(screen_tex, clamp(uv + vec2(-d2, d2) * px, vec2(0.001), vec2(0.999))).rgb * 0.02;
+		col += texture(screen_tex, clamp(uv + vec2(d2, -d2) * px, vec2(0.001), vec2(0.999))).rgb * 0.02;
+		col += texture(screen_tex, clamp(uv + vec2(-d2, -d2) * px, vec2(0.001), vec2(0.999))).rgb * 0.02;
+	} else {
+		col = texture(screen_tex, uv).rgb;
+	}
+	float ta = clamp(tint_color.a * tint_w, 0.0, 1.0);
+	vec3 final_rgb = mix(col, tint_color.rgb, ta);
+	float seam_a = smoothstep(0.0, 0.14, t);
+	COLOR = vec4(final_rgb, seam_a);
+}
+"""
+	_blur_fade_shader = sh
+	return _blur_fade_shader
+
+static func create_progressive_blur_fade_material(tint: Color, blur_px: float, from_top: bool) -> ShaderMaterial:
+	var mat: ShaderMaterial = ShaderMaterial.new()
+	mat.shader = _get_progressive_blur_fade_shader()
+	mat.set_shader_parameter("tint_color", tint)
+	mat.set_shader_parameter("max_blur_px", maxf(0.0, blur_px))
+	mat.set_shader_parameter("from_top", 1.0 if from_top else 0.0)
+	return mat

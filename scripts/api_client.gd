@@ -20,6 +20,294 @@ signal thinking_token_received(delta: String)
 signal stream_status_changed(status_text: String, elapsed_sec: float, token_count: int)
 signal stream_finished(narrative: String, thinking: String, stats: Dictionary)
 signal stream_error(error_message: String)
+signal model_context_limit_updated(limit_tokens: int)
+
+const MODEL_CTX_CACHE_PATH: String = "user://model_ctx_cache.json"
+const DEFAULT_CONTEXT_WINDOW: int = 128000
+var _model_ctx_cache: Dictionary = {}
+var _ctx_cache_loaded: bool = false
+
+func _init() -> void:
+	_load_ctx_cache()
+
+static func _ctx_cache_key(p_url: String, p_model: String) -> String:
+	var u: String = p_url.strip_edges().to_lower().trim_suffix("/")
+	var m: String = p_model.strip_edges().to_lower()
+	return u + "|" + m
+
+func _load_ctx_cache() -> void:
+	if _ctx_cache_loaded:
+		return
+	_ctx_cache_loaded = true
+	if not FileAccess.file_exists(MODEL_CTX_CACHE_PATH):
+		return
+	var f: FileAccess = FileAccess.open(MODEL_CTX_CACHE_PATH, FileAccess.READ)
+	if f == null:
+		return
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	f.close()
+	if parsed is Dictionary:
+		_model_ctx_cache = (parsed as Dictionary).duplicate(true)
+
+func _save_ctx_cache() -> void:
+	var f: FileAccess = FileAccess.open(MODEL_CTX_CACHE_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(_model_ctx_cache))
+		f.close()
+
+func record_model_context_limit(p_url: String, p_model: String, limit_tokens: int, save_now: bool = true) -> void:
+	if limit_tokens < 1024 or p_model.strip_edges() == "":
+		return
+	_load_ctx_cache()
+	var k_full: String = _ctx_cache_key(p_url, p_model)
+	var changed: bool = (int(_model_ctx_cache.get(k_full, 0)) != limit_tokens)
+	_model_ctx_cache[k_full] = limit_tokens
+	if not is_local_host(str(_parse_url(p_url).get("host", ""))):
+		var k_model: String = "|" + p_model.strip_edges().to_lower()
+		if int(_model_ctx_cache.get(k_model, 0)) != limit_tokens:
+			changed = true
+		_model_ctx_cache[k_model] = limit_tokens
+	if changed and save_now:
+		_save_ctx_cache()
+
+static func _extract_ctx_limit_from_dict(m: Dictionary) -> int:
+	for k in ["loaded_context_length", "context_length", "context_window", "max_model_len", "max_context_length", "inputTokenLimit", "input_token_limit", "num_ctx", "n_ctx", "max_input_tokens"]:
+		if m.has(k):
+			var v: int = int(m[k])
+			if v >= 1024:
+				return v
+	var tp: Variant = m.get("top_provider", null)
+	if tp is Dictionary:
+		var v2: int = int((tp as Dictionary).get("context_length", 0))
+		if v2 >= 1024:
+			return v2
+	var lim: Variant = m.get("limits", null)
+	if lim is Dictionary:
+		var v3: int = int((lim as Dictionary).get("context", (lim as Dictionary).get("context_length", (lim as Dictionary).get("input", 0))))
+		if v3 >= 1024:
+			return v3
+	return 0
+
+static func _known_cloud_context_limit(p_model: String) -> int:
+	var m: String = p_model.strip_edges().to_lower()
+	if m == "":
+		return 0
+	if "gemini-3" in m or "gemini-2.5" in m or "gemini-2.0" in m or "gemini-1.5" in m or "gemini-flash" in m or "gemini-pro" in m:
+		return 1048576
+	if "gpt-4.1" in m:
+		return 1047576
+	if "gpt-5" in m:
+		return 400000
+	if "claude-3" in m or "claude-4" in m or "claude-sonnet" in m or "claude-opus" in m or "claude-haiku" in m or "o3" in m or "o4" in m:
+		return 200000
+	if "gpt-4o" in m or "o1" in m or "deepseek" in m or "qwen3" in m or "qwen2.5" in m or "llama-3.3" in m or "llama-3.1" in m or "mistral-large" in m:
+		return 128000
+	return 0
+
+func get_model_context_limit(p_url: String = "", p_model: String = "") -> int:
+	_load_ctx_cache()
+	var use_url: String = p_url if p_url.strip_edges() != "" else base_url
+	var use_model: String = p_model if p_model.strip_edges() != "" else model_name
+	var k_full: String = _ctx_cache_key(use_url, use_model)
+	if _model_ctx_cache.has(k_full) and int(_model_ctx_cache[k_full]) >= 1024:
+		return int(_model_ctx_cache[k_full])
+	var host_s: String = str(_parse_url(use_url).get("host", ""))
+	if not is_local_host(host_s):
+		var k_model: String = "|" + use_model.strip_edges().to_lower()
+		if _model_ctx_cache.has(k_model) and int(_model_ctx_cache[k_model]) >= 1024:
+			return int(_model_ctx_cache[k_model])
+	var known: int = _known_cloud_context_limit(use_model)
+	if known >= 1024:
+		return known
+	return DEFAULT_CONTEXT_WINDOW
+
+static func _ollama_model_matches(candidate: String, target: String) -> bool:
+	var c: String = candidate.strip_edges().to_lower()
+	var t: String = target.strip_edges().to_lower()
+	if c == "" or t == "":
+		return false
+	if c == t:
+		return true
+	if not (":" in t) and c == t + ":latest":
+		return true
+	if not (":" in c) and t == c + ":latest":
+		return true
+	return false
+
+func _http_json_get(tree: SceneTree, url_str: String, headers: PackedStringArray, timeout_sec: float = 6.0) -> Variant:
+	if tree == null or tree.root == null:
+		return null
+	var req: HTTPRequest = HTTPRequest.new()
+	req.timeout = timeout_sec
+	tree.root.add_child(req)
+	var err: int = req.request(url_str, headers, HTTPClient.METHOD_GET)
+	if err != OK:
+		req.queue_free()
+		return null
+	var res: Array = await req.request_completed
+	req.queue_free()
+	if int(res[0]) != HTTPRequest.RESULT_SUCCESS or int(res[1]) != 200:
+		return null
+	return JSON.parse_string((res[3] as PackedByteArray).get_string_from_utf8())
+
+func fetch_active_model_context_limit(tree: SceneTree) -> int:
+	var cached_before: int = get_model_context_limit(base_url, model_name)
+	if tree == null or tree.root == null or model_name.strip_edges() == "":
+		return cached_before
+	var prov: String = detect_provider()
+	var u: Dictionary = _parse_url(base_url)
+	var scheme: String = "https" if bool(u.get("is_ssl", false)) else "http"
+	var host_s: String = str(u.get("host", "localhost"))
+	var port_i: int = int(u.get("port", 443 if scheme == "https" else 80))
+	var port_part: String = "" if ((scheme == "https" and port_i == 443) or (scheme == "http" and port_i == 80)) else (":" + str(port_i))
+	var origin: String = "%s://%s%s" % [scheme, host_s, port_part]
+	var path_prefix: String = str(u.get("path_prefix", ""))
+	var is_local_srv: bool = is_local_host(host_s)
+
+	# Для Ollama и ЛЮБОГО локального сервера (включая OpenAI-compatible URL /v1) сначала проверяем живой /api/ps и LM Studio /api/v0/models
+	if prov == "ollama" or is_local_srv:
+		var op: String = path_prefix.trim_suffix("/v1")
+		var found_ctx: int = 0
+		var is_ollama_alive: bool = false
+		# 1) Опрашиваем /api/ps — именно там Ollama отдаёт фактический загруженный context_length (напр. 65536 = 64k)!
+		var ps_parsed: Variant = await _http_json_get(tree, origin + op + "/api/ps", _get_headers(prov), 4.0)
+		if ps_parsed is Dictionary and (ps_parsed as Dictionary).has("models"):
+			is_ollama_alive = true
+			var ps_models: Variant = (ps_parsed as Dictionary).get("models", [])
+			if ps_models is Array:
+				for pm_var in (ps_models as Array):
+					if pm_var is Dictionary:
+						var pm: Dictionary = pm_var as Dictionary
+						var pm_name: String = str(pm.get("model", pm.get("name", "")))
+						if _ollama_model_matches(pm_name, model_name):
+							var ps_ctx: int = _extract_ctx_limit_from_dict(pm)
+							if ps_ctx >= 1024:
+								found_ctx = ps_ctx
+								break
+		# 1б) Если сервер не Ollama, но локальный (например LM Studio) — пробуем /api/v0/models (loaded_context_length)
+		if found_ctx < 1024 and not is_ollama_alive and is_local_srv:
+			var lms_parsed: Variant = await _http_json_get(tree, origin + "/api/v0/models", _get_headers(prov), 3.0)
+			if lms_parsed is Dictionary and (lms_parsed as Dictionary).get("data") is Array:
+				for lms_var in ((lms_parsed as Dictionary)["data"] as Array):
+					if lms_var is Dictionary:
+						var lms_m: Dictionary = lms_var as Dictionary
+						var lms_id: String = str(lms_m.get("id", ""))
+						if _ollama_model_matches(lms_id, model_name):
+							var lms_ctx: int = _extract_ctx_limit_from_dict(lms_m)
+							if lms_ctx >= 1024:
+								found_ctx = lms_ctx
+								break
+		# 1в) Если Ollama запущена на этом же ПК, а модель ещё не загружена в VRAM — проверяем OLLAMA_CONTEXT_LENGTH
+		if found_ctx < 1024 and is_ollama_alive:
+			var hl_env: String = host_s.strip_edges().to_lower()
+			if hl_env == "localhost" or hl_env == "127.0.0.1" or hl_env == "::1":
+				var env_ctx_s: String = OS.get_environment("OLLAMA_CONTEXT_LENGTH").strip_edges()
+				if env_ctx_s.is_valid_int() and int(env_ctx_s) >= 1024:
+					found_ctx = int(env_ctx_s)
+		# 2) Если модель ещё не загружена в /api/ps — проверяем /api/show (сначала parameters num_ctx, затем model_info)
+		if found_ctx < 1024 and (prov == "ollama" or is_ollama_alive):
+			var url_show: String = origin + op + "/api/show"
+			var req: HTTPRequest = HTTPRequest.new()
+			req.timeout = 6.0
+			tree.root.add_child(req)
+			var body_json: String = JSON.stringify({"name": model_name, "model": model_name})
+			var err: int = req.request(url_show, _get_headers(prov), HTTPClient.METHOD_POST, body_json)
+			if err == OK:
+				var res: Array = await req.request_completed
+				req.queue_free()
+				if int(res[0]) == HTTPRequest.RESULT_SUCCESS and int(res[1]) == 200:
+					var parsed: Variant = JSON.parse_string((res[3] as PackedByteArray).get_string_from_utf8())
+					if parsed is Dictionary:
+						var d: Dictionary = parsed as Dictionary
+						var params_str: String = str(d.get("parameters", ""))
+						if params_str != "":
+							var re_ctx: RegEx = RegEx.create_from_string("(?im)^\\s*num_ctx\\s+(\\d+)")
+							var cm: RegExMatch = re_ctx.search(params_str)
+							if cm != null:
+								var nv: int = int(cm.get_string(1))
+								if nv >= 1024:
+									found_ctx = nv
+						# Если в кэше уже сохранён меньший реальный лимит из /api/ps — не затираем его теоретическим максимумом весов!
+						if found_ctx < 1024 and not _model_ctx_cache.has(_ctx_cache_key(base_url, model_name)) and d.get("model_info") is Dictionary:
+							var mi: Dictionary = d["model_info"]
+							for mk in mi.keys():
+								var mks: String = str(mk).to_lower()
+								if mks.ends_with(".context_length") or mks == "context_length":
+									var mv: int = int(mi[mk])
+									if mv >= 1024:
+										found_ctx = mv
+										break
+			else:
+				req.queue_free()
+		if found_ctx >= 1024:
+			record_model_context_limit(base_url, model_name, found_ctx, true)
+			model_context_limit_updated.emit(found_ctx)
+			return found_ctx
+		if prov == "ollama" or is_ollama_alive:
+			return cached_before
+
+	if prov == "gemini":
+		var clean_m: String = model_name.strip_edges()
+		if clean_m.begins_with("models/"):
+			clean_m = clean_m.substr(7)
+		var gp: String = path_prefix.trim_suffix("/v1beta").trim_suffix("/v1")
+		var g_url: String = origin + gp + "/v1beta/models/" + clean_m.uri_encode()
+		if auth_token.strip_edges() != "":
+			g_url += "?key=" + auth_token.strip_edges().uri_encode()
+		var g_parsed: Variant = await _http_json_get(tree, g_url, _get_headers(prov), 6.0)
+		if g_parsed is Dictionary:
+			var g_ctx: int = _extract_ctx_limit_from_dict(g_parsed as Dictionary)
+			if g_ctx >= 1024:
+				record_model_context_limit(base_url, model_name, g_ctx, true)
+				model_context_limit_updated.emit(g_ctx)
+				return g_ctx
+		return cached_before
+
+	# OpenAI-compatible / OpenRouter / F5AI / vLLM / LM Studio: запрашиваем /models, если ещё нет в кэше
+	if not _model_ctx_cache.has(_ctx_cache_key(base_url, model_name)):
+		var m_url: String = origin + (path_prefix if path_prefix != "" else "/v1") + "/models"
+		var m_parsed: Variant = await _http_json_get(tree, m_url, _get_headers(prov), 6.0)
+		var m_arr: Array = []
+		if m_parsed is Array:
+			m_arr = m_parsed as Array
+		elif m_parsed is Dictionary:
+			var dm: Variant = (m_parsed as Dictionary).get("data", (m_parsed as Dictionary).get("models", []))
+			if dm is Array:
+				m_arr = dm as Array
+		var target_low: String = model_name.strip_edges().to_lower()
+		for item_var in m_arr:
+			if item_var is Dictionary:
+				var item: Dictionary = item_var as Dictionary
+				var item_id: String = str(item.get("code", item.get("id", item.get("model", item.get("name", ""))))).strip_edges().to_lower()
+				if item_id.begins_with("models/"):
+					item_id = item_id.substr(7)
+				if item_id == target_low or _ollama_model_matches(item_id, target_low):
+					var m_ctx: int = _extract_ctx_limit_from_dict(item)
+					if m_ctx >= 1024:
+						record_model_context_limit(base_url, model_name, m_ctx, true)
+						model_context_limit_updated.emit(m_ctx)
+						return m_ctx
+	return cached_before
+
+static func estimate_tokens(text: String) -> int:
+	var s: String = text.strip_edges()
+	if s.is_empty():
+		return 0
+	var non_ascii: int = 0
+	var total_len: int = s.length()
+	for i in range(total_len):
+		if s.unicode_at(i) > 127:
+			non_ascii += 1
+	var ascii_len: int = total_len - non_ascii
+	var est: float = (float(non_ascii) / 2.6) + (float(ascii_len) / 3.9)
+	return maxi(1, int(ceilf(est)))
+
+static func estimate_messages_tokens(messages: Array) -> int:
+	var total: int = 0
+	for m in messages:
+		if m is Dictionary:
+			total += estimate_tokens(str((m as Dictionary).get("content", ""))) + 4
+	return total
 
 static func is_local_host(host: String) -> bool:
 	var h: String = host.strip_edges().to_lower()
@@ -106,7 +394,7 @@ func _get_headers(active_provider: String) -> PackedStringArray:
 	var h: Array[String] = [
 		"Content-Type: application/json",
 		"Accept: application/json",
-		"User-Agent: Mozilla/5.0 mwar-AI-Playground/0.4.1"
+		"User-Agent: Mozilla/5.0 mwar-AI-Playground/0.5.9"
 	]
 	var tok: String = auth_token.strip_edges()
 	if tok != "":
@@ -121,6 +409,37 @@ func _get_headers(active_provider: String) -> PackedStringArray:
 			_:
 				h.append("Authorization: Bearer " + tok)
 	return PackedStringArray(h)
+
+static func build_current_datetime_context() -> String:
+	var dt: Dictionary = Time.get_datetime_dict_from_system(false)
+	var tz: Dictionary = Time.get_time_zone_from_system()
+	var bias_min: int = int(tz.get("bias", 0))
+	var tz_name: String = str(tz.get("name", "")).strip_edges()
+	var sign_ch: String = "+" if bias_min >= 0 else "-"
+	var abs_min: int = absi(bias_min)
+	var tz_h: int = int(abs_min / 60)
+	var tz_m: int = abs_min % 60
+	var utc_str: String = "UTC%s%02d:%02d" % [sign_ch, tz_h, tz_m]
+	var weekdays: Array[String] = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"]
+	var wd_idx: int = clampi(int(dt.get("weekday", 0)), 0, 6)
+	var date_str: String = "%04d-%02d-%02d %02d:%02d:%02d" % [
+		int(dt.get("year", 2026)), int(dt.get("month", 1)), int(dt.get("day", 1)),
+		int(dt.get("hour", 0)), int(dt.get("minute", 0)), int(dt.get("second", 0))
+	]
+	var tz_label: String = ("%s (%s)" % [tz_name, utc_str]) if tz_name != "" else utc_str
+	return "[Текущая дата и время пользователя: %s (%s), часовой пояс: %s. Опирайся на эту дату и время при любых вопросах о текущем времени, дате, расписании, событиях и сроках.]" % [date_str, weekdays[wd_idx], tz_label]
+
+func _inject_current_datetime(msgs: Array) -> void:
+	var dt_line: String = build_current_datetime_context()
+	var re_prev: RegEx = RegEx.create_from_string("^\\[Текущая дата и время пользователя:[^\\n]*\\]\\n*")
+	for m in msgs:
+		if m is Dictionary and str(m.get("role", "")) == "system":
+			var cur: String = str(m.get("content", ""))
+			if re_prev != null:
+				cur = re_prev.sub(cur, "", false).strip_edges(true, false)
+			m["content"] = (dt_line + "\n\n" + cur) if cur != "" else dt_line
+			return
+	msgs.insert(0, {"role": "system", "content": dt_line})
 
 func _ensure_has_user_message(msgs: Array, is_game: bool) -> void:
 	for m in msgs:
@@ -295,20 +614,64 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 
 	var usage: Variant = json.get("usage", {})
 	if usage is Dictionary:
-		if usage.has("prompt_tokens"):
-			state["prompt_tokens"] = int(usage["prompt_tokens"])
+		var u_d: Dictionary = usage
+		if u_d.has("prompt_tokens") and int(u_d["prompt_tokens"]) > 0:
+			state["prompt_tokens"] = int(u_d["prompt_tokens"])
+			state["usage_exact"] = true
+		if u_d.has("input_tokens") and int(u_d["input_tokens"]) > 0:
+			state["prompt_tokens"] = int(u_d["input_tokens"])
+			state["usage_exact"] = true
+		if u_d.has("completion_tokens") and int(u_d["completion_tokens"]) > 0:
+			state["api_output_tokens"] = int(u_d["completion_tokens"])
+			state["usage_exact"] = true
+		if u_d.has("output_tokens") and int(u_d["output_tokens"]) > 0:
+			state["api_output_tokens"] = int(u_d["output_tokens"])
+			state["usage_exact"] = true
+		var c_det: Variant = u_d.get("completion_tokens_details", {})
+		if c_det is Dictionary and (c_det as Dictionary).has("reasoning_tokens"):
+			state["api_thinking_tokens"] = int((c_det as Dictionary)["reasoning_tokens"])
+		elif u_d.has("reasoning_tokens"):
+			state["api_thinking_tokens"] = int(u_d["reasoning_tokens"])
+	var msg_obj: Variant = json.get("message", {})
+	if msg_obj is Dictionary:
+		var m_usage: Variant = (msg_obj as Dictionary).get("usage", {})
+		if m_usage is Dictionary:
+			var mu_d: Dictionary = m_usage
+			if mu_d.has("input_tokens") and int(mu_d["input_tokens"]) > 0:
+				var in_t: int = int(mu_d["input_tokens"]) + int(mu_d.get("cache_read_input_tokens", 0)) + int(mu_d.get("cache_creation_input_tokens", 0))
+				state["prompt_tokens"] = in_t
+				state["usage_exact"] = true
+			if mu_d.has("output_tokens") and int(mu_d["output_tokens"]) > 0:
+				state["api_output_tokens"] = int(mu_d["output_tokens"])
+				state["usage_exact"] = true
 	var usage_meta: Variant = json.get("usageMetadata", {})
 	if usage_meta is Dictionary:
-		if usage_meta.has("promptTokenCount"):
-			state["prompt_tokens"] = int(usage_meta["promptTokenCount"])
-		if usage_meta.has("candidatesTokenCount"):
-			state["content_tokens"] = int(usage_meta["candidatesTokenCount"])
-	if json.has("prompt_eval_count"):
+		var um_d: Dictionary = usage_meta
+		if um_d.has("promptTokenCount") and int(um_d["promptTokenCount"]) > 0:
+			state["prompt_tokens"] = int(um_d["promptTokenCount"])
+			state["usage_exact"] = true
+		var cand_t: int = int(um_d.get("candidatesTokenCount", 0))
+		var th_t: int = int(um_d.get("thoughtsTokenCount", 0))
+		var tot_um: int = int(um_d.get("totalTokenCount", 0))
+		var p_um: int = int(um_d.get("promptTokenCount", state["prompt_tokens"]))
+		if th_t == 0 and tot_um > 0 and p_um > 0 and cand_t > 0 and tot_um > p_um + cand_t:
+			th_t = tot_um - p_um - cand_t
+		if cand_t > 0:
+			state["api_content_tokens"] = cand_t
+			state["usage_exact"] = true
+		if th_t > 0:
+			state["api_thinking_tokens"] = th_t
+			state["usage_exact"] = true
+		if cand_t + th_t > 0:
+			state["api_output_tokens"] = cand_t + th_t
+	if json.has("prompt_eval_count") and int(json["prompt_eval_count"]) > 0:
 		state["prompt_tokens"] = int(json["prompt_eval_count"])
-	if json.has("eval_count"):
-		state["content_tokens"] = int(json["eval_count"])
+		state["usage_exact"] = true
+	if json.has("eval_count") and int(json["eval_count"]) > 0:
+		state["api_output_tokens"] = int(json["eval_count"])
+		state["usage_exact"] = true
 
-func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
+func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_json: bool = true) -> void:
 	var req_fast_mode: bool = fast_mode
 	var active_prov: String = detect_provider()
 	var u: Dictionary = _parse_url(base_url)
@@ -336,6 +699,8 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 	var endpoint: String = ""
 	var payload_dict: Dictionary = {}
 	var effective_msgs: Array = messages.duplicate(true)
+	_inject_current_datetime(effective_msgs)
+	var use_json_mode: bool = is_game and expect_json
 
 	var host_l: String = str(u.get("host", "")).to_lower()
 	var is_local_srv: bool = is_local_host(host_l)
@@ -354,22 +719,22 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 
 	match active_prov:
 		"ollama":
-			_ensure_has_user_message(effective_msgs, is_game)
+			_ensure_has_user_message(effective_msgs, use_json_mode)
 			var ollama_path: String = path_prefix.trim_suffix("/v1")
 			endpoint = ollama_path + "/api/chat"
 			payload_dict = {
 				"model": model_name,
 				"messages": effective_msgs,
 				"stream": true,
-				"options": {"temperature": 0.35 if is_game else 0.7, "num_ctx": 16384}
+				"options": {"temperature": 0.35 if is_game else 0.7}
 			}
-			if is_game:
+			if use_json_mode:
 				payload_dict["format"] = "json"
 			if req_fast_mode:
 				payload_dict["think"] = false
 				payload_dict["options"]["think"] = false
 		"f5ai":
-			_ensure_has_user_message(effective_msgs, is_game)
+			_ensure_has_user_message(effective_msgs, use_json_mode)
 			endpoint = path_prefix + "/chat/completions"
 			payload_dict = {
 				"model": model_name,
@@ -378,7 +743,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 			}
 		"anthropic":
 			endpoint = path_prefix.trim_suffix("/v1") + "/v1/messages"
-			payload_dict = _build_anthropic_request(effective_msgs, is_game)
+			payload_dict = _build_anthropic_request(effective_msgs, use_json_mode)
 		"gemini":
 			var clean_model: String = model_name.strip_edges()
 			if clean_model.begins_with("models/"):
@@ -386,9 +751,9 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 			endpoint = path_prefix.trim_suffix("/v1beta").trim_suffix("/v1") + "/v1beta/models/" + clean_model + ":streamGenerateContent?alt=sse"
 			if auth_token.strip_edges() != "":
 				endpoint += "&key=" + auth_token.strip_edges().uri_encode()
-			payload_dict = _build_gemini_request(effective_msgs, is_game)
+			payload_dict = _build_gemini_request(effective_msgs, use_json_mode)
 		_:
-			_ensure_has_user_message(effective_msgs, is_game)
+			_ensure_has_user_message(effective_msgs, use_json_mode)
 			endpoint = path_prefix + "/chat/completions"
 			if not endpoint.begins_with("/"):
 				endpoint = "/" + endpoint
@@ -440,6 +805,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 
 	var state: Dictionary = {
 		"thinking_tokens": 0, "content_tokens": 0, "prompt_tokens": 0,
+		"api_output_tokens": 0, "api_content_tokens": 0, "api_thinking_tokens": 0, "usage_exact": false,
 		"thinking_end_time": 0, "content_start_time": 0,
 		"stream_parsed_any": false, "is_in_think_tag": false, "is_in_reasoning_field": false,
 		"narrative_text": "", "thinking_text": ""
@@ -530,8 +896,17 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 				if not is_game:
 					token_received.emit(extracted)
 			var usage_fb: Variant = json_fb.get("usage", {})
-			if usage_fb is Dictionary and usage_fb.has("prompt_tokens"):
-				state["prompt_tokens"] = int(usage_fb["prompt_tokens"])
+			if usage_fb is Dictionary:
+				var ufb: Dictionary = usage_fb
+				if ufb.has("prompt_tokens"):
+					state["prompt_tokens"] = int(ufb["prompt_tokens"])
+					state["usage_exact"] = true
+				if ufb.has("completion_tokens"):
+					state["api_output_tokens"] = int(ufb["completion_tokens"])
+					state["usage_exact"] = true
+				var cd_fb: Variant = ufb.get("completion_tokens_details", {})
+				if cd_fb is Dictionary and (cd_fb as Dictionary).has("reasoning_tokens"):
+					state["api_thinking_tokens"] = int((cd_fb as Dictionary)["reasoning_tokens"])
 		elif parsed_fb is Array:
 			for item in parsed_fb:
 				if item is Dictionary:
@@ -548,39 +923,64 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false) -> void:
 			thinking_str = extracted_think
 		narrative_str = LLMJsonParser.strip_think_tag(narrative_str)
 
+	var est_think_tok: int = int(state["thinking_tokens"])
+	var est_cont_tok: int = int(state["content_tokens"])
+	if est_cont_tok == 0 and narrative_str.strip_edges() != "":
+		est_cont_tok = estimate_tokens(narrative_str)
+	if est_think_tok == 0 and thinking_str.strip_edges() != "":
+		est_think_tok = estimate_tokens(thinking_str)
+
+	var api_out_tok: int = int(state["api_output_tokens"])
+	var api_cont_tok: int = int(state["api_content_tokens"])
+	var api_th_tok: int = int(state["api_thinking_tokens"])
+
+	var final_think_tok: int = est_think_tok
+	var final_cont_tok: int = est_cont_tok
+	var final_total_tok: int = est_think_tok + est_cont_tok
+
+	if api_out_tok > 0:
+		final_total_tok = api_out_tok
+		if api_th_tok > 0:
+			final_think_tok = api_th_tok
+			final_cont_tok = api_cont_tok if api_cont_tok > 0 else maxi(0, api_out_tok - api_th_tok)
+		elif est_think_tok > 0 and est_think_tok < api_out_tok:
+			final_think_tok = est_think_tok
+			final_cont_tok = api_out_tok - est_think_tok
+		else:
+			final_think_tok = 0
+			final_cont_tok = api_out_tok
+	else:
+		final_total_tok = final_think_tok + final_cont_tok
+
 	if req_fast_mode:
 		thinking_str = ""
-		state["thinking_tokens"] = 0
+		# Если API реально потратил скрытые токены размышлений — сохраняем их в total_tokens, чтобы счётчик был 100% честным
+		if api_out_tok <= 0:
+			final_think_tok = 0
+			final_total_tok = final_cont_tok
 
 	if int(state["prompt_tokens"]) == 0:
-		var est_prompt: int = 0
-		for m in effective_msgs:
-			if m is Dictionary:
-				est_prompt += int(ceil(str(m.get("content", "")).length() / 3.0))
-		state["prompt_tokens"] = est_prompt
+		state["prompt_tokens"] = estimate_messages_tokens(effective_msgs)
 
 	var thinking_sec: float = 0.0
 	var content_sec: float = total_sec
-	if int(state["thinking_tokens"]) > 0:
+	if final_think_tok > 0:
 		var th_end: int = int(state["thinking_end_time"])
 		if th_end == 0:
 			th_end = int(state["content_start_time"]) if int(state["content_start_time"]) > 0 else end_time
 		thinking_sec = (th_end - start_time) / 1000.0
 		content_sec = max(0.0, total_sec - thinking_sec)
 
-	var total_tokens: int = int(state["thinking_tokens"]) + int(state["content_tokens"])
-	if total_tokens == 0 and narrative_str.strip_edges() != "":
-		state["content_tokens"] = int(ceil(narrative_str.length() / 3.0))
-		total_tokens = int(state["content_tokens"])
-
 	var stats_dict: Dictionary = {
-		"content_tokens": int(state["content_tokens"]), "content_time": content_sec,
-		"thinking_tokens": int(state["thinking_tokens"]), "thinking_time": thinking_sec,
-		"total_tokens": total_tokens, "total_time": total_sec, "prompt_tokens": int(state["prompt_tokens"])
+		"content_tokens": final_cont_tok, "content_time": content_sec,
+		"thinking_tokens": final_think_tok, "thinking_time": thinking_sec,
+		"total_tokens": final_total_tok, "total_time": total_sec,
+		"prompt_tokens": int(state["prompt_tokens"]),
+		"usage_exact": bool(state["usage_exact"])
 	}
 	stream_finished.emit(narrative_str.strip_edges(), thinking_str, stats_dict)
 
-func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: Callable) -> Dictionary:
+func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: Callable, expect_json: bool = true) -> Dictionary:
 	var req_fast_mode: bool = fast_mode
 	var active_prov: String = detect_provider()
 	var u: Dictionary = _parse_url(base_url)
@@ -603,6 +1003,7 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 		return {"error": "Connect failed"}
 
 	var effective_msgs: Array = messages.duplicate(true)
+	_inject_current_datetime(effective_msgs)
 	var host_l: String = str(u.get("host", "")).to_lower()
 	var is_local_srv: bool = is_local_host(host_l)
 	var is_zai_host: bool = ("z.ai" in host_l) or ("bigmodel.cn" in host_l)
@@ -628,26 +1029,27 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 			endpoint = path_prefix.trim_suffix("/v1beta").trim_suffix("/v1") + "/v1beta/models/" + clean_model + ":streamGenerateContent?alt=sse"
 			if auth_token.strip_edges() != "":
 				endpoint += "&key=" + auth_token.strip_edges().uri_encode()
-			payload = _build_gemini_request(effective_msgs, true)
+			payload = _build_gemini_request(effective_msgs, expect_json)
 		"anthropic":
 			endpoint = path_prefix.trim_suffix("/v1") + "/v1/messages"
-			payload = _build_anthropic_request(effective_msgs, true)
+			payload = _build_anthropic_request(effective_msgs, expect_json)
 		"ollama":
-			_ensure_has_user_message(effective_msgs, true)
+			_ensure_has_user_message(effective_msgs, expect_json)
 			var ollama_path: String = path_prefix.trim_suffix("/v1")
 			endpoint = ollama_path + "/api/chat"
 			payload = {
 				"model": model_name,
 				"messages": effective_msgs,
 				"stream": true,
-				"format": "json",
-				"options": {"temperature": 0.4, "num_ctx": 16384}
+				"options": {"temperature": 0.4}
 			}
+			if expect_json:
+				payload["format"] = "json"
 			if req_fast_mode:
 				payload["think"] = false
 				payload["options"]["think"] = false
 		"f5ai":
-			_ensure_has_user_message(effective_msgs, true)
+			_ensure_has_user_message(effective_msgs, expect_json)
 			endpoint = path_prefix + "/chat/completions"
 			payload = {
 				"model": model_name,
@@ -655,7 +1057,7 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 				"temperature": 0.5
 			}
 		_:
-			_ensure_has_user_message(effective_msgs, true)
+			_ensure_has_user_message(effective_msgs, expect_json)
 			endpoint = path_prefix + "/chat/completions"
 			if not endpoint.begins_with("/"):
 				endpoint = "/" + endpoint
@@ -838,17 +1240,26 @@ func fetch_models(tree: SceneTree) -> Dictionary:
 			raw_models = jm
 
 	var list: Array[String] = []
+	var ctx_updated: bool = false
 	for m in raw_models:
 		if m is Dictionary:
-			var m_id: String = str(m.get("code", m.get("id", m.get("model", m.get("name", "")))))
+			var m_dict: Dictionary = m as Dictionary
+			var m_id: String = str(m_dict.get("code", m_dict.get("id", m_dict.get("model", m_dict.get("name", "")))))
 			if m_id.begins_with("models/"):
 				m_id = m_id.substr(7)
-			if m_id != "" and not list.has(m_id):
-				list.append(m_id)
+			if m_id != "":
+				var ctx_lim: int = _extract_ctx_limit_from_dict(m_dict)
+				if ctx_lim >= 1024:
+					record_model_context_limit(base_url, m_id, ctx_lim, false)
+					ctx_updated = true
+				if not list.has(m_id):
+					list.append(m_id)
 		elif m is String:
 			var s_id: String = str(m)
 			if s_id != "" and not list.has(s_id):
 				list.append(s_id)
+	if ctx_updated:
+		_save_ctx_cache()
 
 	if list.size() == 0:
 		return {"error": "Список моделей пуст"}

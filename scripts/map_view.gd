@@ -28,12 +28,21 @@ func zoom_out() -> void:
 	map_zoom = clampf(map_zoom - 0.15, 0.5, 2.5)
 	queue_redraw()
 
-func reset_view() -> void:
-	map_pan = Vector2.ZERO
-	map_zoom = 1.0
+func center_on_current() -> void:
+	if current_loc != "" and node_positions.has(current_loc):
+		var scale_f: float = clampf(minf(size.x, size.y) / 300.0, 0.7, 1.8) * map_zoom
+		var curr_offset: Vector2 = (node_positions[current_loc] - Vector2(250, 70)) * scale_f
+		map_pan = -curr_offset
+	else:
+		map_pan = Vector2.ZERO
 	queue_redraw()
 
+func reset_view() -> void:
+	map_zoom = 1.0
+	center_on_current()
+
 func update_data(graph: Dictionary, curr: String, visited: Array, revealed: Array) -> void:
+	var prev_loc: String = current_loc
 	var graph_changed: bool = (graph.keys() != graph_data.keys())
 	graph_data = graph
 	current_loc = curr
@@ -43,7 +52,10 @@ func update_data(graph: Dictionary, curr: String, visited: Array, revealed: Arra
 		if root_loc == "" or not graph_data.has(root_loc):
 			root_loc = curr
 		_compute_bfs_and_force_layout()
-	queue_redraw()
+	if curr != "" and (curr != prev_loc or prev_loc == ""):
+		center_on_current()
+	else:
+		queue_redraw()
 
 func _compute_bfs_and_force_layout() -> void:
 	node_positions.clear()
