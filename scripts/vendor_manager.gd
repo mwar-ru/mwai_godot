@@ -12,12 +12,30 @@ const Z_AI_FREE_MODELS: Array[String] = [
 	"glm-4-flash-250414",
 	"glm-4.6v-flash",
 ]
+const OPENCODE_FREE_MODELS: Array[String] = [
+	"glm-4.7-free",
+	"minimax-m2.5-free",
+	"deepseek-r1-0528-free",
+	"deepseek-v3-0324-free",
+	"qwen3-coder-free",
+	"big-pickle",
+]
+const POLLINATIONS_FREE_MODELS: Array[String] = [
+	"openai",
+	"openai-fast",
+	"openai-large",
+	"qwen-coder",
+	"deepseek",
+	"deepseek-reasoning",
+	"mistral",
+	"gemini",
+]
 
 var vendors: Array[Dictionary] = []
 var favorites: Array[Dictionary] = []
 var recent_models: Array[Dictionary] = []
-var active_vendor_id: String = "ollama_local"
-var active_model: String = "gemma4:12b"
+var active_vendor_id: String = "opencode_free"
+var active_model: String = "glm-4.7-free"
 
 func _init() -> void:
 	load_config()
@@ -30,12 +48,102 @@ static func is_z_ai_vendor_fields(vid: String, base_url: String) -> bool:
 static func is_z_ai_vendor(v: Dictionary) -> bool:
 	return is_z_ai_vendor_fields(str(v.get("id", "")), str(v.get("base_url", "")))
 
+static func is_opencode_vendor_fields(vid: String, base_url: String) -> bool:
+	var id_low: String = vid.strip_edges().to_lower()
+	var url_low: String = base_url.strip_edges().to_lower()
+	return id_low == "opencode_free" or id_low == "opencode" or ("opencode.ai" in url_low)
+
+static func is_opencode_vendor(v: Dictionary) -> bool:
+	return is_opencode_vendor_fields(str(v.get("id", "")), str(v.get("base_url", "")))
+
+static func is_pollinations_vendor_fields(vid: String, base_url: String) -> bool:
+	var id_low: String = vid.strip_edges().to_lower()
+	var url_low: String = base_url.strip_edges().to_lower()
+	return id_low == "pollinations_free" or id_low == "pollinations" or ("pollinations.ai" in url_low)
+
+static func is_pollinations_vendor(v: Dictionary) -> bool:
+	return is_pollinations_vendor_fields(str(v.get("id", "")), str(v.get("base_url", "")))
+
+static func detect_local_opencode_token() -> String:
+	if OS.has_feature("android") or OS.has_feature("ios") or OS.has_feature("web"):
+		return "public"
+	var env_key: String = OS.get_environment("OPENCODE_API_KEY").strip_edges()
+	if env_key != "":
+		return env_key
+	var home: String = OS.get_environment("USERPROFILE").strip_edges()
+	if home == "":
+		home = OS.get_environment("HOME").strip_edges()
+	var candidates: Array[String] = []
+	if home != "":
+		candidates.append(home.path_join(".local/share/opencode/auth.json"))
+		candidates.append(home.path_join(".config/opencode/auth.json"))
+		candidates.append(home.path_join(".config/opencode/opencode.json"))
+	var local_app: String = OS.get_environment("LOCALAPPDATA").strip_edges()
+	if local_app != "":
+		candidates.append(local_app.path_join("opencode/auth.json"))
+	var roaming_app: String = OS.get_environment("APPDATA").strip_edges()
+	if roaming_app != "":
+		candidates.append(roaming_app.path_join("opencode/auth.json"))
+	for p in candidates:
+		if FileAccess.file_exists(p):
+			var f: FileAccess = FileAccess.open(p, FileAccess.READ)
+			if f != null:
+				var parsed: Variant = JSON.parse_string(f.get_as_text())
+				f.close()
+				if parsed is Dictionary:
+					var d: Dictionary = parsed as Dictionary
+					for k in ["opencode", "opencode-zen", "zen"]:
+						if d.get(k) is Dictionary:
+							var sub: Dictionary = d[k]
+							var found_k: String = str(sub.get("key", sub.get("apiKey", sub.get("token", "")))).strip_edges()
+							if found_k != "":
+								return found_k
+					var top_k: String = str(d.get("apiKey", d.get("key", ""))).strip_edges()
+					if top_k != "":
+						return top_k
+	return "public"
+
+static func get_vendor_limit_hint(v: Dictionary) -> String:
+	var vid: String = str(v.get("id", ""))
+	var v_url: String = str(v.get("base_url", ""))
+	if is_opencode_vendor_fields(vid, v_url):
+		return "🆓 Работает из коробки без регистрации (ключ public или авто-подхват из OpenCode CLI на ПК) · Лимит: общий дневной пул OpenCode Zen по IP (~50–100 запр./сутки на модели *-free и big-pickle; при HTTP 429 выберите другую модель или провайдера)"
+	if is_pollinations_vendor_fields(vid, v_url):
+		return "🆓 Работает из коробки по всему миру без ключей и регистрации · Лимит: анонимный пул ~1 запрос каждые 5–8 сек (до ~15 запр./мин по IP, контекст до 16K–32K токенов)"
+	if is_z_ai_vendor_fields(vid, v_url):
+		return "🆓 Модели GLM-*-Flash бесплатны после ввода бесплатного API-ключа Z.AI · Лимит: до 5 одновременных потоков (concurrency 5) без списания баланса"
+	var u_low: String = v_url.to_lower()
+	if "generativelanguage.googleapis.com" in u_low or vid == "gemini":
+		return "🆓 Free Tier с бесплатным ключом Google AI Studio · Лимит: до 15 запр./мин (RPM) и 1 000–1 500 запр./сутки на модели Flash / Flash-Lite"
+	if "openrouter.ai" in u_low or vid == "openrouter":
+		return "🆓 Модели с суффиксом :free бесплатны с ключом OpenRouter · Лимит: 20 запр./мин (RPM) и 50 запр./сутки (до 1 000/сутки при балансе от $10)"
+	if "api.groq.com" in u_low or vid == "groq":
+		return "🆓 Free Tier с бесплатным ключом Groq · Лимит: ~30 запр./мин (RPM), 6 000–14 400 токенов/мин (TPM) и до 1 000–14 400 запр./сутки"
+	return ""
+
+static func get_vendor_limit_hint_short(v: Dictionary) -> String:
+	var vid: String = str(v.get("id", ""))
+	var v_url: String = str(v.get("base_url", ""))
+	if is_opencode_vendor_fields(vid, v_url):
+		return "ℹ️ Без регистрации · Лимит: дневной пул OpenCode Zen по IP (~50–100 запр./день на *-free)"
+	if is_pollinations_vendor_fields(vid, v_url):
+		return "ℹ️ Без ключа по всему миру · Лимит: ~1 запрос / 5–8 сек (до 15 RPM по IP)"
+	if is_z_ai_vendor_fields(vid, v_url):
+		return "ℹ️ GLM-*-Flash бесплатны с ключом Z.AI · Лимит: до 5 одновременных запросов"
+	return ""
+
 static func is_free_model_by_id(vid: String, v_url: String, model_name: String) -> bool:
 	var m: String = model_name.strip_edges().to_lower()
 	if m == "":
 		return false
-	if m.ends_with(":free") or m.ends_with("-free"):
+	if m.ends_with(":free") or m.ends_with("-free") or m == "big-pickle" or m == "opencode/big-pickle":
 		return true
+	if is_pollinations_vendor_fields(vid, v_url):
+		return true
+	if is_opencode_vendor_fields(vid, v_url):
+		var clean_oc: String = m.trim_prefix("opencode/")
+		if OPENCODE_FREE_MODELS.has(clean_oc) or clean_oc.ends_with("-free") or clean_oc == "big-pickle":
+			return true
 	if is_z_ai_vendor_fields(vid, v_url):
 		if Z_AI_FREE_MODELS.has(m):
 			return true
@@ -48,12 +156,33 @@ static func is_free_model(v: Dictionary, model_name: String) -> bool:
 
 static func merge_known_models(v: Dictionary, raw_models: Array) -> Array[String]:
 	var clean_list: Array[String] = []
+	var vid: String = str(v.get("id", ""))
+	var v_url: String = str(v.get("base_url", ""))
 	if is_z_ai_vendor(v):
 		for fm in Z_AI_FREE_MODELS:
 			if not clean_list.has(fm):
 				clean_list.append(fm)
+	elif is_opencode_vendor(v):
+		# Сначала добавляем все бесплатные модели из свежего ответа API и базового списка, чтобы они всегда были наверху
+		for m in raw_models:
+			var s: String = str(m).strip_edges().trim_prefix("opencode/")
+			if s != "" and is_free_model_by_id(vid, v_url, s) and not clean_list.has(s):
+				clean_list.append(s)
+		for fm in OPENCODE_FREE_MODELS:
+			if not clean_list.has(fm):
+				clean_list.append(fm)
+	elif is_pollinations_vendor(v):
+		for m in raw_models:
+			var s: String = str(m).strip_edges()
+			if s != "" and not clean_list.has(s):
+				clean_list.append(s)
+		for fm in POLLINATIONS_FREE_MODELS:
+			if not clean_list.has(fm):
+				clean_list.append(fm)
 	for m in raw_models:
 		var s: String = str(m).strip_edges()
+		if is_opencode_vendor(v):
+			s = s.trim_prefix("opencode/")
 		if s != "" and not clean_list.has(s):
 			clean_list.append(s)
 	return clean_list
@@ -82,7 +211,30 @@ static func default_timeout_for_url(url: String) -> int:
 	return DEFAULT_LOCAL_TIMEOUT_SEC if is_local_url(url) else DEFAULT_CLOUD_TIMEOUT_SEC
 
 func _default_vendors() -> Array[Dictionary]:
+	var oc_tok: String = detect_local_opencode_token()
 	return [
+		{
+			"id": "opencode_free",
+			"name": "OpenCode Zen (🆓 Бесплатно из коробки)",
+			"protocol": "openai",
+			"base_url": "https://opencode.ai/zen/v1",
+			"auth_token": oc_tok,
+			"enabled": true,
+			"safe_12b_mode": false,
+			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
+			"models": OPENCODE_FREE_MODELS.duplicate()
+		},
+		{
+			"id": "pollinations_free",
+			"name": "Pollinations AI (🆓 Бесплатно без ключа)",
+			"protocol": "openai",
+			"base_url": "https://text.pollinations.ai/openai",
+			"auth_token": "",
+			"enabled": true,
+			"safe_12b_mode": false,
+			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
+			"models": POLLINATIONS_FREE_MODELS.duplicate()
+		},
 		{
 			"id": "ollama_local",
 			"name": "Ollama (Локальный)",
@@ -427,22 +579,31 @@ func load_config() -> void:
 		for rec in parsed.get("recent_models", []):
 			if rec is Dictionary:
 				recent_models.append(rec)
-		active_vendor_id = str(parsed.get("active_vendor_id", "ollama_local"))
-		active_model = str(parsed.get("active_model", "gemma4:12b"))
+		active_vendor_id = str(parsed.get("active_vendor_id", "opencode_free"))
+		active_model = str(parsed.get("active_model", "glm-4.7-free"))
 	if vendors.is_empty():
 		vendors = _default_vendors()
 	else:
-		# Дополняем встроенные пресеты (например, Google Gemini) и timeout_sec, если их не было
+		# Дополняем встроенные пресеты (включая OpenCode Zen Free и Pollinations Free в начале списка) и timeout_sec
 		var changed: bool = false
-		for def_v in _default_vendors():
-			if get_vendor_by_id(str(def_v["id"])).is_empty():
-				vendors.append(def_v)
+		var defaults: Array[Dictionary] = _default_vendors()
+		for idx in range(defaults.size()):
+			var def_v: Dictionary = defaults[idx]
+			var def_id: String = str(def_v["id"])
+			if get_vendor_by_id(def_id).is_empty():
+				if def_id == "opencode_free" or def_id == "pollinations_free":
+					vendors.insert(mini(idx, vendors.size()), def_v)
+				else:
+					vendors.append(def_v)
 				changed = true
 		for v in vendors:
 			if not v.has("timeout_sec") or int(v.get("timeout_sec", 0)) < 15:
 				v["timeout_sec"] = default_timeout_for_url(str(v.get("base_url", "")))
 				changed = true
-			if is_z_ai_vendor(v):
+			if is_opencode_vendor(v) and str(v.get("auth_token", "")).strip_edges() == "":
+				v["auth_token"] = detect_local_opencode_token()
+				changed = true
+			if is_z_ai_vendor(v) or is_opencode_vendor(v) or is_pollinations_vendor(v):
 				var cur_models: Array = v.get("models", []) if v.get("models", []) is Array else []
 				var merged_models: Array[String] = merge_known_models(v, cur_models)
 				if merged_models.size() != cur_models.size():

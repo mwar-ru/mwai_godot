@@ -497,6 +497,16 @@ static func _find_first_visible_card(ui: Dictionary) -> Control:
 			return c
 	return fallback_card
 
+static func notify_user_scroll(ui: Dictionary) -> void:
+	# Мгновенно отменяем начальную автопрокрутку при любом ручном скролле колесом, свайпом или ползунком
+	ui["_initial_snap_until_ms"] = 0
+	var next_gen: int = int(ui.get("_smart_scroll_gen", 0)) + 1
+	ui["_smart_scroll_gen"] = next_gen
+	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+	if sc != null and is_instance_valid(sc):
+		sc.set_meta("_mw_scroll_gen", next_gen)
+	ui["_user_scrolling_until_ms"] = Time.get_ticks_msec() + 180
+
 static func capture_visible_scroll_anchor(ui: Dictionary) -> Dictionary:
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
 	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
@@ -509,10 +519,13 @@ static func capture_visible_scroll_anchor(ui: Dictionary) -> Dictionary:
 	var at_bottom: bool = (max_s - float(sc.scroll_vertical)) <= 32.0
 	var card: Control = _find_first_visible_card(ui)
 	var screen_offset: float = 0.0
+	var prev_card_y: float = 0.0
 	if card != null:
-		screen_offset = card.position.y - float(sc.scroll_vertical)
+		prev_card_y = card.position.y
+		screen_offset = prev_card_y - float(sc.scroll_vertical)
 	return {
 		"card": card,
+		"prev_card_y": prev_card_y,
 		"screen_offset": screen_offset,
 		"at_bottom": at_bottom,
 		"last_h": list.size.y
@@ -526,19 +539,31 @@ static func apply_visible_scroll_anchor(ui: Dictionary, snap: Dictionary) -> voi
 	if sc == null or not is_instance_valid(sc) or list == null or not is_instance_valid(list):
 		return
 	var vbar: VScrollBar = sc.get_v_scroll_bar()
-	var max_s: float = maxf(0.0, list.size.y - sc.size.y)
+	var content_h: float = maxf(list.size.y, list.get_combined_minimum_size().y)
+	if vbar != null and content_h > vbar.max_value:
+		vbar.max_value = content_h
+	var max_s: float = maxf(0.0, content_h - sc.size.y)
 	if vbar != null:
 		max_s = maxf(max_s, maxf(0.0, vbar.max_value - vbar.page))
-	if bool(snap.get("at_bottom", false)):
+	if bool(snap.get("at_bottom", false)) and not bool(snap.get("incremental", false)):
 		sc.scroll_vertical = int(roundf(max_s))
 	else:
 		var card_var: Variant = snap.get("card", null)
 		var card: Control = card_var as Control if (card_var is Control and is_instance_valid(card_var)) else null
 		if card != null and card.get_parent() == list:
-			var target_s: float = card.position.y - float(snap.get("screen_offset", 0.0))
-			sc.scroll_vertical = clampi(int(roundf(target_s)), 0, int(roundf(max_s)))
+			if bool(snap.get("incremental", false)) and snap.has("prev_card_y"):
+				# Инкрементальная дельта-компенсация: сохраняет одновременный ручной скролл пользователя без перетягивания назад!
+				var dy: float = card.position.y - float(snap["prev_card_y"])
+				snap["prev_card_y"] = card.position.y
+				if absf(dy) > 0.5:
+					sc.scroll_vertical = clampi(sc.scroll_vertical + int(roundf(dy)), 0, int(roundf(max_s)))
+			else:
+				var target_s: float = card.position.y - float(snap.get("screen_offset", 0.0))
+				snap["prev_card_y"] = card.position.y
+				sc.scroll_vertical = clampi(int(roundf(target_s)), 0, int(roundf(max_s)))
 		else:
-			var delta_h: float = list.size.y - float(snap.get("last_h", list.size.y))
+			var delta_h: float = content_h - float(snap.get("last_h", content_h))
+			snap["last_h"] = content_h
 			if absf(delta_h) > 0.5:
 				sc.scroll_vertical = clampi(int(roundf(float(sc.scroll_vertical) + delta_h)), 0, int(roundf(max_s)))
 	if ui.has("_sync_feed_vbar_cb") and ui["_sync_feed_vbar_cb"] is Callable:
@@ -552,9 +577,23 @@ static func _ensure_sort_children_hook(ui: Dictionary) -> void:
 	if list == null or not is_instance_valid(list) or sc == null or not is_instance_valid(sc):
 		return
 	ui["_sort_children_hooked"] = true
-	# Подписываемся и на list.sort_children, и на sc.sort_children (в sc.sort_children VScrollBar.max_value УЖЕ обновлён ДО отрисовки кадра!)
+	# Подписываемся ТОЛЬКО на list.sort_children (в этот момент позиции карточек уже рассчитаны, а vbar.max_value мы расширяем заранее)
 	list.sort_children.connect(func(): NarrativeManager._on_messages_list_sorted(ui))
-	sc.sort_children.connect(func(): NarrativeManager._on_messages_list_sorted(ui))
+	sc.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton:
+			var mb: InputEventMouseButton = ev as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN or mb.pressed:
+				NarrativeManager.notify_user_scroll(ui)
+		elif ev is InputEventScreenDrag or ev is InputEventScreenTouch or ev is InputEventPanGesture:
+			NarrativeManager.notify_user_scroll(ui)
+	)
+	if ui.has("feed_vscrollbar") and ui["feed_vscrollbar"] is VScrollBar:
+		var fvb: VScrollBar = ui["feed_vscrollbar"] as VScrollBar
+		fvb.scrolling.connect(func(): NarrativeManager.notify_user_scroll(ui))
+		fvb.gui_input.connect(func(ev: InputEvent):
+			if ev is InputEventMouseButton or ev is InputEventScreenTouch or ev is InputEventScreenDrag:
+				NarrativeManager.notify_user_scroll(ui)
+		)
 
 static func _on_messages_list_sorted(ui: Dictionary) -> void:
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
@@ -942,8 +981,8 @@ static func step_background_render(ui: Dictionary) -> void:
 		ui.erase("_feed_render_job")
 		return
 	var now_ms: int = Time.get_ticks_msec()
-	# Не вставляем карточки сверху пока идёт начальная привязка скролла или анимация клавиатуры Android
-	if now_ms < int(job.get("ready_at_ms", 0)) or now_ms < int(ui.get("_kb_anim_lock_until_ms", 0)):
+	# Не вставляем карточки сверху пока идёт начальная привязка скролла, активный жест прокрутки пользователя или анимация клавиатуры Android
+	if now_ms < int(job.get("ready_at_ms", 0)) or now_ms < int(ui.get("_kb_anim_lock_until_ms", 0)) or now_ms < int(ui.get("_user_scrolling_until_ms", 0)):
 		return
 	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
@@ -968,7 +1007,8 @@ static func step_background_render(ui: Dictionary) -> void:
 
 	# Фиксируем экранную координату первой видимой карточки до вставки; sc.sort_children удерживает её на том же пикселе экрана ДО отрисовки кадра
 	var snap_lk: Dictionary = capture_visible_scroll_anchor(ui)
-	snap_lk["until_ms"] = now_ms + 110
+	snap_lk["incremental"] = true
+	snap_lk["until_ms"] = now_ms + 90
 	ui["_prepend_lock"] = snap_lk
 
 	var t0_us: int = Time.get_ticks_usec()
@@ -1338,28 +1378,30 @@ static func _apply_smart_scroll(sc: ScrollContainer, anchor: Control) -> void:
 	else:
 		sc.scroll_vertical = int(round(max_scroll))
 
-static func _apply_smart_scroll_async(sc: ScrollContainer, anchor: Control) -> void:
-	_apply_smart_scroll(sc, anchor)
+static func _apply_smart_scroll_async(sc: ScrollContainer, anchor: Control, my_gen: int = 0) -> void:
 	if not is_instance_valid(sc):
 		return
+	if my_gen > 0 and int(sc.get_meta("_mw_scroll_gen", 0)) != my_gen:
+		return
+	_apply_smart_scroll(sc, anchor)
 	var tree: SceneTree = sc.get_tree()
 	if tree == null:
 		return
 	await tree.process_frame
-	_apply_smart_scroll(sc, anchor)
-	if not is_instance_valid(sc):
+	if not is_instance_valid(sc) or (my_gen > 0 and int(sc.get_meta("_mw_scroll_gen", 0)) != my_gen):
 		return
+	_apply_smart_scroll(sc, anchor)
 	await tree.process_frame
-	_apply_smart_scroll(sc, anchor)
-	if not is_instance_valid(sc):
+	if not is_instance_valid(sc) or (my_gen > 0 and int(sc.get_meta("_mw_scroll_gen", 0)) != my_gen):
 		return
-	await tree.create_timer(0.06).timeout
 	_apply_smart_scroll(sc, anchor)
 
 static func smart_scroll_container(sc: ScrollContainer, anchor: Control) -> void:
 	if not is_instance_valid(sc):
 		return
-	_apply_smart_scroll_async(sc, anchor)
+	var next_gen: int = int(sc.get_meta("_mw_scroll_gen", 0)) + 1
+	sc.set_meta("_mw_scroll_gen", next_gen)
+	_apply_smart_scroll_async(sc, anchor, next_gen)
 
 static func smart_scroll(ui: Dictionary) -> void:
 	if not ui.has("messages_scroll"):
@@ -1367,9 +1409,12 @@ static func smart_scroll(ui: Dictionary) -> void:
 	var sc: ScrollContainer = ui["messages_scroll"]
 	if not is_instance_valid(sc):
 		return
+	var next_gen: int = int(ui.get("_smart_scroll_gen", 0)) + 1
+	ui["_smart_scroll_gen"] = next_gen
+	sc.set_meta("_mw_scroll_gen", next_gen)
 	var anchor_var: Variant = ui.get("last_user_card", null)
 	var anchor: Control = anchor_var as Control if anchor_var is Control else null
-	smart_scroll_container(sc, anchor)
+	_apply_smart_scroll_async(sc, anchor, next_gen)
 
 static func scroll_to_bottom(ui: Dictionary) -> void:
 	smart_scroll(ui)

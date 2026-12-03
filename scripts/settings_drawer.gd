@@ -478,15 +478,27 @@ func build_ui() -> void:
 	if cached_rel_var is Dictionary and not (cached_rel_var as Dictionary).is_empty():
 		var rel_d: Dictionary = cached_rel_var as Dictionary
 		var new_tag: String = str(rel_d.get("tag", rel_d.get("version", "")))
+		var is_dl_100: bool = bool(upd_node.get("download_completed_100"))
 		var install_upd_btn: Button = Button.new()
-		install_upd_btn.text = "⬇️ Установить %s" % new_tag
+		install_upd_btn.text = ("📦 Запустить установщик %s" % new_tag) if is_dl_100 else ("⬇️ Установить %s" % new_tag)
 		install_upd_btn.custom_minimum_size = Vector2(0, 32)
 		CommonStyle.apply_accent_button_style(install_upd_btn, true, 8, 10, 4)
 		install_upd_btn.pressed.connect(func():
-			close()
 			install_update_requested.emit()
 		)
 		drawer_flow.add_child(install_upd_btn)
+		if is_dl_100:
+			var manual_gh_btn: Button = Button.new()
+			manual_gh_btn.text = "🌐 Скачать с GitHub вручную"
+			manual_gh_btn.tooltip_text = "Открыть страницу релиза или прямое скачивание APK/ZIP в браузере (резервный способ)"
+			manual_gh_btn.custom_minimum_size = Vector2(0, 32)
+			CommonStyle.apply_accent_button_style(manual_gh_btn, false, 8, 10, 4)
+			manual_gh_btn.pressed.connect(func():
+				var upd_m: Node = get_node_or_null("/root/UpdateManager")
+				if upd_m != null and upd_m.has_method("open_github_release_fallback"):
+					upd_m.call("open_github_release_fallback")
+			)
+			drawer_flow.add_child(manual_gh_btn)
 
 	var auto_upd_cb: CheckBox = CheckBox.new()
 	auto_upd_cb.text = "Автопроверка обновлений"

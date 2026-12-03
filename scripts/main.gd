@@ -95,7 +95,8 @@ func _ready() -> void:
 	if OS.has_feature("android") or OS.has_feature("ios"):
 		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR)
 	get_window().snap_2d_transforms_to_pixel = true
-	get_window().snap_2d_vertices_to_pixel = true
+	get_window().snap_2d_vertices_to_pixel = false
+	_cleanup_windows_dpi_compat_layer()
 	api = ApiClient.new()
 	quest = QuestEngine.new()
 	story = StoryController.new(quest, api)
@@ -263,6 +264,7 @@ func _ready() -> void:
 
 	set_mode(initial_mode)
 	_apply_viewport_resize_now(true)
+	call_deferred("_refresh_free_vendors_models_async")
 	_log_step("Main._ready: инициализация успешно завершена (mode=%s)" % initial_mode)
 
 	if pending_to_resume.size() > 0:
@@ -539,9 +541,8 @@ func _process(delta: float) -> void:
 					_last_screen_idx = sc_idx
 					_last_screen_dpi = sc_dpi
 					ThemeManager.recalibrate_fonts_for_display(sc_dpi, maxf(1.0, DisplayServer.screen_get_scale(sc_idx)))
+					_apply_viewport_resize_now(true)
 					_apply_theme_to_ui()
-					if not _is_applying_resize:
-						_schedule_viewport_resize(true)
 
 	if ui.has("cutout_status_bar") and ui["cutout_status_bar"].visible:
 		_cutout_clock_accum += delta
@@ -1470,10 +1471,10 @@ func _update_cutout_status_bar() -> void:
 	var dt: Dictionary = Time.get_datetime_dict_from_system(false)
 	var weekdays_ru: Array[String] = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"]
 	var wd_idx: int = clampi(int(dt.get("weekday", 0)), 0, 6)
-	var time_str: String = "%s, %02d.%02d · %02d:%02d" % [
+	var time_str: String = "%02d:%02d · %s, %02d.%02d" % [
+		int(dt.get("hour", 0)), int(dt.get("minute", 0)),
 		weekdays_ru[wd_idx],
-		int(dt.get("day", 1)), int(dt.get("month", 1)),
-		int(dt.get("hour", 0)), int(dt.get("minute", 0))
+		int(dt.get("day", 1)), int(dt.get("month", 1))
 	]
 	var bat_info: Dictionary = _get_device_battery_info()
 	var bat_pct: int = int(bat_info.get("pct", -1))
@@ -2635,6 +2636,11 @@ func _bind_updater() -> void:
 			_is_update_downloading = false
 			_update_status_text = "✅ Установка обновления..."
 			update_smartbar_ui()
+			if settings_drawer != null:
+				if settings_drawer.is_open:
+					settings_drawer.schedule_rebuild()
+				else:
+					settings_drawer.mark_dirty()
 			show_toast(msg)
 		)
 	if updater.has_signal("update_install_failed"):
@@ -2697,10 +2703,52 @@ func _on_update_skip_pressed() -> void:
 
 func _on_update_download_progress(received: int, total: int) -> void:
 	var ver: String = str(_pending_update_info.get("tag", _pending_update_info.get("version", "")))
+	var reached_100: bool = false
 	if total > 0:
 		var pct: int = clampi(int(round(float(received) * 100.0 / float(total))), 0, 100)
 		_update_status_text = "⬇️ %s: %d%%" % [ver, pct]
+		if pct >= 100:
+			reached_100 = true
 	else:
 		var kb: int = maxi(1, int(received / 1024))
 		_update_status_text = "⬇️ %s: %d КБ" % [ver, kb]
 	update_smartbar_ui()
+	if reached_100 and settings_drawer != null:
+		if settings_drawer.is_open:
+			settings_drawer.schedule_rebuild()
+		else:
+			settings_drawer.mark_dirty()
+
+func _cleanup_windows_dpi_compat_layer() -> void:
+	if not OS.has_feature("windows"):
+		return
+	var exe_path: String = OS.get_executable_path().replace("/", "\\")
+	if exe_path == "":
+		return
+	# Удаляем устаревший ключ ~ HIGHDPIAWARE из реестра (записанный в 0.5.11), который переводил окно в System-DPI и вызывал DWM-растяжение на втором мониторе
+	OS.create_process("reg.exe", ["delete", "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", "/v", exe_path, "/f"])
+
+func _refresh_free_vendors_models_async() -> void:
+	if vendor_manager == null or api == null:
+		return
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return
+	await tree.create_timer(1.2).timeout
+	for vid in ["opencode_free", "pollinations_free"]:
+		var v: Dictionary = vendor_manager.get_vendor_by_id(vid)
+		if v.is_empty() or not bool(v.get("enabled", false)):
+			continue
+		var v_url: String = str(v.get("base_url", "")).strip_edges()
+		var v_key: String = str(v.get("api_key", "")).strip_edges()
+		if v_url == "":
+			continue
+		var probe: ApiClient = ApiClient.new()
+		var fetched: Array = await probe.fetch_models(v_url, v_key, tree)
+		if fetched.size() > 0:
+			var merged: Array[String] = VendorManager.merge_known_models(vid, v_url, fetched)
+			vendor_manager.set_vendor_models(vid, merged)
+			if model_switcher != null and model_switcher.is_open:
+				model_switcher.refresh_list()
+			if vendors_modal != null and vendors_modal.visible:
+				vendors_modal.refresh_list()

@@ -453,6 +453,15 @@ func refresh_list() -> void:
 		row1.add_child(row1_acts)
 		cv.add_child(row1)
 
+		var limit_hint_txt: String = VendorManager.get_vendor_limit_hint(v_dict)
+		if limit_hint_txt != "":
+			var lim_lbl: Label = Label.new()
+			lim_lbl.text = limit_hint_txt
+			lim_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			lim_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+			lim_lbl.add_theme_color_override("font_color", pal["accent"] if is_active else pal["text_muted"])
+			cv.add_child(lim_lbl)
+
 		# Строка 2: URL + Протокол
 		var row2: BoxContainer = VBoxContainer.new() if is_narrow else HBoxContainer.new()
 		row2.size_flags_horizontal = Control.SIZE_EXPAND_FILL

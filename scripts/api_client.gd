@@ -397,6 +397,8 @@ func _get_headers(active_provider: String) -> PackedStringArray:
 		"User-Agent: Mozilla/5.0 mwar-AI-Playground/0.5.9"
 	]
 	var tok: String = auth_token.strip_edges()
+	if tok == "" and ("opencode.ai" in base_url.to_lower()):
+		tok = "public"
 	if tok != "":
 		match active_provider:
 			"anthropic":
@@ -705,6 +707,9 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	var host_l: String = str(u.get("host", "")).to_lower()
 	var is_local_srv: bool = is_local_host(host_l)
 	var is_zai_host: bool = ("z.ai" in host_l) or ("bigmodel.cn" in host_l)
+	var is_pollinations_host: bool = ("pollinations.ai" in host_l)
+	var is_opencode_host: bool = ("opencode.ai" in host_l)
+	var req_model_name: String = model_name.strip_edges().trim_prefix("opencode/") if is_opencode_host else model_name.strip_edges()
 	if req_fast_mode and (active_prov == "ollama" or (is_local_srv and active_prov != "gemini" and active_prov != "anthropic")):
 		var sys_found: bool = false
 		for m in effective_msgs:
@@ -758,12 +763,12 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			if not endpoint.begins_with("/"):
 				endpoint = "/" + endpoint
 			payload_dict = {
-				"model": model_name,
+				"model": req_model_name,
 				"messages": effective_msgs,
 				"stream": true,
 				"temperature": 0.4 if is_game else 0.7
 			}
-			if not is_zai_host:
+			if not is_zai_host and not is_pollinations_host:
 				payload_dict["stream_options"] = {"include_usage": true}
 			if req_fast_mode:
 				if is_zai_host:
@@ -1061,8 +1066,9 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 			endpoint = path_prefix + "/chat/completions"
 			if not endpoint.begins_with("/"):
 				endpoint = "/" + endpoint
+			var bg_model: String = model_name.strip_edges().trim_prefix("opencode/") if ("opencode.ai" in host_l) else model_name.strip_edges()
 			payload = {
-				"model": model_name,
+				"model": bg_model,
 				"messages": effective_msgs,
 				"temperature": 0.5,
 				"stream": true
@@ -1199,6 +1205,7 @@ func fetch_models(tree: SceneTree) -> Dictionary:
 			endpoints_to_try.append(path_prefix + "/models")
 			endpoints_to_try.append(path_prefix + "/v1/models")
 			endpoints_to_try.append("/v1/models")
+			endpoints_to_try.append("/models")
 
 	var response_body: String = ""
 	var response_code: int = 0

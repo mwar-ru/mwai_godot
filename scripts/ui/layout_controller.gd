@@ -63,9 +63,9 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 	var is_touch_os: bool = OS.has_feature("android") or OS.has_feature("ios")
 	var is_macos: bool = OS.has_feature("macos")
 
-	# Включаем попиксельную привязку 2D-рендера для идеально чётких шрифтов и рамок
+	# Включаем попиксельную привязку трансформов, но НЕ вершин (snap_2d_vertices_to_pixel = false сохраняет субпиксельный кернинг глифов и гладкие кривые на ПК!)
 	win.snap_2d_transforms_to_pixel = true
-	win.snap_2d_vertices_to_pixel = true
+	win.snap_2d_vertices_to_pixel = false
 
 	# Определяем портретный/узкий режим: на мобильных поворот в альбомный (width > height) сразу даёт широкий макет
 	var scr_i: int = win.current_screen if win != null else DisplayServer.SCREEN_PRIMARY
@@ -167,6 +167,10 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["narrative_box"].add_theme_font_size_override("italics_font_size", current_font_size)
 		ui["narrative_box"].add_theme_font_size_override("bold_italics_font_size", current_font_size)
 		ui["narrative_box"].add_theme_font_size_override("mono_font_size", current_font_size)
+		if ui.has("welcome_title_lbl") and ui["welcome_title_lbl"] is Label:
+			(ui["welcome_title_lbl"] as Label).add_theme_font_size_override("font_size", CommonStyle.ui_font_size(2, 16))
+		if host != null and host.get("sandbox_manager") != null and host.get("sandbox_manager").has_method("apply_theme"):
+			host.get("sandbox_manager").call("apply_theme")
 		on_rebuild_narrative.call_deferred()
 
 	# 3. КОМПАКТНАЯ ВЫСОТА ЭЛЕМЕНТОВ ВЕРХНЕЙ ПАНЕЛИ И ПОЛЯ ВВОДА

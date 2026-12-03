@@ -256,8 +256,13 @@ func refresh_list() -> void:
 		any_provider_shown = true
 		var grp: VBoxContainer = VBoxContainer.new()
 		grp.add_theme_constant_override("separation", 3)
-		var badge: String = "12B Safe" if bool(v_dict.get("safe_12b_mode", false)) else ""
-		grp.add_child(_make_section_header("🔌 " + v_name, badge))
+		var badge_parts: Array[String] = []
+		var lim_short: String = VendorManager.get_vendor_limit_hint_short(v_dict)
+		if lim_short != "":
+			badge_parts.append(lim_short)
+		if bool(v_dict.get("safe_12b_mode", false)):
+			badge_parts.append("12B Safe")
+		grp.add_child(_make_section_header("🔌 " + v_name, " · ".join(badge_parts)))
 
 		if matched_models.is_empty():
 			var hint_btn: Button = Button.new()

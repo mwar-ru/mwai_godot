@@ -7,7 +7,7 @@ config_version=5
 [application]
 
 config/name="mwar's AI Playground"
-config/version="0.5.12"
+config/version="0.5.13"
 run/main_scene="res://scenes/Main.tscn"
 config/features=PackedStringArray("4.7")
 config/icon="res://icon.png"
@@ -30,13 +30,13 @@ window/handheld/orientation=6
 [gui]
 
 theme/default_font_size=14
-theme/default_font_antialiasing=2
+theme/default_font_antialiasing=1
 theme/default_font_antialiasing.mobile=1
 theme/default_font_hinting=1
 theme/default_font_hinting.mobile=1
 theme/default_font_subpixel_positioning=1
 theme/default_font_subpixel_positioning.mobile=1
-theme/lcd_subpixel_layout=1
+theme/lcd_subpixel_layout=0
 theme/lcd_subpixel_layout.mobile=0
 theme/default_font_multichannel_signed_distance_field=false
 theme/default_font_generate_mipmaps=false
@@ -50,7 +50,7 @@ pointing/emulate_mouse_from_touch=true
 [rendering]
 
 2d/snap/snap_2d_transforms_to_pixel=true
-2d/snap/snap_2d_vertices_to_pixel=true
+2d/snap/snap_2d_vertices_to_pixel=false
 textures/vram_compression/import_etc2_astc=true
 renderer/rendering_method="mobile"
 renderer/rendering_method.mobile="gl_compatibility"
