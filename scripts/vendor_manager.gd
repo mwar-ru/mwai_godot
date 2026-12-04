@@ -53,8 +53,8 @@ var vendors: Array[Dictionary] = []
 var favorites: Array[Dictionary] = []
 var recent_models: Array[Dictionary] = []
 var model_status: Dictionary = {}
-var active_vendor_id: String = "llm7_free"
-var active_model: String = "gpt-oss:20b"
+var active_vendor_id: String = "pollinations_free"
+var active_model: String = "openai-fast"
 
 func _init() -> void:
 	load_config()
@@ -78,8 +78,6 @@ static func vendor_requires_private_key(v: Dictionary) -> bool:
 	var v_url: String = str(v.get("base_url", "")).strip_edges()
 	var vid: String = str(v.get("id", "")).strip_edges()
 	if is_local_url(v_url) or str(v.get("protocol", "")).to_lower() == "ollama":
-		return false
-	if is_llm7_vendor_fields(vid, v_url):
 		return false
 	if is_pollinations_vendor_fields(vid, v_url):
 		return false
@@ -163,8 +161,8 @@ static func get_vendor_limit_hint(v: Dictionary) -> String:
 	var v_url: String = str(v.get("base_url", ""))
 	if is_llm7_vendor_fields(vid, v_url):
 		if has_non_public_key(v):
-			return "🆓 Персональный ключ LLM7 подключён (до 60 запр./мин, 100K токенов/день) · Управление токеном: https://token.llm7.io"
-		return "🆓 Работает из коробки без ключа и регистрации: gpt-oss:20b (помощнее, 128K), mistral-Nemo-Instruct-2407 (быстрая, 128K), codestral-latest (код) · Анонимный лимит: ~40 запр./ч; бесплатный ключ без карты повышает лимит до 60 запр./мин → https://token.llm7.io"
+			return "🔑 Ключ LLM7 AI подключён · Баланс и ключи → https://dash.llm7.io/#/billing"
+		return "⚠️ Анонимный пул LLM7 перегружен (HTTP 429), а выдача ключей переведена на баланс → https://dash.llm7.io/#/billing · Для работы без карты используйте Pollinations AI (без ключа) или бесплатный ключ Groq / OpenRouter / Gemini"
 	if is_pollinations_vendor_fields(vid, v_url):
 		return "🆓 Работает из коробки без ключей и регистрации (GPT-6 Luna / openai-fast) · Лимит без ключа: до 16 000 символов контекста и ~1 запрос раз в 45 сек по IP · Свой бесплатный ключ для снятия лимита → https://enter.pollinations.ai"
 	if is_opencode_vendor_fields(vid, v_url):
@@ -175,18 +173,20 @@ static func get_vendor_limit_hint(v: Dictionary) -> String:
 		return "🆓 Модели GLM-*-Flash бесплатны с API-ключом Z.AI (до 5 одновременных потоков) · Получить ключ → https://z.ai"
 	var u_low: String = v_url.to_lower()
 	if "generativelanguage.googleapis.com" in u_low or vid == "gemini":
-		return "🆓 Free Tier с бесплатным ключом Google AI Studio (до 15 RPM / 1 000–1 500 запр./сутки на Flash) · Получить ключ → https://aistudio.google.com/apikey"
+		return "🆓 Бесплатный ключ БЕЗ привязки карты (Google AI Studio: до 15 RPM / 1 000–1 500 запр./сутки на Flash) · Получить ключ → https://aistudio.google.com/apikey"
 	if "openrouter.ai" in u_low or vid == "openrouter":
-		return "🆓 Модели :free бесплатны с ключом OpenRouter (20 RPM, 50 запр./сутки) · Получить ключ → https://openrouter.ai/keys"
+		return "🆓 Бесплатный ключ БЕЗ привязки карты (модели :free, 20 RPM / 50 запр./сутки) · Получить ключ → https://openrouter.ai/keys"
 	if "api.groq.com" in u_low or vid == "groq":
-		return "🆓 Free Tier с бесплатным ключом Groq (~30 RPM, быстрый инференс) · Получить ключ → https://console.groq.com/keys"
+		return "🆓 Бесплатный ключ БЕЗ привязки карты (Groq Free Tier: ~30 RPM, очень быстрый ответ) · Получить ключ → https://console.groq.com/keys"
 	return ""
 
 static func get_vendor_limit_hint_short(v: Dictionary) -> String:
 	var vid: String = str(v.get("id", ""))
 	var v_url: String = str(v.get("base_url", ""))
 	if is_llm7_vendor_fields(vid, v_url):
-		return "🟢 Без ключа · gpt-oss:20b (умнее) и mistral-Nemo (быстрее)"
+		if has_non_public_key(v):
+			return "🔑 Ключ LLM7 AI подключён"
+		return "🔑 Нужен ключ/баланс LLM7 (анонимный пул перегружен)"
 	if is_pollinations_vendor_fields(vid, v_url):
 		return "🟢 Без ключа · openai-fast, ~1 запрос / 45 сек"
 	if is_opencode_vendor_fields(vid, v_url):
@@ -349,17 +349,6 @@ func _default_vendors() -> Array[Dictionary]:
 	var oc_tok: String = detect_local_opencode_token()
 	return [
 		{
-			"id": "llm7_free",
-			"name": "LLM7 AI (🆓 Бесплатно без ключа)",
-			"protocol": "openai",
-			"base_url": "https://api.llm7.io/v1",
-			"auth_token": "",
-			"enabled": true,
-			"safe_12b_mode": false,
-			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
-			"models": LLM7_FREE_MODELS.duplicate()
-		},
-		{
 			"id": "pollinations_free",
 			"name": "Pollinations AI (🆓 Бесплатно без ключа)",
 			"protocol": "openai",
@@ -369,6 +358,17 @@ func _default_vendors() -> Array[Dictionary]:
 			"safe_12b_mode": false,
 			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
 			"models": POLLINATIONS_FREE_MODELS.duplicate()
+		},
+		{
+			"id": "llm7_free",
+			"name": "LLM7 AI (🔑 Ключ/баланс)",
+			"protocol": "openai",
+			"base_url": "https://api.llm7.io/v1",
+			"auth_token": "",
+			"enabled": false,
+			"safe_12b_mode": false,
+			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
+			"models": LLM7_FREE_MODELS.duplicate()
 		},
 		{
 			"id": "opencode_free",
@@ -730,15 +730,13 @@ func save_config() -> void:
 		f.store_string(JSON.stringify(data, "  "))
 
 func load_config() -> void:
-	# По умолчанию отмечаем проверенные безключевые модели LLM7 и Pollinations как доступные (🟢)
-	for lm in LLM7_FREE_MODELS:
-		set_model_status("llm7_free", lm, "ok")
+	# По умолчанию отмечаем проверенные безключевые модели Pollinations как доступные (🟢)
 	for pm in POLLINATIONS_FREE_MODELS:
 		set_model_status("pollinations_free", pm, "ok")
 	if not FileAccess.file_exists(VENDORS_PATH):
 		vendors = _default_vendors()
-		active_vendor_id = "llm7_free"
-		active_model = "gpt-oss:20b"
+		active_vendor_id = "pollinations_free"
+		active_model = "openai-fast"
 		save_config()
 		return
 	var f: FileAccess = FileAccess.open(VENDORS_PATH, FileAccess.READ)
@@ -786,32 +784,32 @@ func load_config() -> void:
 					if cur_tok != det_tok:
 						v["auth_token"] = det_tok
 						changed = true
+			if is_llm7_vendor(v) and not has_non_public_key(v):
+				if bool(v.get("enabled", false)):
+					v["enabled"] = false
+					changed = true
+				if str(v.get("name", "")) == "LLM7 AI (🆓 Бесплатно без ключа)":
+					v["name"] = "LLM7 AI (🔑 Ключ/баланс)"
+					changed = true
 			if is_z_ai_vendor(v) or is_opencode_vendor(v) or is_pollinations_vendor(v) or is_llm7_vendor(v):
 				var cur_models: Array = v.get("models", []) if v.get("models", []) is Array else []
 				var merged_models: Array[String] = merge_known_models(v, cur_models)
 				if merged_models != cur_models:
 					v["models"] = merged_models
 					changed = true
-		# Если выбранная модель или провайдер недоступны без ключа (например старый opencode_free без ключа), переключаем на рабочий llm7_free (gpt-oss:20b)
+		# Если выбранная модель или провайдер недоступны без ключа (например llm7_free или opencode_free без ключа), переключаем на рабочий pollinations_free (openai-fast)
 		var act_v: Dictionary = get_vendor_by_id(active_vendor_id)
 		var allowed_act: Array[String] = get_display_models_for_vendor(act_v)
-		if act_v.is_empty() or not allowed_act.has(active_model):
-			if not allowed_act.is_empty():
+		if act_v.is_empty() or not bool(act_v.get("enabled", false)) or not allowed_act.has(active_model):
+			if not act_v.is_empty() and bool(act_v.get("enabled", false)) and not allowed_act.is_empty():
 				active_model = allowed_act[0]
 				changed = true
 			else:
-				var l7_v: Dictionary = get_vendor_by_id("llm7_free")
-				if not l7_v.is_empty():
-					l7_v["enabled"] = true
-					active_vendor_id = "llm7_free"
-					active_model = "gpt-oss:20b"
+				var poll_v: Dictionary = get_vendor_by_id("pollinations_free")
+				if not poll_v.is_empty():
+					poll_v["enabled"] = true
+					active_vendor_id = "pollinations_free"
+					active_model = "openai-fast"
 					changed = true
-				else:
-					var poll_v: Dictionary = get_vendor_by_id("pollinations_free")
-					if not poll_v.is_empty():
-						poll_v["enabled"] = true
-						active_vendor_id = "pollinations_free"
-						active_model = "openai-fast"
-						changed = true
 		if changed:
 			save_config()

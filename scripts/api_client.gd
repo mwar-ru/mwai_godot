@@ -846,9 +846,9 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		if is_opencode_host and response_code == 429 and ("FreeUsageLimitError" in clean_err or "Free models work in OpenCode" in clean_err):
 			clean_err += "\n💡 Подсказка: сервер OpenCode Zen ограничил анонимные запросы без персонального ключа. Переключитесь на Pollinations AI (🟢 openai-fast) или укажите бесплатный ключ с https://opencode.ai/auth в «🔌 Провайдеры»."
 		elif is_pollinations_host and (response_code == 402 or response_code == 429) and ("FREE_LIMIT" in clean_err or "45 seconds" in clean_err):
-			clean_err += "\n💡 Подсказка: бесплатный пул Pollinations AI без ключа разрешает 1 ответ в 45 секунд с одного IP. Переключитесь на LLM7 AI (🟢 gpt-oss:20b / mistral-Nemo-Instruct-2407) или укажите бесплатный ключ с https://enter.pollinations.ai в «🔌 Провайдеры»."
+			clean_err += "\n💡 Подсказка: бесплатный пул Pollinations AI без ключа разрешает 1 ответ в 45 секунд с одного IP. Подождите ~45 сек или добавьте бесплатный ключ БЕЗ карты (Groq / OpenRouter / Google Gemini) в «🔌 Провайдеры»."
 		elif is_llm7_host and (response_code == 429 or response_code == 402):
-			clean_err += "\n💡 Подсказка: достигнут анонимный лимит LLM7 AI или выбрана Pro-модель. Выберите бесплатную модель (gpt-oss:20b / mistral-Nemo-Instruct-2407), переключитесь на Pollinations AI (openai-fast) или получите бесплатный ключ без карты на https://token.llm7.io."
+			clean_err += "\n💡 Подсказка: анонимный пул LLM7 AI перегружен или требует пополнения баланса (https://dash.llm7.io/#/billing). Переключитесь на Pollinations AI (openai-fast, без ключа) или добавьте бесплатный ключ БЕЗ карты в Groq / OpenRouter / Google Gemini."
 		stream_error.emit("HTTP %d от %s: %s" % [response_code, _mask_endpoint(endpoint), clean_err])
 		return
 

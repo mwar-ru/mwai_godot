@@ -1171,9 +1171,10 @@ static func step_background_render(ui: Dictionary) -> void:
 		return
 	var card_refs: Dictionary = ui.get("msg_card_refs", {})
 
-	# Фиксируем экранную координату первой видимой карточки до вставки; sc.sort_children удерживает её на том же пикселе экрана ДО отрисовки кадра
+	# Фиксируем экранную координату первой видимой карточки до вставки; если пользователь в самом низу ленты — держим строгую привязку к max_scroll
 	var snap_lk: Dictionary = capture_visible_scroll_anchor(ui)
-	snap_lk["incremental"] = true
+	var pinned_bottom: bool = bool(snap_lk.get("at_bottom", false)) and float(ui.get("_restore_scroll_from_bottom", 0.0)) <= 2.0
+	snap_lk["incremental"] = not pinned_bottom
 	snap_lk["until_ms"] = now_ms + 90
 	ui["_prepend_lock"] = snap_lk
 
@@ -1600,14 +1601,11 @@ static func _apply_smart_scroll_async(sc: ScrollContainer, anchor: Control, my_g
 	var tree: SceneTree = sc.get_tree()
 	if tree == null:
 		return
-	await tree.process_frame
-	if not is_instance_valid(sc) or (my_gen > 0 and int(sc.get_meta("_mw_scroll_gen", 0)) != my_gen):
-		return
-	_apply_smart_scroll(sc, anchor, restore_from_bottom)
-	await tree.process_frame
-	if not is_instance_valid(sc) or (my_gen > 0 and int(sc.get_meta("_mw_scroll_gen", 0)) != my_gen):
-		return
-	_apply_smart_scroll(sc, anchor, restore_from_bottom)
+	for _pass_i in range(3):
+		await tree.process_frame
+		if not is_instance_valid(sc) or (my_gen > 0 and int(sc.get_meta("_mw_scroll_gen", 0)) != my_gen):
+			return
+		_apply_smart_scroll(sc, anchor, restore_from_bottom)
 
 static func smart_scroll_container(sc: ScrollContainer, anchor: Control) -> void:
 	if not is_instance_valid(sc):

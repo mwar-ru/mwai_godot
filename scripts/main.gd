@@ -57,6 +57,7 @@ var _pending_plain_chat: Dictionary = {}
 var _mode_scroll_from_bottom: Dictionary = {}
 var _mode_rendered_count: Dictionary = {}
 var _mode_initialized: bool = false
+var _startup_settle_done: bool = false
 var _scene_fade_gen: int = 0
 var _is_compressing_context: bool = false
 var _live_stream_text: String = ""
@@ -123,6 +124,7 @@ func _ready() -> void:
 	sandbox_manager.setup(self, ui, api)
 	sandbox_manager.sandbox_closed.connect(func():
 		layout.apply_mode_visibility(story.current_mode, is_generating, quest.is_game_active, false)
+		_trigger_auto_save()
 	)
 	sandbox_manager.state_changed.connect(_on_sandbox_state_changed)
 
@@ -256,20 +258,34 @@ func _ready() -> void:
 	_apply_theme_to_ui()
 	_update_mcp_status_dot()
 
-	var initial_mode = "chat"
-	var pending_to_resume = {}
+	var initial_mode: String = "chat"
+	var pending_to_resume: Dictionary = {}
+	var restore_sandbox_on_start: bool = false
 
 	if session_manager.has_auto_save():
-		var saved_data = session_manager.load_auto_save()
-		_restore_session_state(saved_data)
-		initial_mode = saved_data.get("mode", "chat")
+		var saved_data: Dictionary = session_manager.load_auto_save()
+		_restore_session_state(saved_data, true)
+		initial_mode = str(saved_data.get("mode", "chat"))
+		if saved_data.has("ui_state") and saved_data["ui_state"] is Dictionary:
+			restore_sandbox_on_start = bool((saved_data["ui_state"] as Dictionary).get("sandbox_active", false))
 		if saved_data.has("pending_generation") and saved_data["pending_generation"] is Dictionary:
 			pending_to_resume = saved_data["pending_generation"].duplicate()
 
-	set_mode(initial_mode)
+	# Сначала применяем точные размеры вьюпорта/шрифтов/спейсеров, и ТОЛЬКО ПОТОМ рендерим сцену и выставляем сохранённый скролл
 	_apply_viewport_resize_now(true)
+	set_mode(initial_mode)
+	ui["_initial_snap_until_ms"] = Time.get_ticks_msec() + 650
+	if ui.has("_feed_render_job") and ui["_feed_render_job"] is Dictionary:
+		(ui["_feed_render_job"] as Dictionary)["ready_at_ms"] = Time.get_ticks_msec() + 450
+	if restore_sandbox_on_start and sandbox_manager != null and sandbox_manager.has_last_state():
+		story.current_mode = "game"
+		if sandbox_manager.restore_last_state():
+			layout.apply_mode_visibility("game", is_generating, quest.is_game_active, true)
+			_sync_relief_background()
+			update_smartbar_ui()
+	get_tree().create_timer(0.75).timeout.connect(func(): _startup_settle_done = true)
 	call_deferred("_refresh_free_vendors_models_async")
-	_log_step("Main._ready: инициализация успешно завершена (mode=%s)" % initial_mode)
+	_log_step("Main._ready: инициализация успешно завершена (mode=%s, sandbox=%s)" % [initial_mode, str(restore_sandbox_on_start)])
 
 	if pending_to_resume.size() > 0:
 		call_deferred("_resume_pending_generation", pending_to_resume)
@@ -352,9 +368,13 @@ func _bind_events() -> void:
 		var nat_vb: VScrollBar = m_sc_w.get_v_scroll_bar()
 		if nat_vb != null:
 			nat_vb.value_changed.connect(func(_v: float):
-				if not _kb_applying_scroll and Time.get_ticks_msec() >= _kb_anim_lock_until_ms:
+				var now_ms_v: int = Time.get_ticks_msec()
+				if not _kb_applying_scroll and now_ms_v >= _kb_anim_lock_until_ms:
 					_kb_locked_bottom_y = float(m_sc_w.scroll_vertical) + m_sc_w.size.y - _last_bot_reserve_h
 				_sync_feed_vscrollbar_values()
+				if _startup_settle_done and not _syncing_feed_vbar and not _kb_applying_scroll and now_ms_v >= int(ui.get("_initial_snap_until_ms", 0)) and not ui.has("_prepend_lock"):
+					_capture_current_mode_scroll_state()
+					_trigger_auto_save(false)
 			)
 			nat_vb.changed.connect(_sync_feed_vscrollbar_values)
 		m_sc_w.resized.connect(_on_messages_scroll_resized)
@@ -368,6 +388,9 @@ func _bind_events() -> void:
 			m_sc_w.scroll_vertical = int(roundf(v))
 			_kb_locked_bottom_y = float(m_sc_w.scroll_vertical) + m_sc_w.size.y - _last_bot_reserve_h
 			_syncing_feed_vbar = false
+			if _startup_settle_done:
+				_capture_current_mode_scroll_state()
+				_trigger_auto_save(false)
 		)
 	ui["narrative_box"].meta_clicked.connect(_on_meta_clicked)
 	ui["live_thinking_toggle_btn"].pressed.connect(func(): CommonStyle.animate_collapsible(ui["live_thinking_box"], not ui["live_thinking_box"].visible))
@@ -505,9 +528,14 @@ func _notification(what: int) -> void:
 		_handle_back_request()
 	elif what == NOTIFICATION_WM_CLOSE_REQUEST:
 		_trigger_auto_save(true)
+	elif what == NOTIFICATION_APPLICATION_PAUSED:
+		if _startup_settle_done:
+			_trigger_auto_save(true)
 	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		if scroll_assist != null:
 			scroll_assist.stop_mmb_scroll()
+		if _startup_settle_done:
+			_trigger_auto_save(true)
 	elif what == NOTIFICATION_WM_SIZE_CHANGED:
 		if not _is_applying_resize:
 			_schedule_viewport_resize(false)
@@ -579,12 +607,33 @@ func _trigger_auto_save(immediate: bool = false) -> void:
 	else:
 		_autosave_timer.start()
 
+func _capture_current_mode_scroll_state() -> void:
+	if not _mode_initialized or not _startup_settle_done:
+		return
+	if sandbox_manager != null and sandbox_manager.is_active:
+		return
+	if ui.has("messages_scroll"):
+		var sc_cur: ScrollContainer = ui["messages_scroll"] as ScrollContainer
+		if sc_cur != null and is_instance_valid(sc_cur) and sc_cur.visible:
+			var cur_max: float = NarrativeManager.get_max_scroll(sc_cur)
+			var dist_b: float = maxf(0.0, cur_max - float(sc_cur.scroll_vertical))
+			_mode_scroll_from_bottom[story.current_mode] = 0.0 if dist_b <= 24.0 else dist_b
+			var refs_d: Variant = ui.get("msg_card_refs", {})
+			if refs_d is Dictionary and (refs_d as Dictionary).size() > 0:
+				_mode_rendered_count[story.current_mode] = (refs_d as Dictionary).size()
+
 func _flush_auto_save() -> void:
 	if session_manager:
+		_capture_current_mode_scroll_state()
 		var sb_state: Dictionary = sandbox_manager.export_state_for_autosave() if sandbox_manager != null else {}
-		session_manager.auto_save(story.current_mode, story, quest, api, active_pending_task, sb_state)
+		var ui_state: Dictionary = {
+			"mode_scroll_from_bottom": _mode_scroll_from_bottom.duplicate(),
+			"mode_rendered_count": _mode_rendered_count.duplicate(),
+			"sandbox_active": (sandbox_manager != null and sandbox_manager.is_active)
+		}
+		session_manager.auto_save(story.current_mode, story, quest, api, active_pending_task, sb_state, ui_state)
 
-func _restore_session_state(data: Dictionary) -> void:
+func _restore_session_state(data: Dictionary, defer_render: bool = false) -> void:
 	if data.has("chat_story_log") and data["chat_story_log"] is Array and data["chat_story_log"].size() > 0:
 		story.chat_story_log = data["chat_story_log"]
 	if data.has("game_story_log") and data["game_story_log"] is Array:
@@ -623,8 +672,22 @@ func _restore_session_state(data: Dictionary) -> void:
 		if settings_drawer != null and settings_drawer.has_method("set_sandbox_resume_info"):
 			settings_drawer.set_sandbox_resume_info(sandbox_manager.has_last_state(), sandbox_manager.get_last_state_title())
 
+	if data.has("ui_state") and data["ui_state"] is Dictionary:
+		var u_st: Dictionary = data["ui_state"] as Dictionary
+		var sc_map: Variant = u_st.get("mode_scroll_from_bottom", {})
+		if sc_map is Dictionary:
+			_mode_scroll_from_bottom.clear()
+			for mk in (sc_map as Dictionary).keys():
+				_mode_scroll_from_bottom[str(mk)] = maxf(0.0, float((sc_map as Dictionary)[mk]))
+		var rc_map: Variant = u_st.get("mode_rendered_count", {})
+		if rc_map is Dictionary:
+			_mode_rendered_count.clear()
+			for rk in (rc_map as Dictionary).keys():
+				_mode_rendered_count[str(rk)] = clampi(int((rc_map as Dictionary)[rk]), 5, 120)
+
 	update_smartbar_ui()
-	rebuild_narrative()
+	if not defer_render:
+		rebuild_narrative()
 
 func _resume_pending_generation(task: Dictionary) -> void:
 	var task_type = task.get("type", "")
@@ -2897,7 +2960,7 @@ func _refresh_free_vendors_models_async() -> void:
 	if tree == null:
 		return
 	await tree.create_timer(1.2).timeout
-	for vid in ["llm7_free", "pollinations_free", "opencode_free"]:
+	for vid in ["pollinations_free", "opencode_free"]:
 		var v: Dictionary = vendor_manager.get_vendor_by_id(vid)
 		if v.is_empty() or not bool(v.get("enabled", false)):
 			continue
@@ -2914,7 +2977,7 @@ func _refresh_free_vendors_models_async() -> void:
 			var fetched: Array = res["models"] as Array
 			var merged: Array = VendorManager.merge_known_models(v, fetched)
 			vendor_manager.set_vendor_models(vid, merged)
-			if vid == "llm7_free" or vid == "pollinations_free":
+			if vid == "pollinations_free":
 				for pm in merged:
 					if VendorManager.is_free_model(v, str(pm)):
 						vendor_manager.set_model_status(vid, str(pm), "ok")
@@ -2925,17 +2988,13 @@ func _refresh_free_vendors_models_async() -> void:
 					for om in merged:
 						if VendorManager.is_free_model(v, str(om)):
 							vendor_manager.set_model_status(vid, str(om), oc_st)
-					# Если активен opencode_free без ключа и сервер вернул 429 limit, автоматически переключаем на доступный llm7_free (или pollinations_free)
+					# Если активен opencode_free без ключа и сервер вернул 429 limit, автоматически переключаем на доступный pollinations_free (openai-fast)
 					if oc_st != "ok" and vendor_manager.active_vendor_id == "opencode_free" and not is_generating:
-						var l7v: Dictionary = vendor_manager.get_vendor_by_id("llm7_free")
-						if not l7v.is_empty():
-							vendor_manager.set_active("llm7_free", "gpt-oss:20b")
-							_on_vendor_applied(l7v, "gpt-oss:20b")
-						else:
-							var pv: Dictionary = vendor_manager.get_vendor_by_id("pollinations_free")
-							if not pv.is_empty():
-								vendor_manager.set_active("pollinations_free", "openai-fast")
-								_on_vendor_applied(pv, "openai-fast")
+						var pv: Dictionary = vendor_manager.get_vendor_by_id("pollinations_free")
+						if not pv.is_empty():
+							pv["enabled"] = true
+							vendor_manager.set_active("pollinations_free", "openai-fast")
+							_on_vendor_applied(pv, "openai-fast")
 			if model_switcher != null and model_switcher.is_open:
 				model_switcher.refresh_list()
 			if vendors_modal != null and vendors_modal.visible:

@@ -73,7 +73,7 @@ func load_auto_save() -> Dictionary:
 		return json
 	return {}
 
-func auto_save(current_mode: String, story_controller, quest: QuestEngine, api: ApiClient, pending_task: Dictionary = {}, sandbox_state: Dictionary = {}) -> void:
+func auto_save(current_mode: String, story_controller, quest: QuestEngine, api: ApiClient, pending_task: Dictionary = {}, sandbox_state: Dictionary = {}, ui_state: Dictionary = {}) -> void:
 	var data = {
 		"version": 2,
 		"savedAt": Time.get_datetime_string_from_system(),
@@ -104,7 +104,8 @@ func auto_save(current_mode: String, story_controller, quest: QuestEngine, api: 
 			"scenario_params": quest.scenario_params
 		},
 		"pending_generation": pending_task,
-		"sandbox_last_state": sandbox_state
+		"sandbox_last_state": sandbox_state,
+		"ui_state": ui_state
 	}
 	var f = FileAccess.open(AUTO_SAVE_PATH, FileAccess.WRITE)
 	if f:

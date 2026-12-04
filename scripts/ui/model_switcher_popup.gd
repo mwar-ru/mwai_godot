@@ -24,7 +24,8 @@ func _ready() -> void:
 	visible = false
 	z_index = 95
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	clip_contents = true
+	# Внешний контейнер не должен обрезать тень скруглённой рамки — иначе в углах появляются серые треугольники
+	clip_contents = false
 	custom_minimum_size = Vector2.ZERO
 
 func setup(vm: VendorManager, api_client: ApiClient) -> void:
@@ -37,7 +38,7 @@ func _build_shell() -> void:
 		remove_child(c)
 		c.queue_free()
 
-	clip_contents = true
+	clip_contents = false
 	custom_minimum_size = Vector2.ZERO
 	var pal: Dictionary = ThemeManager.get_palette()
 	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 12, 8, 8, 12, 0.35 if ThemeManager.is_dark() else 0.14)
