@@ -23,7 +23,7 @@ var last_direct_download_url: String = ""
 var _api_http: HTTPRequest
 var _dl_http: HTTPRequest
 var _is_manual_check: bool = false
-var _check_stage: int = 0 # 0 = api /latest, 1 = web /releases/latest (no rate limit), 2 = api /releases list
+var _check_stage: int = 0 # 0 = web /releases/latest JSON (no rate limit), 1 = api /latest, 2 = api /releases list
 var _cached_etag: String = ""
 var _cached_api_body: String = ""
 var _pending_asset_path: String = ""
@@ -95,7 +95,7 @@ func _process(_delta: float) -> void:
 		emit_signal("download_progress", _dl_http.get_downloaded_bytes(), _dl_http.get_body_size())
 
 func get_current_version() -> String:
-	return str(ProjectSettings.get_setting("application/config/version", "0.5.17")).strip_edges().trim_prefix("v")
+	return str(ProjectSettings.get_setting("application/config/version", "0.5.18")).strip_edges().trim_prefix("v")
 
 static func compare_semver(a: String, b: String) -> int:
 	var pa: Array[int] = _parse_semver(a)
@@ -132,17 +132,18 @@ func skip_version(version_str: String) -> void:
 
 func _request_github_api(url: String, is_web_fallback: bool = false) -> void:
 	_api_http.cancel_request()
-	_api_http.max_redirects = 5
+	_api_http.max_redirects = 8
 	var hdr_list: Array[String] = [
-		"User-Agent: mwai-godot-updater/" + get_current_version()
+		"User-Agent: mwai-godot-updater/" + get_current_version(),
+		"Cache-Control: no-cache",
 	]
 	if is_web_fallback:
-		# github.com/releases/latest с Accept: application/json не расходует лимит api.github.com (60/час)
+		# github.com/releases/latest с Accept: application/json не расходует лимит api.github.com (60/час по IP)
 		hdr_list.append("Accept: application/json")
 	else:
 		hdr_list.append("Accept: application/vnd.github+json")
 		hdr_list.append("X-GitHub-Api-Version: 2022-11-28")
-		if _cached_etag != "" and _cached_api_body != "":
+		if not _is_manual_check and _cached_etag != "" and _cached_api_body != "":
 			hdr_list.append("If-None-Match: " + _cached_etag)
 	var err: int = _api_http.request(url, PackedStringArray(hdr_list), HTTPClient.METHOD_GET)
 	if err != OK:
@@ -152,9 +153,13 @@ func _request_github_api(url: String, is_web_fallback: bool = false) -> void:
 
 func check_for_updates(manual: bool = false) -> void:
 	_is_manual_check = manual
+	if manual:
+		_cached_etag = ""
+		_cached_api_body = ""
 	_check_stage = 0
 	_log("проверка обновлений (manual=%s, current=v%s)..." % [str(manual), get_current_version()])
-	_request_github_api(GITHUB_LATEST_API, false)
+	# Стадия 0: сначала идём на github.com/releases/latest (JSON без лимита 60 req/h по IP)
+	_request_github_api(GITHUB_WEB_LATEST, true)
 
 static func _extract_header_value(headers: PackedStringArray, key_lower: String) -> String:
 	for h in headers:
@@ -175,22 +180,22 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 	_log("ответ GitHub (stage=%d): result=%d, HTTP=%d, bytes=%d" % [_check_stage, result, response_code, body.size()])
 	var body_text: String = body.get_string_from_utf8()
 
-	# 304 Not Modified — используем кэшированный ответ API (не тратит лимит GitHub API)
-	if _check_stage == 0 and result == HTTPRequest.RESULT_SUCCESS and response_code == 304 and _cached_api_body != "":
+	# 304 Not Modified на стадии API — используем кэшированный ответ API
+	if _check_stage == 1 and result == HTTPRequest.RESULT_SUCCESS and response_code == 304 and _cached_api_body != "":
 		body_text = _cached_api_body
 		response_code = 200
 
 	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
-		# При 403/429 (лимит api.github.com 60 req/h) или 404/0 сразу переключаемся на github.com/releases/latest без API-лимита!
+		# Переход к следующей резервной стадии строго через call_deferred, чтобы не поймать ERR_BUSY на HTTPRequest(use_threads=true)
 		if _check_stage == 0:
-			_log("api.github.com вернул HTTP %d — переключаемся на веб-фолбэк без лимита (%s)" % [response_code, GITHUB_WEB_LATEST])
+			_log("веб-проверка github.com вернула HTTP %d (result=%d) — переключаемся на api.github.com/releases/latest" % [response_code, result])
 			_check_stage = 1
-			_request_github_api(GITHUB_WEB_LATEST, true)
+			call_deferred("_request_github_api", GITHUB_LATEST_API, false)
 			return
 		if _check_stage == 1 and response_code != 403 and response_code != 429:
 			_log("переключаемся на резервный список релизов /releases?per_page=5")
 			_check_stage = 2
-			_request_github_api(GITHUB_RELEASES_LIST_API, false)
+			call_deferred("_request_github_api", GITHUB_RELEASES_LIST_API, false)
 			return
 		var err_snip: String = body_text.strip_edges().substr(0, 140)
 		_log_err("ошибка проверки обновлений (stage=%d, result=%d, HTTP=%d, body=%s)" % [_check_stage, result, response_code, err_snip])
@@ -201,7 +206,7 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 				emit_signal("check_failed", "Ошибка GitHub (HTTP %d, код %d)" % [response_code, result])
 		return
 
-	if _check_stage == 0:
+	if _check_stage == 1:
 		var etag: String = _extract_header_value(headers, "etag")
 		if etag != "":
 			_cached_etag = etag
@@ -217,12 +222,12 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 				if rel_item is Dictionary and not bool((rel_item as Dictionary).get("draft", false)):
 					data = rel_item as Dictionary
 					break
-	elif _check_stage == 1:
+	elif _check_stage == 0:
 		# Если github.com вернул HTML вместо JSON, вытаскиваем тег из ссылки /releases/tag/vX.Y.Z
-		var re_tag: RegEx = RegEx.create_from_string("/mwar-ru/mwai_godot/releases/tag/(v?[0-9]+\\.[0-9]+\\.[0-9]+[^\"'\\s</]*)")
+		var re_tag: RegEx = RegEx.create_from_string("/mwar-ru/mwai_godot/releases/tag/(v?[0-9]+\\.[0-9]+\\.[0-9]+[^\"'\\s</\\\\]*)")
 		var m_tag: RegExMatch = re_tag.search(body_text)
 		if m_tag != null:
-			var found_tag: String = m_tag.get_string(1).strip_edges()
+			var found_tag: String = m_tag.get_string(1).strip_edges().trim_suffix("\\")
 			data = {
 				"tag_name": found_tag,
 				"name": found_tag,
@@ -231,10 +236,14 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 				"assets": [],
 			}
 
-	if data.is_empty():
+	if data.is_empty() or str(data.get("tag_name", "")).strip_edges() == "":
 		if _check_stage == 0:
 			_check_stage = 1
-			_request_github_api(GITHUB_WEB_LATEST, true)
+			call_deferred("_request_github_api", GITHUB_LATEST_API, false)
+			return
+		if _check_stage == 1:
+			_check_stage = 2
+			call_deferred("_request_github_api", GITHUB_RELEASES_LIST_API, false)
 			return
 		_log("релизы не найдены")
 		if _is_manual_check:

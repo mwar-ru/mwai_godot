@@ -2808,10 +2808,22 @@ func _bind_updater() -> void:
 			_is_update_downloading = false
 			_update_status_text = ""
 			update_smartbar_ui()
+			if settings_drawer != null:
+				if settings_drawer.is_open:
+					settings_drawer.schedule_rebuild()
+				else:
+					settings_drawer.mark_dirty()
 			show_toast("Установлена актуальная версия v" + ver)
 		)
 	if updater.has_signal("check_failed"):
-		updater.connect("check_failed", func(err_msg: String): show_toast("Обновление: " + err_msg))
+		updater.connect("check_failed", func(err_msg: String):
+			if settings_drawer != null:
+				if settings_drawer.is_open:
+					settings_drawer.schedule_rebuild()
+				else:
+					settings_drawer.mark_dirty()
+			show_toast("Обновление: " + err_msg)
+		)
 	if updater.has_signal("download_progress"):
 		updater.connect("download_progress", _on_update_download_progress)
 	if updater.has_signal("update_install_started"):
@@ -2830,6 +2842,11 @@ func _bind_updater() -> void:
 		updater.connect("update_install_failed", func(msg: String):
 			_is_update_downloading = false
 			_refresh_update_status_label()
+			if settings_drawer != null:
+				if settings_drawer.is_open:
+					settings_drawer.schedule_rebuild()
+				else:
+					settings_drawer.mark_dirty()
 			show_toast("Ошибка обновления: " + msg)
 		)
 	var cached_rel: Variant = updater.get("last_release_info")
@@ -2848,9 +2865,12 @@ func _on_update_available(info: Dictionary) -> void:
 	_pending_update_info = info
 	_is_update_downloading = false
 	_refresh_update_status_label()
-	if settings_drawer != null and settings_drawer.is_open:
-		settings_drawer.build_ui()
-		settings_drawer.call_deferred("_position_drawer")
+	if settings_drawer != null:
+		if settings_drawer.is_open:
+			settings_drawer.build_ui()
+			settings_drawer.call_deferred("_position_drawer")
+		else:
+			settings_drawer.mark_dirty()
 	var ver: String = str(info.get("tag", info.get("version", "")))
 	show_toast("Доступно обновление %s (установка в ⚙️ Настройках)" % ver)
 

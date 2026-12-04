@@ -45,6 +45,7 @@ var compress_context_available: bool = true
 var compress_context_tooltip: String = "Сжать историю диалога в компактное резюме, сохранив ключевые факты"
 var _rebuild_scheduled: bool = false
 var _dirty_rebuild: bool = true
+var _last_built_update_sig: String = ""
 
 const SETTINGS_FILE = "user://settings.json"
 
@@ -140,8 +141,19 @@ func _get_mcp_status_counts() -> Dictionary:
 		conn += custom_api_manager.get_active_count()
 	return {"configured": conf, "connected": conn}
 
+func _compute_update_ui_sig() -> String:
+	var upd_n: Node = get_node_or_null("/root/UpdateManager")
+	if upd_n == null:
+		return ""
+	var rel_v: Variant = upd_n.get("last_release_info")
+	var tag_s: String = str((rel_v as Dictionary).get("tag", (rel_v as Dictionary).get("version", ""))) if (rel_v is Dictionary) else ""
+	var dl_ok: String = "1" if bool(upd_n.get("download_completed_100")) else "0"
+	var ready_apk: String = "1" if (upd_n.has_method("has_ready_android_apk") and bool(upd_n.call("has_ready_android_apk"))) else "0"
+	return "%s|%s|%s" % [tag_s, dl_ok, ready_apk]
+
 func build_ui() -> void:
 	_dirty_rebuild = false
+	_last_built_update_sig = _compute_update_ui_sig()
 	for child in get_children():
 		child.queue_free()
 
@@ -469,6 +481,8 @@ func build_ui() -> void:
 	check_upd_btn.pressed.connect(func():
 		var upd: Node = get_node_or_null("/root/UpdateManager")
 		if upd != null and upd.has_method("check_for_updates"):
+			check_upd_btn.text = "⏳ Проверка..."
+			check_upd_btn.disabled = true
 			upd.call("check_for_updates", true)
 	)
 	drawer_flow.add_child(check_upd_btn)
@@ -550,7 +564,7 @@ func toggle_below(anchor: Control, btn: Control) -> void:
 	if is_open:
 		close()
 	else:
-		if _dirty_rebuild or get_child_count() == 0:
+		if _dirty_rebuild or get_child_count() == 0 or _compute_update_ui_sig() != _last_built_update_sig:
 			build_ui()
 		else:
 			refresh_dynamic_labels()
