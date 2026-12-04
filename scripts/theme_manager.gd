@@ -213,12 +213,12 @@ static func _make_crisp_system_font(names: PackedStringArray, weight: int, itali
 	sf.font_names = names
 	sf.font_weight = weight
 	sf.font_italic = italic
-	# 1:1 нативная FreeType-растеризация: oversampling ВСЕГДА 0.0 (иначе при content_scale_factor=1.0
-	# Godot рендерит глиф крупнее и билинейно размывает его обратно!). HINTING_NORMAL + DISABLED subpixel
-	# привязывают штрихи строго к целым физическим пикселям без мыла и без инверсии цветных пиктограмм.
+	# Используем FONT_ANTIALIASING_GRAY + HINTING_LIGHT + SUBPIXEL_POSITIONING_AUTO (при snap_2d_vertices_to_pixel=false):
+	# это даёт мягкое равномерное сглаживание контуров букв на всех мониторах и НЕ инвертирует цветные RGBA-глифы эмодзи (в отличие от LCD).
 	sf.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
-	sf.hinting = TextServer.HINTING_NORMAL
-	sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+	sf.hinting = TextServer.HINTING_LIGHT
+	sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
+	sf.force_autohinter = false
 	sf.oversampling = 0.0
 	sf.allow_system_fallback = true
 	sf.multichannel_signed_distance_field = false

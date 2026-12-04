@@ -84,6 +84,18 @@ func is_active() -> bool:
 func is_paused() -> bool:
 	return _paused
 
+func get_pending_user_text() -> String:
+	return _user_text
+
+func get_pending_user_timestamp() -> String:
+	return _user_timestamp
+
+func is_no_context() -> bool:
+	return _no_context
+
+func is_temp_context() -> bool:
+	return _use_temp_context
+
 func _setup_banner() -> void:
 	if not ui.has("left_vbox") or _banner != null:
 		return
@@ -274,21 +286,38 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 	if _banner != null:
 		_banner.visible = false
 
+	var is_keyless_pollinations: bool = api != null and ("pollinations.ai" in api.base_url.to_lower()) and (api.auth_token.strip_edges() == "" or api.auth_token.strip_edges().to_lower() == "public")
 	var tool_prompts: Array[String] = []
-	if web_search_manager != null and web_search_manager.enabled:
-		var wp: String = web_search_manager.build_agent_system_prompt()
-		if wp != "":
-			tool_prompts.append(wp)
-	if mcp_manager != null:
-		var mp: String = mcp_manager.build_agent_system_prompt()
-		if mp != "":
-			tool_prompts.append(mp)
-	if custom_api_manager != null:
-		var ap: String = custom_api_manager.build_agent_system_prompt()
-		if ap != "":
-			tool_prompts.append(ap)
-	if not tool_prompts.is_empty():
-		tool_prompts.append(ToolResultProcessor.build_system_prompt())
+	if is_keyless_pollinations:
+		if web_search_manager != null and web_search_manager.enabled:
+			tool_prompts.append("Веб-поиск: <mcp_call>{\"server\":\"web_search\",\"tool\":\"search\",\"arguments\":{\"query\":\"...\"}}</mcp_call> или fetch_page {\"url\":\"https://...\"}.")
+		if mcp_manager != null and mcp_manager.has_active_tools():
+			var mp_c: String = mcp_manager.build_agent_system_prompt()
+			if mp_c.length() > 1600:
+				mp_c = mp_c.substr(0, 1600)
+			if mp_c != "":
+				tool_prompts.append(mp_c)
+		if custom_api_manager != null and custom_api_manager.has_active_apis():
+			var ap_c: String = custom_api_manager.build_agent_system_prompt()
+			if ap_c.length() > 1000:
+				ap_c = ap_c.substr(0, 1000)
+			if ap_c != "":
+				tool_prompts.append(ap_c)
+	else:
+		if web_search_manager != null and web_search_manager.enabled:
+			var wp: String = web_search_manager.build_agent_system_prompt()
+			if wp != "":
+				tool_prompts.append(wp)
+		if mcp_manager != null:
+			var mp: String = mcp_manager.build_agent_system_prompt()
+			if mp != "":
+				tool_prompts.append(mp)
+		if custom_api_manager != null:
+			var ap: String = custom_api_manager.build_agent_system_prompt()
+			if ap != "":
+				tool_prompts.append(ap)
+		if not tool_prompts.is_empty():
+			tool_prompts.append(ToolResultProcessor.build_system_prompt())
 
 	var sys_prompt: String = "Ты — толковый AI-ассистент. Отвечай на языке пользователя, используй Markdown и блоки кода с указанием языка.\n\n" + "\n\n".join(tool_prompts)
 	_messages.append({"role": "system", "content": sys_prompt})

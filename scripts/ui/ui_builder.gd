@@ -4,6 +4,14 @@ extends RefCounted
 static func build(target: Control) -> Dictionary:
 	var r: Dictionary = {}
 
+	# Сплошная фоновая подложка на весь экран (исключает любые белые полосы под клавиатурой/отступами в любой ориентации)
+	var base_bg_rect: ColorRect = ColorRect.new()
+	base_bg_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	base_bg_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	base_bg_rect.color = ThemeManager.get_palette()["bg_canvas"]
+	target.add_child(base_bg_rect)
+	r["base_bg_rect"] = base_bg_rect
+
 	var relief_bg: ReliefBackground = ReliefBackground.new()
 	relief_bg.visible = false
 	target.add_child(relief_bg)
@@ -137,6 +145,10 @@ static func build(target: Control) -> Dictionary:
 			cc_parent.remove_child(cc)
 			choices_scroll.add_child(cc)
 			cc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			# Прижимаем варианты действий к нижней границе области (над полем ввода), оставляя свободное место сверху
+			cc.size_flags_vertical = Control.SIZE_EXPAND | Control.SIZE_SHRINK_END
+			if cc is BoxContainer:
+				(cc as BoxContainer).alignment = BoxContainer.ALIGNMENT_END
 			cc_parent.add_child(choices_scroll)
 			cc_parent.move_child(choices_scroll, cc_idx)
 			r["choices_scroll"] = choices_scroll

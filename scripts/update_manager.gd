@@ -17,6 +17,8 @@ const GITHUB_REPO_WEB := "https://github.com/mwar-ru/mwai_godot"
 var auto_check_updates: bool = true
 var skipped_version: String = ""
 var last_release_info: Dictionary = {}
+var download_completed_100: bool = false
+var last_direct_download_url: String = ""
 
 var _api_http: HTTPRequest
 var _dl_http: HTTPRequest
@@ -28,6 +30,8 @@ var _pending_asset_path: String = ""
 var _pending_platform: String = ""
 var _pending_apk_url: String = ""
 var _pending_version: String = ""
+var _last_android_apk_uri: Variant = null
+var _last_android_apk_fname: String = ""
 
 func _log(msg: String) -> void:
 	var logger: Node = get_node_or_null("/root/AppLogger")
@@ -68,7 +72,7 @@ func _process(_delta: float) -> void:
 		emit_signal("download_progress", _dl_http.get_downloaded_bytes(), _dl_http.get_body_size())
 
 func get_current_version() -> String:
-	return str(ProjectSettings.get_setting("application/config/version", "0.5.11")).strip_edges().trim_prefix("v")
+	return str(ProjectSettings.get_setting("application/config/version", "0.5.15")).strip_edges().trim_prefix("v")
 
 static func compare_semver(a: String, b: String) -> int:
 	var pa: Array[int] = _parse_semver(a)
@@ -264,6 +268,23 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 	_log("найдено обновление %s (ассеты: %s)" % [tag, str(assets_map.keys())])
 	emit_signal("update_available", last_release_info)
 
+func open_github_release_fallback() -> void:
+	var target_url: String = last_direct_download_url.strip_edges()
+	if target_url == "" and not last_release_info.is_empty():
+		var assets: Dictionary = last_release_info.get("assets", {})
+		if OS.has_feature("android") and assets.has("android"):
+			target_url = str(assets["android"])
+		elif OS.has_feature("windows") and assets.has("windows"):
+			target_url = str(assets["windows"])
+		elif OS.has_feature("linux") and assets.has("linux"):
+			target_url = str(assets["linux"])
+		else:
+			target_url = str(last_release_info.get("html_url", GITHUB_WEB_LATEST))
+	if target_url == "":
+		target_url = GITHUB_WEB_LATEST
+	_log("ручное открытие ссылки обновления с GitHub: " + target_url)
+	OS.shell_open(target_url)
+
 func download_and_apply_update(info: Dictionary = {}) -> void:
 	var rel: Dictionary = info if not info.is_empty() else last_release_info
 	if rel.is_empty():
@@ -272,8 +293,10 @@ func download_and_apply_update(info: Dictionary = {}) -> void:
 
 	var assets: Dictionary = rel.get("assets", {})
 	var html_url: String = str(rel.get("html_url", "https://github.com/mwar-ru/mwai_godot/releases"))
+	last_direct_download_url = html_url
 
 	if OS.has_feature("editor") or OS.has_feature("web"):
+		download_completed_100 = true
 		OS.shell_open(html_url)
 		emit_signal("update_install_started", "Открыта страница релиза в браузере.")
 		return
@@ -281,11 +304,13 @@ func download_and_apply_update(info: Dictionary = {}) -> void:
 	if OS.has_feature("android"):
 		var apk_url: String = str(assets.get("android", ""))
 		_pending_apk_url = apk_url if apk_url != "" else html_url
+		last_direct_download_url = _pending_apk_url
 		_pending_version = str(rel.get("version", "latest")).strip_edges()
 		if apk_url != "":
 			# Проверяем наличие встроенного AndroidRuntime ДО скачивания 45+ МБ, чтобы никогда не делать двойную загрузку
 			if not Engine.has_singleton("AndroidRuntime"):
 				_log("AndroidRuntime отсутствует в этой сборке — сразу открываем прямую ссылку на APK в браузере")
+				download_completed_100 = true
 				OS.shell_open(apk_url)
 				emit_signal("update_install_started", "Открыта прямая ссылка на APK в браузере (нажмите на скачанный файл для установки).")
 				return
@@ -297,26 +322,45 @@ func download_and_apply_update(info: Dictionary = {}) -> void:
 					f_chk.close()
 				if f_len > 200000:
 					_log("используем ранее скачанный Android APK (%d байт)" % f_len)
+					download_completed_100 = true
+					emit_signal("download_progress", f_len, f_len)
 					_install_android_apk(cached_apk)
 					return
 			_start_desktop_download("android", apk_url, cached_apk)
 			return
+		download_completed_100 = true
 		OS.shell_open(html_url)
 		emit_signal("update_install_started", "Открыта страница релиза Android.")
 		return
 
 	if OS.has_feature("windows") and assets.has("windows"):
+		last_direct_download_url = str(assets["windows"])
 		_start_desktop_download("windows", str(assets["windows"]), "user://mwai_update_win.zip")
 		return
 
 	if OS.has_feature("linux") and assets.has("linux"):
+		last_direct_download_url = str(assets["linux"])
 		_start_desktop_download("linux", str(assets["linux"]), "user://mwai_update_linux.zip")
 		return
 
+	download_completed_100 = true
 	OS.shell_open(str(assets.get("macos", html_url)))
 	emit_signal("update_install_started", "Открыта ссылка на скачивание обновления.")
 
+func has_ready_android_apk() -> bool:
+	return OS.has_feature("android") and _last_android_apk_uri != null and _last_android_apk_fname != ""
+
+func retry_android_install() -> void:
+	if _last_android_apk_uri == null:
+		emit_signal("update_install_failed", "Нет готового APK — скачайте обновление заново или через GitHub.")
+		return
+	if not _launch_android_apk_installer(_last_android_apk_uri, _last_android_apk_fname):
+		emit_signal("update_install_failed", "Не удалось открыть системный установщик Android. Попробуйте «🌐 Скачать с GitHub вручную» или откройте «Загрузки/%s»." % _last_android_apk_fname)
+
 func _start_desktop_download(platform: String, url: String, save_path: String) -> void:
+	download_completed_100 = false
+	_last_android_apk_uri = null
+	_last_android_apk_fname = ""
 	_pending_platform = platform
 	_pending_asset_path = ProjectSettings.globalize_path(save_path)
 	_log("скачивание (%s): %s -> %s" % [platform, url, _pending_asset_path])
@@ -336,7 +380,7 @@ func _check_clear_java_exc(step_name: String) -> String:
 		return msg
 	return ""
 
-func _run_android_intent_ui(rt: Object, activity: Variant, intent_obj: Variant) -> bool:
+func _run_android_intent_ui(rt: Object, activity: Variant, intent_obj: Variant, _for_result: bool = false) -> bool:
 	if activity == null or intent_obj == null:
 		return false
 	var launched: Array[bool] = [false]
@@ -348,10 +392,61 @@ func _run_android_intent_ui(rt: Object, activity: Variant, intent_obj: Variant) 
 		var runnable: Variant = rt.call("createRunnableFromGodotCallable", run_fn)
 		if runnable != null:
 			activity.runOnUiThread(runnable)
-			_check_clear_java_exc("runOnUiThread")
-			return true
+			var ui_ex: String = _check_clear_java_exc("runOnUiThread")
+			return ui_ex == ""
 	run_fn.call()
 	return launched[0]
+
+func _launch_android_apk_installer(apk_uri: Variant, fname: String) -> bool:
+	if apk_uri == null or not Engine.has_singleton("AndroidRuntime"):
+		return false
+	var rt: Object = Engine.get_singleton("AndroidRuntime")
+	if rt == null:
+		return false
+	var activity: Variant = rt.call("getActivity")
+	_check_clear_java_exc("launch.getActivity")
+	if activity == null:
+		return false
+	var uri_cls: Variant = JavaClassWrapper.wrap("android.net.Uri")
+	var intent_cls: Variant = JavaClassWrapper.wrap("android.content.Intent")
+	_check_clear_java_exc("launch.wrap")
+	if uri_cls == null or intent_cls == null:
+		return false
+
+	# На Android 8+ (API 26+) проверяем, выдано ли нашему приложению разрешение «Установка неизвестных приложений».
+	# Если разрешения нет — сразу открываем системный переключатель для нашего packageName.
+	var can_install: bool = true
+	var pm: Variant = activity.getPackageManager()
+	_check_clear_java_exc("getPackageManager")
+	if pm != null:
+		var perm_res: Variant = pm.canRequestPackageInstalls()
+		var perm_ex: String = _check_clear_java_exc("canRequestPackageInstalls")
+		if perm_ex == "" and perm_res is bool:
+			can_install = bool(perm_res)
+	if not can_install:
+		var pkg_name: String = str(activity.getPackageName())
+		_check_clear_java_exc("getPackageName")
+		var pkg_uri: Variant = uri_cls.parse("package:" + pkg_name)
+		var perm_intent: Variant = intent_cls.Intent("android.settings.MANAGE_UNKNOWN_APP_SOURCES", pkg_uri)
+		_check_clear_java_exc("MANAGE_UNKNOWN_APP_SOURCES")
+		if perm_intent != null:
+			perm_intent.addFlags(0x10000000) # FLAG_ACTIVITY_NEW_TASK
+			if _run_android_intent_ui(rt, activity, perm_intent, false):
+				_log("открыт экран разрешения MANAGE_UNKNOWN_APP_SOURCES для " + pkg_name)
+				emit_signal("update_install_started", "Включите «Разрешить установку» в открывшихся настройках Android, вернитесь и нажмите «📦 Установить скачанный APK» (файл в «Загрузки/%s»)." % fname)
+				return true
+
+	# Основной совместимый способ на Android 8–15: ACTION_VIEW с MIME application/vnd.android.package-archive
+	# и флагами FLAG_GRANT_READ_URI_PERMISSION (1) | FLAG_ACTIVITY_NEW_TASK (0x10000000).
+	var inst_intent: Variant = intent_cls.Intent("android.intent.action.VIEW")
+	if inst_intent != null:
+		inst_intent.setDataAndType(apk_uri, "application/vnd.android.package-archive")
+		inst_intent.setFlags(0x10000001)
+		if _run_android_intent_ui(rt, activity, inst_intent, false):
+			_log("запущен установщик ACTION_VIEW (0x10000001) для " + fname)
+			emit_signal("update_install_started", "APK скачан (100%%) — открыт системный установщик Android (файл в «Загрузки/%s»). При необходимости нажмите «📦 Установить скачанный APK» или «🌐 Скачать с GitHub вручную»." % fname)
+			return true
+	return false
 
 func _install_android_apk(user_apk_path: String) -> void:
 	var global_apk_path: String = ProjectSettings.globalize_path(user_apk_path)
@@ -382,25 +477,7 @@ func _install_android_apk(user_apk_path: String) -> void:
 				var cv_cls: Variant = JavaClassWrapper.wrap("android.content.ContentValues")
 				_check_clear_java_exc("wrap_base")
 				if uri_cls != null and intent_cls != null and cv_cls != null:
-					# 1. Проверяем разрешение REQUEST_INSTALL_PACKAGES (Android 8+)
-					var pm: Variant = activity.getPackageManager()
-					var ver_parts: PackedStringArray = OS.get_version().split(".")
-					var android_major: int = int(ver_parts[0]) if ver_parts.size() > 0 else 0
-					if pm != null and (android_major == 0 or android_major >= 8):
-						var can_install_v: Variant = pm.canRequestPackageInstalls()
-						_check_clear_java_exc("canRequestPackageInstalls")
-						if can_install_v is bool and not bool(can_install_v):
-							var pkg_name: String = str(activity.getPackageName())
-							var perm_uri: Variant = uri_cls.parse("package:" + pkg_name)
-							var perm_intent: Variant = intent_cls.Intent("android.settings.MANAGE_UNKNOWN_APP_SOURCES", perm_uri)
-							if perm_intent != null:
-								perm_intent.addFlags(0x10000000) # FLAG_ACTIVITY_NEW_TASK
-								_run_android_intent_ui(rt, activity, perm_intent)
-								_log("запрошено разрешение MANAGE_UNKNOWN_APP_SOURCES для " + pkg_name)
-								emit_signal("update_install_started", "Разрешите установку обновлений в настройках Android и нажмите «Установить» снова.")
-								return
-
-					# 2. Сохраняем APK в публичный MediaStore.Downloads БЕЗ обращения к статическому объектному полю EXTERNAL_CONTENT_URI
+					# 1. Сохраняем APK в публичный MediaStore.Downloads
 					var resolver: Variant = activity.getContentResolver()
 					var dl_uris: Array = []
 					var u_prim: Variant = uri_cls.parse("content://media/external_primary/downloads")
@@ -417,7 +494,6 @@ func _install_android_apk(user_apk_path: String) -> void:
 						var out_uri: Variant = null
 						var used_pending: bool = false
 						for cand_uri in dl_uris:
-							# Вариант A: Android 10+ с IS_PENDING=1 (гарантирует корректную публикацию для PackageInstaller)
 							var vals: Variant = cv_cls.ContentValues()
 							if vals != null:
 								vals.put("_display_name", fname)
@@ -429,7 +505,6 @@ func _install_android_apk(user_apk_path: String) -> void:
 								if out_uri != null:
 									used_pending = true
 									break
-							# Вариант B: без IS_PENDING
 							var vals2: Variant = cv_cls.ContentValues()
 							if vals2 != null:
 								vals2.put("_display_name", fname)
@@ -440,7 +515,6 @@ func _install_android_apk(user_apk_path: String) -> void:
 								if out_uri != null:
 									used_pending = false
 									break
-							# Вариант C: минимальные поля
 							var vals3: Variant = cv_cls.ContentValues()
 							if vals3 != null:
 								vals3.put("_display_name", fname)
@@ -456,7 +530,6 @@ func _install_android_apk(user_apk_path: String) -> void:
 							_check_clear_java_exc("openOutputStream")
 							if os_stream != null:
 								var copied_ok: bool = false
-								# Быстрое нативное копирование через android.os.FileUtils.copy (Android 10+)
 								var fis_cls: Variant = JavaClassWrapper.wrap("java.io.FileInputStream")
 								var fu_cls: Variant = JavaClassWrapper.wrap("android.os.FileUtils")
 								if fis_cls != null and fu_cls != null:
@@ -466,7 +539,6 @@ func _install_android_apk(user_apk_path: String) -> void:
 										var copy_ex: String = _check_clear_java_exc("FileUtils.copy")
 										fis.close()
 										copied_ok = (copy_ex == "")
-								# Фолбэк для Android 8/9: поблочная запись буфера
 								if not copied_ok:
 									var f_rd: FileAccess = FileAccess.open(user_apk_path, FileAccess.READ)
 									if f_rd != null:
@@ -495,17 +567,12 @@ func _install_android_apk(user_apk_path: String) -> void:
 								if copied_ok:
 									saved_to_downloads = true
 									saved_fname = fname
+									_last_android_apk_uri = out_uri
+									_last_android_apk_fname = fname
 									_log("APK сохранён в MediaStore.Downloads: " + fname)
-									# Запускаем ACTION_VIEW напрямую БЕЗ resolveActivity() (который на Android 11+ возвращает null без <queries>)
-									var inst_intent: Variant = intent_cls.Intent("android.intent.action.VIEW")
-									if inst_intent != null:
-										inst_intent.setDataAndType(out_uri, "application/vnd.android.package-archive")
-										inst_intent.addFlags(0x10000001) # FLAG_ACTIVITY_NEW_TASK | FLAG_GRANT_READ_URI_PERMISSION
-										if _run_android_intent_ui(rt, activity, inst_intent):
-											_log("запущен системный установщик Android для " + fname)
-											emit_signal("update_install_started", "APK скачан — открыт системный установщик Android.")
-											return
-										diag_reason = "startActivity VIEW failed"
+									if _launch_android_apk_installer(out_uri, fname):
+										return
+									diag_reason = "installer_intent_failed"
 								else:
 									diag_reason = "copy_failed"
 							else:
@@ -513,7 +580,7 @@ func _install_android_apk(user_apk_path: String) -> void:
 						else:
 							diag_reason = "MediaStore.insert=null"
 
-					# 3. Резервное копирование в папку Download напрямую, если MediaStore отказал
+					# 2. Резервное копирование в папку Download напрямую, если MediaStore отказал
 					if not saved_to_downloads:
 						var dl_dir: String = OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS)
 						if dl_dir != "":
@@ -535,13 +602,12 @@ func _install_android_apk(user_apk_path: String) -> void:
 								if f_dst != null:
 									f_dst.close()
 
-					# Если APK уже сохранён в Download/, открываем системные «Загрузки» — без повторного скачивания в браузере!
 					if saved_to_downloads:
 						var dl_view: Variant = intent_cls.Intent("android.intent.action.VIEW_DOWNLOADS")
 						if dl_view != null:
 							dl_view.addFlags(0x10000000)
-							_run_android_intent_ui(rt, activity, dl_view)
-						emit_signal("update_install_started", "APK сохранён в «Загрузки/%s» — нажмите на файл для установки." % saved_fname)
+							_run_android_intent_ui(rt, activity, dl_view, false)
+						emit_signal("update_install_started", "APK (100%%) сохранён в «Загрузки/%s» — выберите его для установки или нажмите «🌐 Скачать с GitHub вручную»." % saved_fname)
 						return
 				else:
 					diag_reason = "JavaClassWrapper_base=null"
@@ -552,12 +618,8 @@ func _install_android_apk(user_apk_path: String) -> void:
 	else:
 		diag_reason = "no_AndroidRuntime"
 
-	_log_err("встроенная установка Android не сработала (%s) — открываем прямую ссылку" % diag_reason)
-	if _pending_apk_url != "":
-		OS.shell_open(_pending_apk_url)
-		emit_signal("update_install_started", "Открыта ссылка на APK (%s). Запустите скачанный файл." % diag_reason)
-	else:
-		emit_signal("update_install_failed", "Не удалось запустить системный установщик Android (%s)." % diag_reason)
+	_log_err("встроенная установка Android не сработала (%s)" % diag_reason)
+	emit_signal("update_install_failed", "Не удалось открыть установщик (%s). Нажмите «🌐 Скачать с GitHub вручную» ниже." % diag_reason)
 
 static func _ps_quote(p: String) -> String:
 	return p.replace("/", "\\").replace("'", "''")
@@ -568,6 +630,10 @@ func _on_download_completed(result: int, response_code: int, _headers: PackedStr
 		_log_err("ошибка скачивания (result=%d, HTTP=%d)" % [result, response_code])
 		emit_signal("update_install_failed", "Ошибка скачивания обновления (HTTP %d, код %d)" % [response_code, result])
 		return
+
+	download_completed_100 = true
+	var dl_total: int = maxi(1, _dl_http.get_downloaded_bytes())
+	emit_signal("download_progress", dl_total, dl_total)
 
 	if _pending_platform == "android":
 		var dl_file: String = _dl_http.download_file

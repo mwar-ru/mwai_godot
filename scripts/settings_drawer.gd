@@ -17,7 +17,6 @@ signal theme_mode_changed(mode: int)
 signal fast_mode_toggled
 signal web_search_toggled
 signal top_inset_changed
-signal calibrate_display_requested
 
 var current_anchor: Control = null
 var toggle_button: Control = null
@@ -382,17 +381,6 @@ func build_ui() -> void:
 	)
 	scale_flow.add_child(reset_scale_btn)
 
-	var cal_btn: Button = Button.new()
-	cal_btn.text = "🖥 Исправить чёткость (DPI)"
-	cal_btn.tooltip_text = "Включить нативный 1:1 DPI (на Windows отключает системное размытие HIGHDPIAWARE в реестре пользователя) и перекалибровать шрифты под текущий дисплей"
-	cal_btn.custom_minimum_size = Vector2(0, 30)
-	cal_btn.add_theme_font_size_override("font_size", small_f)
-	CommonStyle.apply_accent_button_style(cal_btn, true, 8, 10, 3)
-	cal_btn.pressed.connect(func():
-		calibrate_display_requested.emit()
-	)
-	scale_flow.add_child(cal_btn)
-
 	# Верхний отступ под шторку / вырез (раздельно для вертикали и горизонтали)
 	var inset_flow: HFlowContainer = _make_flow(sec_scale, 8, 5)
 	var inset_lbl: Label = Label.new()
@@ -490,15 +478,31 @@ func build_ui() -> void:
 	if cached_rel_var is Dictionary and not (cached_rel_var as Dictionary).is_empty():
 		var rel_d: Dictionary = cached_rel_var as Dictionary
 		var new_tag: String = str(rel_d.get("tag", rel_d.get("version", "")))
+		var is_dl_100: bool = bool(upd_node.get("download_completed_100"))
+		var has_ready_apk: bool = upd_node != null and upd_node.has_method("has_ready_android_apk") and bool(upd_node.call("has_ready_android_apk"))
 		var install_upd_btn: Button = Button.new()
-		install_upd_btn.text = "⬇️ Установить %s" % new_tag
+		if has_ready_apk:
+			install_upd_btn.text = "📦 Установить скачанный APK (%s)" % new_tag
+		else:
+			install_upd_btn.text = ("📦 Запустить установщик %s" % new_tag) if is_dl_100 else ("⬇️ Установить %s" % new_tag)
 		install_upd_btn.custom_minimum_size = Vector2(0, 32)
 		CommonStyle.apply_accent_button_style(install_upd_btn, true, 8, 10, 4)
 		install_upd_btn.pressed.connect(func():
-			close()
 			install_update_requested.emit()
 		)
 		drawer_flow.add_child(install_upd_btn)
+		if is_dl_100:
+			var manual_gh_btn: Button = Button.new()
+			manual_gh_btn.text = "🌐 Скачать с GitHub вручную"
+			manual_gh_btn.tooltip_text = "Открыть страницу релиза или прямое скачивание APK/ZIP в браузере (резервный способ)"
+			manual_gh_btn.custom_minimum_size = Vector2(0, 32)
+			CommonStyle.apply_accent_button_style(manual_gh_btn, false, 8, 10, 4)
+			manual_gh_btn.pressed.connect(func():
+				var upd_m: Node = get_node_or_null("/root/UpdateManager")
+				if upd_m != null and upd_m.has_method("open_github_release_fallback"):
+					upd_m.call("open_github_release_fallback")
+			)
+			drawer_flow.add_child(manual_gh_btn)
 
 	var auto_upd_cb: CheckBox = CheckBox.new()
 	auto_upd_cb.text = "Автопроверка обновлений"

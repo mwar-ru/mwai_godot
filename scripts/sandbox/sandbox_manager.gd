@@ -51,6 +51,7 @@ var _pause_overlay: Control = null
 var _pause_card: PanelContainer = null
 var _pause_btn_reset: Button = null
 var _pause_btn_fs: Button = null
+var _pause_title_lbl: Label = null
 
 signal sandbox_closed
 signal state_changed
@@ -344,6 +345,7 @@ func _style_tab_button(btn: Button, is_selected: bool) -> void:
 		sb.border_color = pal["border"]
 		btn.add_theme_color_override("font_color", pal["text_muted"])
 		btn.add_theme_color_override("font_hover_color", pal["text"])
+	btn.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-1, 13))
 	btn.add_theme_stylebox_override("normal", sb)
 	var hv: StyleBoxFlat = sb.duplicate() as StyleBoxFlat
 	hv.bg_color = pal["bg_hover"]
@@ -397,7 +399,12 @@ func apply_theme() -> void:
 
 	if title_label != null:
 		title_label.add_theme_color_override("font_color", pal["accent"])
-
+		title_label.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(1, 15))
+	if focus_hint_label != null:
+		focus_hint_label.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+	for act_b in [btn_copy, btn_find, btn_save, btn_restart, btn_close]:
+		if act_b != null:
+			(act_b as Button).add_theme_font_size_override("font_size", CommonStyle.ui_font_size(0, 14))
 	if btn_close != null:
 		btn_close.add_theme_color_override("font_color", Color("#f87171") if dark else Color("#dc2626"))
 
@@ -408,8 +415,10 @@ func apply_theme() -> void:
 
 	if code_header_label != null:
 		code_header_label.add_theme_color_override("font_color", pal["text_muted"])
+		code_header_label.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 
 	if code_text_edit != null:
+		code_text_edit.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-1, 13))
 		var code_sb: StyleBoxFlat = StyleBoxFlat.new()
 		code_sb.bg_color = Color("#0b101b") if dark else Color("#f4f7fb")
 		code_sb.border_color = pal["border"]
@@ -597,7 +606,7 @@ func _render_single_chat_card(role_label: String, raw_text: String, kind: String
 	if chat_list == null:
 		return
 	var pal: Dictionary = ThemeManager.get_palette()
-	var font_sz: int = 15
+	var font_sz: int = CommonStyle.ui_font_size(0, 15)
 	var role_hex: String = _role_color_for_kind(kind)
 
 	var wrap: MarginContainer = MarginContainer.new()
@@ -1467,6 +1476,7 @@ func _build_pause_and_fullscreen_controls() -> void:
 	p_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	p_title.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(2, 16))
 	pv.add_child(p_title)
+	_pause_title_lbl = p_title
 
 	_pause_btn_reset = Button.new()
 	_pause_btn_reset.text = "🔄 Сбросить игру"
@@ -1508,10 +1518,17 @@ func _style_pause_controls() -> void:
 			top_off = maxf(10.0, float(CommonStyle.get_top_safe_inset_ui(parent_control)) + 4.0)
 		_pause_btn.offset_top = top_off
 		_pause_btn.offset_bottom = top_off + 30.0
+	if _pause_btn != null:
+		_pause_btn.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(0, 14))
+	if _pause_title_lbl != null:
+		_pause_title_lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(2, 16))
+	if _pause_btn_reset != null:
+		_pause_btn_reset.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(0, 14))
 	if _pause_card != null:
 		var card_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["accent"], 1, 14, 16, 14, 12, 0.32 if dark else 0.16)
 		_pause_card.add_theme_stylebox_override("panel", card_sb)
 	if _pause_btn_fs != null:
+		_pause_btn_fs.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(0, 14))
 		_pause_btn_fs.text = "🗗 Выйти из полного экрана" if is_fullscreen else "⛶ На весь экран"
 
 func set_pause_menu_open(open: bool) -> void:

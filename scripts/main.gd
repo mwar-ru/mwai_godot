@@ -54,6 +54,10 @@ var _cutout_clock_accum: float = 0.0
 var no_context_mode: bool = false
 var temp_context_mode: bool = false
 var _pending_plain_chat: Dictionary = {}
+var _mode_scroll_from_bottom: Dictionary = {}
+var _mode_rendered_count: Dictionary = {}
+var _mode_initialized: bool = false
+var _scene_fade_gen: int = 0
 var _is_compressing_context: bool = false
 var _live_stream_text: String = ""
 var _live_stream_status: String = ""
@@ -95,7 +99,8 @@ func _ready() -> void:
 	if OS.has_feature("android") or OS.has_feature("ios"):
 		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR)
 	get_window().snap_2d_transforms_to_pixel = true
-	get_window().snap_2d_vertices_to_pixel = true
+	get_window().snap_2d_vertices_to_pixel = false
+	_cleanup_windows_dpi_compat_layer()
 	api = ApiClient.new()
 	quest = QuestEngine.new()
 	story = StoryController.new(quest, api)
@@ -136,7 +141,7 @@ func _ready() -> void:
 
 	_resize_timer = Timer.new()
 	_resize_timer.one_shot = true
-	_resize_timer.wait_time = 0.18
+	_resize_timer.wait_time = 0.04 if (OS.has_feature("android") or OS.has_feature("ios")) else 0.12
 	_resize_timer.timeout.connect(_apply_debounced_resize)
 	add_child(_resize_timer)
 
@@ -170,8 +175,6 @@ func _ready() -> void:
 		settings_drawer.web_search_toggled.connect(_on_web_search_toggled)
 	if settings_drawer.has_signal("top_inset_changed"):
 		settings_drawer.top_inset_changed.connect(_on_top_inset_changed)
-	if settings_drawer.has_signal("calibrate_display_requested"):
-		settings_drawer.calibrate_display_requested.connect(_on_calibrate_display_requested)
 	if settings_drawer.has_signal("install_update_requested"):
 		settings_drawer.install_update_requested.connect(_on_update_now_pressed)
 	if settings_drawer.has_signal("open_last_sandbox_requested"):
@@ -265,6 +268,7 @@ func _ready() -> void:
 
 	set_mode(initial_mode)
 	_apply_viewport_resize_now(true)
+	call_deferred("_refresh_free_vendors_models_async")
 	_log_step("Main._ready: инициализация успешно завершена (mode=%s)" % initial_mode)
 
 	if pending_to_resume.size() > 0:
@@ -326,6 +330,19 @@ func _bind_events() -> void:
 	for sp_key in ["smart_bar_panel", "bottom_dock_panel", "choices_scroll", "top_safe_spacer", "left_stage"]:
 		if ui.has(sp_key) and ui[sp_key] is Control:
 			(ui[sp_key] as Control).resized.connect(_sync_feed_spacers)
+	if ui.has("choices_container") and ui["choices_container"] is Control:
+		var cc_w: Control = ui["choices_container"] as Control
+		cc_w.resized.connect(func():
+			if layout != null:
+				layout.update_choices_scroll_height()
+			_sync_feed_spacers()
+		)
+		if cc_w is Container:
+			(cc_w as Container).sort_children.connect(func():
+				if layout != null:
+					layout.update_choices_scroll_height()
+				_sync_feed_spacers()
+			)
 	if ui.has("messages_scroll") and ui["messages_scroll"] is ScrollContainer and ui.has("feed_vscrollbar") and ui["feed_vscrollbar"] is VScrollBar:
 		var m_sc_w: ScrollContainer = ui["messages_scroll"] as ScrollContainer
 		var f_vb_w: VScrollBar = ui["feed_vscrollbar"] as VScrollBar
@@ -528,9 +545,8 @@ func _process(delta: float) -> void:
 					_last_screen_idx = sc_idx
 					_last_screen_dpi = sc_dpi
 					ThemeManager.recalibrate_fonts_for_display(sc_dpi, maxf(1.0, DisplayServer.screen_get_scale(sc_idx)))
+					_apply_viewport_resize_now(true)
 					_apply_theme_to_ui()
-					if not _is_applying_resize:
-						_schedule_viewport_resize(true)
 
 	if ui.has("cutout_status_bar") and ui["cutout_status_bar"].visible:
 		_cutout_clock_accum += delta
@@ -890,9 +906,17 @@ func _submit_input() -> void:
 		active_pending_task = {"type": "chat_message", "content": text}
 		_trigger_auto_save()
 		_pending_user_timestamp = _format_now_timestamp()
+		story.pending_user_action = text
+		_mode_scroll_from_bottom["chat"] = 0.0
+		ui["_restore_scroll_from_bottom"] = 0.0
 		var has_tools: bool = (mcp_manager != null and mcp_manager.has_active_tools()) or (custom_api_manager != null and custom_api_manager.has_active_apis()) or (web_search_manager != null and web_search_manager.enabled)
 		if has_tools and mcp_agent != null:
-			_pending_plain_chat.clear()
+			_pending_plain_chat = {
+				"user_text": text,
+				"user_ts": _pending_user_timestamp,
+				"no_context": no_context_mode,
+				"temp_context": temp_context_mode
+			}
 			mcp_agent.start_chat(text, _pending_user_timestamp, no_context_mode, temp_context_mode)
 		else:
 			if mcp_agent != null:
@@ -989,6 +1013,8 @@ func handle_choice(choice_text: String) -> void:
 
 func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictionary) -> void:
 	active_pending_task.clear()
+	if vendor_manager != null and api != null:
+		vendor_manager.set_model_status(vendor_manager.active_vendor_id, api.model_name, "ok")
 	if api != null and (api.detect_provider() == "ollama" or ApiClient.is_local_host(str(api._parse_url(api.base_url).get("host", "")))):
 		api.fetch_active_model_context_limit(get_tree())
 
@@ -1001,6 +1027,8 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		return
 
 	if story.current_mode == "chat" and mcp_agent != null and mcp_agent.is_active():
+		_pending_plain_chat.clear()
+		story.pending_user_action = ""
 		mcp_agent.handle_turn(narrative, thinking, stats_data)
 		return
 
@@ -1094,20 +1122,59 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 
 func _on_stream_error(msg: String) -> void:
 	active_pending_task.clear()
-	clear_live_stream()
-	var err_action_fallback: String = str(_pending_plain_chat.get("user_text", ""))
+	if vendor_manager != null and api != null:
+		if "HTTP 429" in msg or "HTTP 402" in msg or "FreeUsageLimitError" in msg or "FREE_LIMIT" in msg:
+			vendor_manager.set_model_status(vendor_manager.active_vendor_id, api.model_name, "limit")
+		elif "HTTP 401" in msg or "HTTP 403" in msg or "HTTP 404" in msg or "ModelNotFoundError" in msg:
+			vendor_manager.set_model_status(vendor_manager.active_vendor_id, api.model_name, "unavailable")
+		if model_switcher != null and model_switcher.is_open:
+			model_switcher.refresh_list()
+	var pc_copy: Dictionary = _pending_plain_chat.duplicate(true)
 	_pending_plain_chat.clear()
-	if story.pending_user_action == "" and err_action_fallback != "":
-		story.pending_user_action = err_action_fallback
+	var err_action: String = str(pc_copy.get("user_text", "")).strip_edges()
+	var err_ts: String = str(pc_copy.get("user_ts", _pending_user_timestamp)).strip_edges()
+	var err_no_ctx: bool = bool(pc_copy.get("no_context", no_context_mode))
+	var err_tmp_ctx: bool = bool(pc_copy.get("temp_context", temp_context_mode))
 	if mcp_agent != null:
+		if err_action == "" and mcp_agent.has_method("get_pending_user_text"):
+			err_action = str(mcp_agent.call("get_pending_user_text")).strip_edges()
+		if err_ts == "" and mcp_agent.has_method("get_pending_user_timestamp"):
+			err_ts = str(mcp_agent.call("get_pending_user_timestamp")).strip_edges()
 		mcp_agent.on_stream_error()
+	if err_action == "":
+		err_action = story.pending_user_action.strip_edges()
+	clear_live_stream()
 
 	if sandbox_manager and sandbox_manager.is_generating_game:
 		sandbox_manager.on_stream_error(msg)
 		set_ui_locked(false)
 		return
 
-	story.add_story_entry(story.pending_user_action, "[color=#f87171]❌ Ошибка обращения к модели:\n" + msg + "[/color]")
+	if story.current_mode == "chat":
+		var err_entry: Dictionary = {
+			"action": err_action,
+			"user_timestamp": err_ts if err_ts != "" else _format_now_timestamp(),
+			"narrative": "[color=#f87171]❌ Ошибка обращения к модели:\n" + msg + "[/color]",
+			"timestamp": _format_now_timestamp(),
+			"model": api.model_name if api != null else "",
+			"address": api.base_url if api != null else "",
+			"user_in_context": (not err_no_ctx) and (not err_tmp_ctx),
+			"assistant_in_context": false,
+			"user_temp_context": err_tmp_ctx,
+			"assistant_temp_context": false
+		}
+		story.chat_story_log.append(err_entry)
+		_pending_user_timestamp = ""
+		story.pending_user_action = ""
+		if not err_no_ctx and not err_tmp_ctx:
+			_recalculate_chat_context_tokens()
+		update_smartbar_ui()
+		append_latest_narrative_entry()
+		set_ui_locked(false)
+		_trigger_auto_save()
+		return
+
+	story.add_story_entry(err_action, "[color=#f87171]❌ Ошибка обращения к модели:\n" + msg + "[/color]")
 	_stamp_latest_log_entry(_pending_user_timestamp)
 	_pending_user_timestamp = ""
 	story.pending_user_action = ""
@@ -1459,10 +1526,10 @@ func _update_cutout_status_bar() -> void:
 	var dt: Dictionary = Time.get_datetime_dict_from_system(false)
 	var weekdays_ru: Array[String] = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"]
 	var wd_idx: int = clampi(int(dt.get("weekday", 0)), 0, 6)
-	var time_str: String = "%s, %02d.%02d · %02d:%02d" % [
+	var time_str: String = "%02d:%02d · %s, %02d.%02d" % [
+		int(dt.get("hour", 0)), int(dt.get("minute", 0)),
 		weekdays_ru[wd_idx],
-		int(dt.get("day", 1)), int(dt.get("month", 1)),
-		int(dt.get("hour", 0)), int(dt.get("minute", 0))
+		int(dt.get("day", 1)), int(dt.get("month", 1))
 	]
 	var bat_info: Dictionary = _get_device_battery_info()
 	var bat_pct: int = int(bat_info.get("pct", -1))
@@ -1692,9 +1759,13 @@ func _sync_feed_spacers() -> void:
 				continue
 			if ch_n is Control and (ch_n as Control).visible:
 				var ch_ctrl: Control = ch_n as Control
-				var ch_h: float = maxf(ch_ctrl.size.y, ch_ctrl.get_combined_minimum_size().y)
-				if ch_ctrl == choices_c and ls_c != null and ls_c.size.y > 120.0:
-					ch_h = minf(ch_h, LayoutStyle.get_choices_max_height(ls_c.size.y))
+				var ch_h: float = maxf(ch_ctrl.size.y, maxf(ch_ctrl.custom_minimum_size.y, ch_ctrl.get_combined_minimum_size().y))
+				if ch_ctrl == choices_c:
+					var cc_in: Control = ui.get("choices_container", null) as Control
+					if cc_in != null and cc_in.visible and cc_in.get_child_count() > 0:
+						var ref_h: float = ls_c.size.y if (ls_c != null and ls_c.size.y > 120.0) else get_viewport_rect().size.y
+						var max_ch_h: float = LayoutStyle.get_choices_max_height(ref_h)
+						ch_h = maxf(ch_h, minf(ceilf(cc_in.get_combined_minimum_size().y + 6.0), max_ch_h))
 				if ch_ctrl != edge_b:
 					any_bot_vis = true
 				bot_reserve_h += ch_h
@@ -1702,7 +1773,7 @@ func _sync_feed_spacers() -> void:
 	if vis_bot_count > 1:
 		bot_reserve_h += lv_sep * float(vis_bot_count - 1)
 	if ls_c != null and ls_c.size.y > 160.0:
-		bot_reserve_h = minf(bot_reserve_h, ls_c.size.y * 0.56)
+		bot_reserve_h = minf(bot_reserve_h, ls_c.size.y * 0.68)
 
 	# Лента ВСЕГДА остаётся на всю высоту left_stage (фоновый слой без резкой обрезки!)
 	if ui.has("messages_scroll") and ui["messages_scroll"] is ScrollContainer:
@@ -1711,7 +1782,19 @@ func _sync_feed_spacers() -> void:
 		m_sc.offset_bottom = 0.0
 	_last_bot_reserve_h = bot_reserve_h
 	if ui.has("feed_bottom_spacer") and ui["feed_bottom_spacer"] is Control:
-		(ui["feed_bottom_spacer"] as Control).custom_minimum_size.y = roundf(bot_reserve_h + 14.0)
+		var bot_sp_ctrl: Control = ui["feed_bottom_spacer"] as Control
+		var prev_sp_h: float = bot_sp_ctrl.custom_minimum_size.y
+		var next_sp_h: float = roundf(bot_reserve_h + 26.0)
+		bot_sp_ctrl.custom_minimum_size.y = next_sp_h
+		# Если нижний спейсер вырос (например, появились или перенеслись строки вариантов действий),
+		# доскролливаем ленту так, чтобы блок со сценой никогда не заезжал под варианты действий
+		if next_sp_h > prev_sp_h + 1.0 and not (_has_virtual_keyboard and Time.get_ticks_msec() < _kb_anim_lock_until_ms):
+			var m_sc2: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+			if m_sc2 != null and is_instance_valid(m_sc2) and m_sc2.visible:
+				var vb2: VScrollBar = m_sc2.get_v_scroll_bar()
+				var old_max2: float = maxf(0.0, vb2.max_value - vb2.page) if vb2 != null else 0.0
+				if Time.get_ticks_msec() < int(ui.get("_initial_snap_until_ms", 0)) + 220 or (old_max2 - float(m_sc2.scroll_vertical)) <= 40.0:
+					ui["_initial_snap_until_ms"] = maxi(int(ui.get("_initial_snap_until_ms", 0)), Time.get_ticks_msec() + 120)
 
 	# Нижняя полупрозрачная подложка-градиент с блюром под всеми нижними блоками
 	if ui.has("bottom_fade_bg") and ui["bottom_fade_bg"] is Control:
@@ -1747,6 +1830,20 @@ func _apply_debounced_resize() -> void:
 	_apply_viewport_resize_now(force)
 
 func _on_viewport_resized() -> void:
+	var win: Window = get_window()
+	var cur_sz: Vector2i = win.size if win != null else Vector2i.ZERO
+	# При повороте экрана (смена портрет <-> альбом) фиксируем текущую видимую карточку и применяем макет мгновенно без ожидания таймера
+	var was_port: bool = (_last_win_size.x < _last_win_size.y)
+	var now_port: bool = (cur_sz.x < cur_sz.y)
+	if _last_win_size != Vector2i.ZERO and cur_sz != Vector2i.ZERO and was_port != now_port:
+		var rot_snap: Dictionary = NarrativeManager.capture_visible_scroll_anchor(ui)
+		if not rot_snap.is_empty():
+			rot_snap["until_ms"] = Time.get_ticks_msec() + 240
+			ui["_rotation_anchor"] = rot_snap
+		if _resize_timer != null:
+			_resize_timer.stop()
+		_apply_viewport_resize_now(true)
+		return
 	_schedule_viewport_resize(true)
 
 func _reposition_open_overlays() -> void:
@@ -1803,54 +1900,43 @@ func _on_ui_scale_changed() -> void:
 	# Объединяем быстрые нажатия +/- в один плавный пересчёт без фризов
 	_schedule_viewport_resize(true)
 
-func _on_calibrate_display_requested() -> void:
-	var win: Window = get_window()
-	var scr: int = win.current_screen if win != null else DisplayServer.SCREEN_PRIMARY
-	var scr_sz: Vector2i = DisplayServer.screen_get_size(scr)
-	var scr_dpi: int = DisplayServer.screen_get_dpi(scr)
-	if scr_dpi <= 48:
-		scr_dpi = 96
-	var scr_scale: float = maxf(1.0, DisplayServer.screen_get_scale(scr))
-	var win_dpi_patched: bool = false
-	if OS.get_name() == "Windows" and not OS.has_feature("editor"):
-		var exe_win: String = OS.get_executable_path().replace("/", "\\")
-		if not exe_win.is_empty():
-			var reg_out: Array = []
-			var rc: int = OS.execute("reg.exe", PackedStringArray([
-				"add",
-				"HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
-				"/v", exe_win,
-				"/t", "REG_SZ",
-				"/d", "~ HIGHDPIAWARE",
-				"/f"
-			]), reg_out, true)
-			win_dpi_patched = (rc == 0)
-	if win != null:
-		win.snap_2d_transforms_to_pixel = true
-		win.snap_2d_vertices_to_pixel = true
-	var is_mob: bool = layout != null and layout.is_mobile_view
-	if is_mob:
-		ThemeManager.set_ui_scale_portrait(1.0)
-	else:
-		ThemeManager.set_ui_scale_landscape(1.0)
-	var eff_scale: float = layout.compute_effective_scale(win, win.size if win != null else scr_sz, is_mob) if layout != null else scr_scale
-	ThemeManager.recalibrate_fonts_for_display(scr_dpi, maxf(scr_scale, eff_scale))
-	_last_screen_idx = scr
-	_last_screen_dpi = scr_dpi
-	_apply_theme_to_ui()
-	_apply_viewport_resize_now(true)
-	if settings_drawer != null:
-		settings_drawer.refresh_dynamic_labels()
-		if settings_drawer.is_open:
-			settings_drawer.schedule_rebuild()
-	if win_dpi_patched:
-		show_toast("🖥 Windows HIGHDPIAWARE включён (%dx%d · %d DPI) — перезапустите приложение для 100%% чёткости" % [
-			scr_sz.x, scr_sz.y, scr_dpi
-		])
-	else:
-		show_toast("🖥 Дисплей #%d · %dx%d · %d DPI · %d%% — чёткость перекалибрована" % [
-			scr + 1, scr_sz.x, scr_sz.y, scr_dpi, int(roundf(eff_scale * 100.0))
-		])
+func _sync_android_window_background(bg_col: Color) -> void:
+	if not OS.has_feature("android") or not Engine.has_singleton("AndroidRuntime"):
+		return
+	var rt: Object = Engine.get_singleton("AndroidRuntime")
+	if rt == null:
+		return
+	var act: Variant = rt.call("getActivity")
+	if act == null or not (act is JavaObject):
+		return
+	var r_i: int = clampi(int(roundf(bg_col.r * 255.0)), 0, 255)
+	var g_i: int = clampi(int(roundf(bg_col.g * 255.0)), 0, 255)
+	var b_i: int = clampi(int(roundf(bg_col.b * 255.0)), 0, 255)
+	# Знаковый 32-bit ARGB int для Android Color (0xFFRRGGBB -> отрицательный int32)
+	var argb_u: int = (0xFF << 24) | (r_i << 16) | (g_i << 8) | b_i
+	var argb_s: int = argb_u - 0x100000000 if argb_u >= 0x80000000 else argb_u
+	var apply_cb: Callable = func():
+		var win_j: Variant = (act as JavaObject).call("getWindow")
+		if JavaClassWrapper.get_exception() != null or win_j == null:
+			return
+		(win_j as JavaObject).call("setNavigationBarColor", argb_s)
+		JavaClassWrapper.get_exception()
+		(win_j as JavaObject).call("setStatusBarColor", argb_s)
+		JavaClassWrapper.get_exception()
+		(win_j as JavaObject).call("setNavigationBarContrastEnforced", false)
+		JavaClassWrapper.get_exception()
+		var decor_j: Variant = (win_j as JavaObject).call("getDecorView")
+		if JavaClassWrapper.get_exception() == null and decor_j != null:
+			(decor_j as JavaObject).call("setBackgroundColor", argb_s)
+			JavaClassWrapper.get_exception()
+			var root_v: Variant = (decor_j as JavaObject).call("getRootView")
+			if JavaClassWrapper.get_exception() == null and root_v != null:
+				(root_v as JavaObject).call("setBackgroundColor", argb_s)
+				JavaClassWrapper.get_exception()
+	var runnable: Variant = rt.call("createRunnableFromGodotCallable", apply_cb)
+	if JavaClassWrapper.get_exception() == null and runnable != null:
+		(act as JavaObject).call("runOnUiThread", runnable)
+		JavaClassWrapper.get_exception()
 
 func _on_top_inset_changed() -> void:
 	_update_root_margins()
@@ -2177,10 +2263,56 @@ func _on_web_search_toggled() -> void:
 	_update_web_search_btn_ui()
 	show_toast("🌐 Поиск в сети включён" if web_search_manager.enabled else "🌐 Поиск в сети выключен")
 
+func _play_scene_fade_in(targets: Array) -> void:
+	_scene_fade_gen += 1
+	var my_gen: int = _scene_fade_gen
+	var valid_ctrls: Array[Control] = []
+	for t in targets:
+		if t is Control and is_instance_valid(t) and (t as Control).visible:
+			var c: Control = t as Control
+			CommonStyle._kill_anim_tween(c)
+			c.modulate.a = 0.0
+			valid_ctrls.append(c)
+	if valid_ctrls.is_empty():
+		return
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		for c in valid_ctrls:
+			c.modulate.a = 1.0
+		return
+	await tree.process_frame
+	if my_gen != _scene_fade_gen:
+		for c in valid_ctrls:
+			if is_instance_valid(c) and not c.has_meta("_mw_anim_tw"):
+				c.modulate.a = 1.0
+		return
+	for c in valid_ctrls:
+		if is_instance_valid(c):
+			var tw: Tween = c.create_tween()
+			c.set_meta("_mw_anim_tw", tw)
+			tw.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			tw.tween_property(c, "modulate:a", 1.0, 0.14)
+
 func set_mode(mode: String) -> void:
+	var prev_mode: String = story.current_mode
+	var is_switching: bool = _mode_initialized and (prev_mode != mode)
+	if _mode_initialized:
+		NarrativeManager.save_active_mode_job(ui, prev_mode)
+		if ui.has("messages_scroll"):
+			var sc_prev: ScrollContainer = ui["messages_scroll"] as ScrollContainer
+			if sc_prev != null and is_instance_valid(sc_prev) and sc_prev.visible:
+				var prev_max: float = NarrativeManager.get_max_scroll(sc_prev)
+				var dist_b: float = maxf(0.0, prev_max - float(sc_prev.scroll_vertical))
+				_mode_scroll_from_bottom[prev_mode] = 0.0 if dist_b <= 24.0 else dist_b
+				var refs_d: Variant = ui.get("msg_card_refs", {})
+				if refs_d is Dictionary and (refs_d as Dictionary).size() > 0:
+					_mode_rendered_count[prev_mode] = (refs_d as Dictionary).size()
+	_mode_initialized = true
 	if mode != "game" and sandbox_manager != null:
 		sandbox_manager.set_game_focus(false)
 	story.current_mode = mode
+	ui["_restore_scroll_from_bottom"] = float(_mode_scroll_from_bottom.get(mode, 0.0))
+	ui["_restore_tail_count"] = int(_mode_rendered_count.get(mode, 5))
 	var sb_on: bool = sandbox_manager != null and sandbox_manager.is_active
 	layout.apply_mode_visibility(mode, is_generating, quest.is_game_active, sb_on)
 	if mcp_agent != null:
@@ -2190,7 +2322,25 @@ func set_mode(mode: String) -> void:
 	_update_no_context_btn_ui()
 	_sync_compress_button_state()
 	update_smartbar_ui()
-	rebuild_narrative()
+	var active_log: Array = story.get_active_log()
+	if is_switching and NarrativeManager.can_reuse_mode_cache(ui, active_log, mode, layout.current_font_size):
+		_kb_anim_lock_until_ms = 0
+		_kb_locked_bottom_y = -1.0
+		ui["_kb_anim_lock_until_ms"] = 0
+		refresh_choices()
+		_sync_feed_spacers()
+		NarrativeManager.activate_cached_mode(ui, mode)
+		call_deferred("_sync_feed_spacers")
+	else:
+		rebuild_narrative()
+	if is_switching:
+		var fade_targets: Array = []
+		for k in ["messages_scroll", "welcome_scroll", "choices_scroll"]:
+			if ui.has(k):
+				fade_targets.append(ui[k])
+		if sandbox_manager != null and sandbox_manager.sandbox_panel != null:
+			fade_targets.append(sandbox_manager.sandbox_panel)
+		_play_scene_fade_in(fade_targets)
 	_trigger_auto_save()
 
 func _rebuild_narrative_preserve_scroll() -> void:
@@ -2227,6 +2377,9 @@ func append_latest_narrative_entry() -> void:
 	if log_arr.is_empty():
 		rebuild_narrative()
 		return
+	# Сначала обновляем варианты действий и нижний спейсер, чтобы smart_scroll сразу учитывал высоту кнопок выбора!
+	refresh_choices()
+	_sync_feed_spacers()
 	NarrativeManager.append_entry_cards(
 		ui,
 		log_arr,
@@ -2239,13 +2392,15 @@ func append_latest_narrative_entry() -> void:
 		_on_toggle_temp_context_index,
 		_on_delete_message_index
 	)
-	refresh_choices()
 	call_deferred("_sync_feed_spacers")
 
 func rebuild_narrative() -> void:
 	_kb_anim_lock_until_ms = 0
 	_kb_locked_bottom_y = -1.0
 	ui["_kb_anim_lock_until_ms"] = 0
+	# Сначала обновляем варианты действий и нижний спейсер, чтобы smart_scroll сразу учитывал высоту кнопок выбора!
+	refresh_choices()
+	_sync_feed_spacers()
 	NarrativeManager.render_messages(
 		ui,
 		story.get_active_log(),
@@ -2257,7 +2412,6 @@ func rebuild_narrative() -> void:
 		_on_toggle_temp_context_index,
 		_on_delete_message_index
 	)
-	refresh_choices()
 	call_deferred("_sync_feed_spacers")
 
 func _on_toggle_think_index(idx: int) -> void:
@@ -2512,6 +2666,10 @@ func _apply_theme_to_ui() -> void:
 	var font_sz: int = layout.current_font_size if layout != null else 16
 	theme = ThemeManager.create_theme(font_sz)
 	var pal: Dictionary = ThemeManager.get_palette()
+	if ui.has("base_bg_rect") and ui["base_bg_rect"] is ColorRect:
+		(ui["base_bg_rect"] as ColorRect).color = pal["bg_canvas"]
+	RenderingServer.set_default_clear_color(pal["bg_canvas"])
+	_sync_android_window_background(pal["bg_canvas"])
 	if ui.has("theme_btn"):
 		var _compact_t: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
 		ui["theme_btn"].text = ThemeManager.get_mode_label().substr(0, 2).strip_edges() if _compact_t else ThemeManager.get_mode_label()
@@ -2566,6 +2724,7 @@ func _apply_theme_to_ui() -> void:
 		update_character_ui()
 		refresh_choices()
 	if story != null and ui.has("narrative_box"):
+		NarrativeManager.invalidate_mode_cache(ui)
 		rebuild_narrative()
 
 func _on_theme_button_pressed() -> void:
@@ -2597,6 +2756,11 @@ func _bind_updater() -> void:
 			_is_update_downloading = false
 			_update_status_text = "✅ Установка обновления..."
 			update_smartbar_ui()
+			if settings_drawer != null:
+				if settings_drawer.is_open:
+					settings_drawer.schedule_rebuild()
+				else:
+					settings_drawer.mark_dirty()
 			show_toast(msg)
 		)
 	if updater.has_signal("update_install_failed"):
@@ -2631,6 +2795,10 @@ func _on_update_now_pressed() -> void:
 	var updater: Node = get_node_or_null("/root/UpdateManager")
 	if updater == null:
 		return
+	if updater.has_method("has_ready_android_apk") and bool(updater.call("has_ready_android_apk")):
+		if updater.has_method("retry_android_install"):
+			updater.call("retry_android_install")
+		return
 	var info: Dictionary = _pending_update_info
 	if info.is_empty():
 		var cached_rel: Variant = updater.get("last_release_info")
@@ -2659,10 +2827,116 @@ func _on_update_skip_pressed() -> void:
 
 func _on_update_download_progress(received: int, total: int) -> void:
 	var ver: String = str(_pending_update_info.get("tag", _pending_update_info.get("version", "")))
+	var reached_100: bool = false
 	if total > 0:
 		var pct: int = clampi(int(round(float(received) * 100.0 / float(total))), 0, 100)
 		_update_status_text = "⬇️ %s: %d%%" % [ver, pct]
+		if pct >= 100:
+			reached_100 = true
 	else:
 		var kb: int = maxi(1, int(received / 1024))
 		_update_status_text = "⬇️ %s: %d КБ" % [ver, kb]
 	update_smartbar_ui()
+	if reached_100 and settings_drawer != null:
+		if settings_drawer.is_open:
+			settings_drawer.schedule_rebuild()
+		else:
+			settings_drawer.mark_dirty()
+
+func _cleanup_windows_dpi_compat_layer() -> void:
+	if not OS.has_feature("windows"):
+		return
+	var exe_path: String = OS.get_executable_path().replace("/", "\\")
+	if exe_path == "":
+		return
+	# Удаляем устаревший ключ ~ HIGHDPIAWARE из реестра (записанный в 0.5.11), который переводил окно в System-DPI и вызывал DWM-растяжение на втором мониторе
+	OS.create_process("reg.exe", ["delete", "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", "/v", exe_path, "/f"])
+
+func _probe_model_chat_status_async(tree: SceneTree, v_url: String, tok: String, model_id: String) -> String:
+	if tree == null or tree.root == null:
+		return ""
+	var req: HTTPRequest = HTTPRequest.new()
+	req.timeout = 7.0
+	tree.root.add_child(req)
+	var u_clean: String = v_url.strip_edges().rstrip("/")
+	var ep: String = u_clean + "/chat/completions"
+	var eff_tok: String = tok.strip_edges()
+	if eff_tok == "" and ("opencode.ai" in u_clean.to_lower()):
+		eff_tok = "public"
+	var hdrs: Array[String] = ["Content-Type: application/json", "Accept: application/json"]
+	if eff_tok != "":
+		hdrs.append("Authorization: Bearer " + eff_tok)
+	var body: String = JSON.stringify({
+		"model": model_id,
+		"messages": [{"role": "user", "content": "ok"}],
+		"max_tokens": 1,
+		"stream": false
+	})
+	var err: int = req.request(ep, PackedStringArray(hdrs), HTTPClient.METHOD_POST, body)
+	if err != OK:
+		req.queue_free()
+		return ""
+	var res: Array = await req.request_completed
+	req.queue_free()
+	var r_res: int = int(res[0])
+	var r_code: int = int(res[1])
+	if r_res != HTTPRequest.RESULT_SUCCESS:
+		return ""
+	if r_code >= 200 and r_code < 300:
+		return "ok"
+	if r_code == 429 or r_code == 402:
+		return "limit"
+	if r_code == 401 or r_code == 403 or r_code == 404:
+		return "unavailable"
+	return ""
+
+func _refresh_free_vendors_models_async() -> void:
+	if vendor_manager == null or api == null:
+		return
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return
+	await tree.create_timer(1.2).timeout
+	for vid in ["llm7_free", "pollinations_free", "opencode_free"]:
+		var v: Dictionary = vendor_manager.get_vendor_by_id(vid)
+		if v.is_empty() or not bool(v.get("enabled", false)):
+			continue
+		var v_url: String = str(v.get("base_url", "")).strip_edges()
+		if v_url == "":
+			continue
+		var v_tok: String = str(v.get("auth_token", v.get("api_key", ""))).strip_edges()
+		var probe: ApiClient = ApiClient.new()
+		probe.base_url = v_url
+		probe.provider = str(v.get("protocol", "openai"))
+		probe.auth_token = v_tok
+		var res: Dictionary = await probe.fetch_models(tree)
+		if res.has("models") and res["models"] is Array and (res["models"] as Array).size() > 0:
+			var fetched: Array = res["models"] as Array
+			var merged: Array = VendorManager.merge_known_models(v, fetched)
+			vendor_manager.set_vendor_models(vid, merged)
+			if vid == "llm7_free" or vid == "pollinations_free":
+				for pm in merged:
+					if VendorManager.is_free_model(v, str(pm)):
+						vendor_manager.set_model_status(vid, str(pm), "ok")
+			elif vid == "opencode_free":
+				var test_m: String = "big-pickle" if merged.has("big-pickle") else str(merged[0])
+				var oc_st: String = await _probe_model_chat_status_async(tree, v_url, v_tok, test_m)
+				if oc_st != "":
+					for om in merged:
+						if VendorManager.is_free_model(v, str(om)):
+							vendor_manager.set_model_status(vid, str(om), oc_st)
+					# Если активен opencode_free без ключа и сервер вернул 429 limit, автоматически переключаем на доступный llm7_free (или pollinations_free)
+					if oc_st != "ok" and vendor_manager.active_vendor_id == "opencode_free" and not is_generating:
+						var l7v: Dictionary = vendor_manager.get_vendor_by_id("llm7_free")
+						if not l7v.is_empty():
+							vendor_manager.set_active("llm7_free", "gpt-oss:20b")
+							_on_vendor_applied(l7v, "gpt-oss:20b")
+						else:
+							var pv: Dictionary = vendor_manager.get_vendor_by_id("pollinations_free")
+							if not pv.is_empty():
+								vendor_manager.set_active("pollinations_free", "openai-fast")
+								_on_vendor_applied(pv, "openai-fast")
+			if model_switcher != null and model_switcher.is_open:
+				model_switcher.refresh_list()
+			if vendors_modal != null and vendors_modal.visible:
+				vendors_modal.refresh_list()

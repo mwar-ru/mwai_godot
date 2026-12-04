@@ -397,6 +397,10 @@ func _get_headers(active_provider: String) -> PackedStringArray:
 		"User-Agent: Mozilla/5.0 mwar-AI-Playground/0.5.9"
 	]
 	var tok: String = auth_token.strip_edges()
+	if tok == "" and ("opencode.ai" in base_url.to_lower()):
+		tok = "public"
+	elif tok == "" and ("llm7.io" in base_url.to_lower()):
+		tok = "unused"
 	if tok != "":
 		match active_provider:
 			"anthropic":
@@ -447,6 +451,38 @@ func _ensure_has_user_message(msgs: Array, is_game: bool) -> void:
 			return
 	var fallback_prompt: String = "Выполни инструкцию выше и верни ответ строго в формате JSON." if is_game else "Продолжи."
 	msgs.append({"role": "user", "content": fallback_prompt})
+
+static func _messages_total_chars(msgs: Array) -> int:
+	var total_c: int = 0
+	var total_b: int = 0
+	for m in msgs:
+		if m is Dictionary:
+			var s: String = str((m as Dictionary).get("content", ""))
+			total_c += s.length() + 24
+			total_b += s.to_utf8_buffer().size() + 24
+	return maxi(total_c, int(ceilf(float(total_b) * 0.72)))
+
+func _enforce_pollinations_char_limit(msgs: Array, max_total_chars: int = 11000) -> void:
+	if _messages_total_chars(msgs) <= max_total_chars:
+		return
+	# 1) Сначала сжимаем слишком длинный системный промпт (например, схемы MCP/WebSearch при включённом поиске даже в режиме «Без контекста»)
+	for i in range(msgs.size()):
+		if msgs[i] is Dictionary and str(msgs[i].get("role", "")) == "system":
+			var sc: String = str(msgs[i].get("content", ""))
+			if sc.length() > 2800:
+				msgs[i]["content"] = sc.substr(0, 1900) + "\n...\n" + sc.substr(sc.length() - 800)
+	# 2) Удаляем самые старые промежуточные сообщения истории между первым system и последним user
+	while msgs.size() > 2 and _messages_total_chars(msgs) > max_total_chars:
+		var remove_idx: int = 1 if str(msgs[0].get("role", "")) == "system" else 0
+		if remove_idx >= msgs.size() - 1:
+			break
+		msgs.remove_at(remove_idx)
+	# 3) Если всё ещё больше лимита (очень длинное последнее сообщение пользователя), подрезаем его до безопасного бюджета
+	if _messages_total_chars(msgs) > max_total_chars and msgs.size() > 0:
+		var last_m: Dictionary = msgs[msgs.size() - 1]
+		var lc: String = str(last_m.get("content", ""))
+		if lc.length() > 4800:
+			last_m["content"] = lc.substr(0, 3200) + "\n... [текст сокращён под лимит 16 000 символов бесплатного Pollinations API] ...\n" + lc.substr(lc.length() - 1200)
 
 func _build_gemini_request(effective_msgs: Array, is_game: bool) -> Dictionary:
 	var contents: Array = []
@@ -705,6 +741,12 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	var host_l: String = str(u.get("host", "")).to_lower()
 	var is_local_srv: bool = is_local_host(host_l)
 	var is_zai_host: bool = ("z.ai" in host_l) or ("bigmodel.cn" in host_l)
+	var is_pollinations_host: bool = ("pollinations.ai" in host_l)
+	var is_opencode_host: bool = ("opencode.ai" in host_l)
+	var is_llm7_host: bool = ("llm7.io" in host_l)
+	var req_model_name: String = model_name.strip_edges().trim_prefix("opencode/") if is_opencode_host else model_name.strip_edges()
+	if is_pollinations_host and (auth_token.strip_edges() == "" or auth_token.strip_edges().to_lower() == "public"):
+		_enforce_pollinations_char_limit(effective_msgs, 11000)
 	if req_fast_mode and (active_prov == "ollama" or (is_local_srv and active_prov != "gemini" and active_prov != "anthropic")):
 		var sys_found: bool = false
 		for m in effective_msgs:
@@ -758,12 +800,12 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			if not endpoint.begins_with("/"):
 				endpoint = "/" + endpoint
 			payload_dict = {
-				"model": model_name,
+				"model": req_model_name,
 				"messages": effective_msgs,
 				"stream": true,
 				"temperature": 0.4 if is_game else 0.7
 			}
-			if not is_zai_host:
+			if not is_zai_host and not is_pollinations_host:
 				payload_dict["stream_options"] = {"include_usage": true}
 			if req_fast_mode:
 				if is_zai_host:
@@ -800,7 +842,14 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 				err_body += chunk.get_string_from_utf8()
 			await tree.process_frame
 		client.close()
-		stream_error.emit("HTTP %d от %s: %s" % [response_code, _mask_endpoint(endpoint), err_body.strip_edges()])
+		var clean_err: String = err_body.strip_edges()
+		if is_opencode_host and response_code == 429 and ("FreeUsageLimitError" in clean_err or "Free models work in OpenCode" in clean_err):
+			clean_err += "\n💡 Подсказка: сервер OpenCode Zen ограничил анонимные запросы без персонального ключа. Переключитесь на Pollinations AI (🟢 openai-fast) или укажите бесплатный ключ с https://opencode.ai/auth в «🔌 Провайдеры»."
+		elif is_pollinations_host and (response_code == 402 or response_code == 429) and ("FREE_LIMIT" in clean_err or "45 seconds" in clean_err):
+			clean_err += "\n💡 Подсказка: бесплатный пул Pollinations AI без ключа разрешает 1 ответ в 45 секунд с одного IP. Переключитесь на LLM7 AI (🟢 gpt-oss:20b / mistral-Nemo-Instruct-2407) или укажите бесплатный ключ с https://enter.pollinations.ai в «🔌 Провайдеры»."
+		elif is_llm7_host and (response_code == 429 or response_code == 402):
+			clean_err += "\n💡 Подсказка: достигнут анонимный лимит LLM7 AI или выбрана Pro-модель. Выберите бесплатную модель (gpt-oss:20b / mistral-Nemo-Instruct-2407), переключитесь на Pollinations AI (openai-fast) или получите бесплатный ключ без карты на https://token.llm7.io."
+		stream_error.emit("HTTP %d от %s: %s" % [response_code, _mask_endpoint(endpoint), clean_err])
 		return
 
 	var state: Dictionary = {
@@ -1061,8 +1110,9 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 			endpoint = path_prefix + "/chat/completions"
 			if not endpoint.begins_with("/"):
 				endpoint = "/" + endpoint
+			var bg_model: String = model_name.strip_edges().trim_prefix("opencode/") if ("opencode.ai" in host_l) else model_name.strip_edges()
 			payload = {
-				"model": model_name,
+				"model": bg_model,
 				"messages": effective_msgs,
 				"temperature": 0.5,
 				"stream": true
@@ -1199,6 +1249,7 @@ func fetch_models(tree: SceneTree) -> Dictionary:
 			endpoints_to_try.append(path_prefix + "/models")
 			endpoints_to_try.append(path_prefix + "/v1/models")
 			endpoints_to_try.append("/v1/models")
+			endpoints_to_try.append("/models")
 
 	var response_body: String = ""
 	var response_code: int = 0

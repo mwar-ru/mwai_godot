@@ -330,8 +330,10 @@ func _populate_vendor_dropdown(vid: String, v_url: String, is_active: bool, mode
 		var row: HBoxContainer = HBoxContainer.new()
 		row.add_theme_constant_override("separation", 4)
 
+		var st_m: String = vendor_manager.get_model_status(vid, m_name) if vendor_manager != null else ""
+		var st_ico: String = "🟢 " if st_m == "ok" else ("⏳ " if st_m == "limit" else ("🆓 " if VendorManager.is_free_model_by_id(vid, v_url, m_name) else ""))
 		var pick_btn: Button = Button.new()
-		pick_btn.text = ("✓ " if is_cur else "") + ("🆓 " if VendorManager.is_free_model_by_id(vid, v_url, m_name) else "") + m_name
+		pick_btn.text = ("✓ " if is_cur else "") + st_ico + m_name
 		pick_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		pick_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		pick_btn.clip_text = true
@@ -453,6 +455,28 @@ func refresh_list() -> void:
 		row1.add_child(row1_acts)
 		cv.add_child(row1)
 
+		var limit_hint_txt: String = VendorManager.get_vendor_limit_hint(v_dict)
+		if limit_hint_txt != "":
+			var lim_lbl: RichTextLabel = RichTextLabel.new()
+			lim_lbl.bbcode_enabled = true
+			lim_lbl.fit_content = true
+			lim_lbl.scroll_active = false
+			lim_lbl.selection_enabled = false
+			lim_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			lim_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			lim_lbl.mouse_filter = Control.MOUSE_FILTER_PASS
+			var cap_sz: int = CommonStyle.caption_font_size()
+			lim_lbl.add_theme_font_size_override("normal_font_size", cap_sz)
+			lim_lbl.add_theme_font_size_override("bold_font_size", cap_sz)
+			lim_lbl.add_theme_color_override("default_color", pal["accent"] if is_active else pal["text_muted"])
+			lim_lbl.text = CommonStyle.linkify_user_bbcode(limit_hint_txt)
+			lim_lbl.meta_clicked.connect(func(meta: Variant):
+				var u: String = str(meta).strip_edges()
+				if u != "":
+					OS.shell_open(u)
+			)
+			cv.add_child(lim_lbl)
+
 		# Строка 2: URL + Протокол
 		var row2: BoxContainer = VBoxContainer.new() if is_narrow else HBoxContainer.new()
 		row2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -571,9 +595,8 @@ func refresh_list() -> void:
 		row4.add_child(timeout_box)
 		cv.add_child(row4)
 
-		# Строка 5: Выпадающий список моделей с поиском + блок ТОЛЬКО избранных ниже
-		var models_var: Variant = v_dict.get("models", [])
-		var models_arr: Array = models_var if models_var is Array else []
+		# Строка 5: Выпадающий список моделей с поиском + блок ТОЛЬКО избранных ниже (скрываем модели без обязательного приватного ключа)
+		var models_arr: Array = vendor_manager.get_display_models_for_vendor(v_dict)
 		var favs_host: VBoxContainer = VBoxContainer.new()
 		favs_host.add_theme_constant_override("separation", 5)
 

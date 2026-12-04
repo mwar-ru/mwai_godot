@@ -473,16 +473,251 @@ static func _create_delete_icon_button(entry_idx_or_box: Variant, is_user_msg: b
 	)
 	return btn
 
-const INITIAL_TAIL_COUNT: int = 8
+const INITIAL_TAIL_COUNT: int = 10
+
+static func _get_or_create_mode_box(ui: Dictionary, mode: String) -> VBoxContainer:
+	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
+	if list == null or not is_instance_valid(list):
+		return null
+	if not ui.has("_mode_cards_boxes") or not (ui["_mode_cards_boxes"] is Dictionary):
+		ui["_mode_cards_boxes"] = {}
+	var boxes: Dictionary = ui["_mode_cards_boxes"] as Dictionary
+	var existing: Variant = boxes.get(mode, null)
+	if existing is VBoxContainer and is_instance_valid(existing) and (existing as VBoxContainer).get_parent() == list:
+		return existing as VBoxContainer
+	var box: VBoxContainer = VBoxContainer.new()
+	box.name = "ModeCards_" + mode
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_theme_constant_override("separation", list.get_theme_constant("separation"))
+	list.add_child(box)
+	boxes[mode] = box
+	return box
+
+static func _get_active_cards_box(ui: Dictionary, fallback_mode: String = "") -> VBoxContainer:
+	var mode: String = fallback_mode if fallback_mode != "" else str(ui.get("_active_cards_mode", "chat"))
+	if ui.has("_mode_cards_boxes") and ui["_mode_cards_boxes"] is Dictionary:
+		var boxes: Dictionary = ui["_mode_cards_boxes"] as Dictionary
+		var b: Variant = boxes.get(mode, null)
+		if b is VBoxContainer and is_instance_valid(b):
+			return b as VBoxContainer
+	return ui.get("messages_list", null) as VBoxContainer
+
+static func _card_list_y(card: Control, list: VBoxContainer) -> float:
+	if card == null or not is_instance_valid(card):
+		return 0.0
+	var p: Node = card.get_parent()
+	if p == list:
+		return card.position.y
+	if p is Control and p.get_parent() == list:
+		return (p as Control).position.y + card.position.y
+	return card.position.y
+
+static func invalidate_mode_cache(ui: Dictionary, mode: String = "") -> void:
+	if not ui.has("_mode_feed_cache") or not (ui["_mode_feed_cache"] is Dictionary):
+		return
+	var cache: Dictionary = ui["_mode_feed_cache"] as Dictionary
+	if mode == "":
+		cache.clear()
+	else:
+		cache.erase(mode)
+
+static func save_active_mode_job(ui: Dictionary, mode: String) -> void:
+	if not ui.has("_mode_feed_cache") or not (ui["_mode_feed_cache"] is Dictionary):
+		return
+	var cache: Dictionary = ui["_mode_feed_cache"] as Dictionary
+	if cache.has(mode) and cache[mode] is Dictionary:
+		var c: Dictionary = cache[mode] as Dictionary
+		if ui.has("_feed_render_job") and ui["_feed_render_job"] is Dictionary:
+			var job: Dictionary = ui["_feed_render_job"] as Dictionary
+			if str(job.get("mode", "")) == mode:
+				c["render_job"] = job
+		else:
+			c.erase("render_job")
+
+static func can_reuse_mode_cache(ui: Dictionary, log_arr: Array, mode: String, font_size: int) -> bool:
+	if not ui.has("messages_list") or not ui.has("_mode_feed_cache") or not (ui["_mode_feed_cache"] is Dictionary):
+		return false
+	var cache: Dictionary = ui["_mode_feed_cache"] as Dictionary
+	if not cache.has(mode) or not (cache[mode] is Dictionary):
+		return false
+	var c: Dictionary = cache[mode] as Dictionary
+	if int(c.get("font_size", -1)) != font_size or bool(c.get("is_dark", false)) != ThemeManager.is_dark():
+		return false
+	if int(c.get("log_size", -1)) != log_arr.size():
+		return false
+	if log_arr.size() > 0:
+		if c.get("last_entry_ref", null) != log_arr[log_arr.size() - 1] or c.get("first_entry_ref", null) != log_arr[0]:
+			return false
+	var boxes: Variant = ui.get("_mode_cards_boxes", null)
+	if not (boxes is Dictionary):
+		return false
+	var box: Variant = (boxes as Dictionary).get(mode, null)
+	var list: VBoxContainer = ui["messages_list"] as VBoxContainer
+	return box is VBoxContainer and is_instance_valid(box) and (box as VBoxContainer).get_parent() == list
+
+static func activate_cached_mode(ui: Dictionary, mode: String) -> void:
+	if not ui.has("messages_list"):
+		return
+	var list: VBoxContainer = ui["messages_list"] as VBoxContainer
+	var top_sp: Control = ui.get("feed_top_spacer", null) as Control
+	var stream_box: RichTextLabel = ui.get("narrative_box", null)
+	var bot_sp: Control = ui.get("feed_bottom_spacer", null) as Control
+	ui.erase("_prepend_lock")
+	_ensure_sort_children_hook(ui)
+	if ui.has("_mode_cards_boxes") and ui["_mode_cards_boxes"] is Dictionary:
+		var boxes: Dictionary = ui["_mode_cards_boxes"] as Dictionary
+		for m_key in boxes.keys():
+			var b_var: Variant = boxes[m_key]
+			if b_var is Control and is_instance_valid(b_var):
+				(b_var as Control).visible = (str(m_key) == mode)
+	ui["_active_cards_mode"] = mode
+	var cache: Dictionary = ui.get("_mode_feed_cache", {}) as Dictionary
+	var c: Dictionary = cache.get(mode, {}) as Dictionary
+	ui["msg_card_refs"] = c.get("card_refs", {})
+	var saved_gen: int = int(c.get("gen", int(ui.get("_feed_render_gen", 0)) + 1))
+	ui["_feed_render_gen"] = saved_gen
+	if c.has("render_job") and c["render_job"] is Dictionary:
+		var rj: Dictionary = c["render_job"] as Dictionary
+		rj["gen"] = saved_gen
+		rj["ready_at_ms"] = Time.get_ticks_msec() + 180
+		ui["_feed_render_job"] = rj
+	else:
+		ui.erase("_feed_render_job")
+	if top_sp != null and top_sp.get_parent() == list:
+		list.move_child(top_sp, 0)
+	if stream_box != null and stream_box.get_parent() == list:
+		list.move_child(stream_box, list.get_child_count() - 1)
+	if bot_sp != null and bot_sp.get_parent() == list:
+		list.move_child(bot_sp, list.get_child_count() - 1)
+	ui["last_user_card"] = null
+	ui["_initial_snap_until_ms"] = Time.get_ticks_msec() + 260
+	smart_scroll(ui)
+
+static func _find_first_visible_card(ui: Dictionary) -> Control:
+	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
+	if sc == null or not is_instance_valid(sc) or list == null or not is_instance_valid(list):
+		return null
+	var top_sp: Control = ui.get("feed_top_spacer", null) as Control
+	var bot_sp: Control = ui.get("feed_bottom_spacer", null) as Control
+	var stream_box: Control = ui.get("narrative_box", null) as Control
+	var top_pad: float = top_sp.custom_minimum_size.y if (top_sp != null and is_instance_valid(top_sp)) else 48.0
+	var view_top_y: float = float(sc.scroll_vertical) + top_pad * 0.65
+	var search_box: VBoxContainer = _get_active_cards_box(ui)
+	if search_box == null or not is_instance_valid(search_box):
+		search_box = list
+	var fallback_card: Control = null
+	for ch in search_box.get_children():
+		if ch == top_sp or ch == bot_sp or ch == stream_box or not (ch is Control):
+			continue
+		var c: Control = ch as Control
+		if not c.visible:
+			continue
+		fallback_card = c
+		var cy: float = _card_list_y(c, list)
+		if cy + c.size.y > view_top_y + 4.0:
+			return c
+	return fallback_card
+
+static func notify_user_scroll(ui: Dictionary) -> void:
+	# Мгновенно отменяем начальную автопрокрутку при любом ручном скролле колесом, свайпом или ползунком
+	ui["_initial_snap_until_ms"] = 0
+	var next_gen: int = int(ui.get("_smart_scroll_gen", 0)) + 1
+	ui["_smart_scroll_gen"] = next_gen
+	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+	if sc != null and is_instance_valid(sc):
+		sc.set_meta("_mw_scroll_gen", next_gen)
+	ui["_user_scrolling_until_ms"] = Time.get_ticks_msec() + 180
+
+static func capture_visible_scroll_anchor(ui: Dictionary) -> Dictionary:
+	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
+	if sc == null or not is_instance_valid(sc) or list == null or not is_instance_valid(list) or not sc.visible:
+		return {}
+	var vbar: VScrollBar = sc.get_v_scroll_bar()
+	var max_s: float = maxf(0.0, list.size.y - sc.size.y)
+	if vbar != null:
+		max_s = maxf(max_s, maxf(0.0, vbar.max_value - vbar.page))
+	var at_bottom: bool = (max_s - float(sc.scroll_vertical)) <= 32.0
+	var card: Control = _find_first_visible_card(ui)
+	var screen_offset: float = 0.0
+	var prev_card_y: float = 0.0
+	if card != null:
+		prev_card_y = _card_list_y(card, list)
+		screen_offset = prev_card_y - float(sc.scroll_vertical)
+	return {
+		"card": card,
+		"prev_card_y": prev_card_y,
+		"screen_offset": screen_offset,
+		"at_bottom": at_bottom,
+		"last_h": list.size.y
+	}
+
+static func apply_visible_scroll_anchor(ui: Dictionary, snap: Dictionary) -> void:
+	if snap.is_empty():
+		return
+	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
+	if sc == null or not is_instance_valid(sc) or list == null or not is_instance_valid(list):
+		return
+	var vbar: VScrollBar = sc.get_v_scroll_bar()
+	var content_h: float = maxf(list.size.y, list.get_combined_minimum_size().y)
+	if vbar != null and content_h > vbar.max_value:
+		vbar.max_value = content_h
+	var max_s: float = maxf(0.0, content_h - sc.size.y)
+	if vbar != null:
+		max_s = maxf(max_s, maxf(0.0, vbar.max_value - vbar.page))
+	if bool(snap.get("at_bottom", false)) and not bool(snap.get("incremental", false)):
+		sc.scroll_vertical = int(roundf(max_s))
+	else:
+		var card_var: Variant = snap.get("card", null)
+		var card: Control = card_var as Control if (card_var is Control and is_instance_valid(card_var)) else null
+		var card_in_list: bool = card != null and (card.get_parent() == list or (card.get_parent() != null and card.get_parent().get_parent() == list))
+		if card_in_list:
+			var cur_cy: float = _card_list_y(card, list)
+			if bool(snap.get("incremental", false)) and snap.has("prev_card_y"):
+				# Инкрементальная дельта-компенсация: сохраняет одновременный ручной скролл пользователя без перетягивания назад!
+				var dy: float = cur_cy - float(snap["prev_card_y"])
+				snap["prev_card_y"] = cur_cy
+				if absf(dy) > 0.5:
+					sc.scroll_vertical = clampi(sc.scroll_vertical + int(roundf(dy)), 0, int(roundf(max_s)))
+			else:
+				var target_s: float = cur_cy - float(snap.get("screen_offset", 0.0))
+				snap["prev_card_y"] = cur_cy
+				sc.scroll_vertical = clampi(int(roundf(target_s)), 0, int(roundf(max_s)))
+		else:
+			var delta_h: float = content_h - float(snap.get("last_h", content_h))
+			snap["last_h"] = content_h
+			if absf(delta_h) > 0.5:
+				sc.scroll_vertical = clampi(int(roundf(float(sc.scroll_vertical) + delta_h)), 0, int(roundf(max_s)))
+	if ui.has("_sync_feed_vbar_cb") and ui["_sync_feed_vbar_cb"] is Callable:
+		(ui["_sync_feed_vbar_cb"] as Callable).call()
 
 static func _ensure_sort_children_hook(ui: Dictionary) -> void:
 	if bool(ui.get("_sort_children_hooked", false)):
 		return
 	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
-	if list == null or not is_instance_valid(list):
+	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
+	if list == null or not is_instance_valid(list) or sc == null or not is_instance_valid(sc):
 		return
 	ui["_sort_children_hooked"] = true
+	# Подписываемся ТОЛЬКО на list.sort_children (в этот момент позиции карточек уже рассчитаны, а vbar.max_value мы расширяем заранее)
 	list.sort_children.connect(func(): NarrativeManager._on_messages_list_sorted(ui))
+	sc.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton:
+			var mb: InputEventMouseButton = ev as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN or mb.pressed:
+				NarrativeManager.notify_user_scroll(ui)
+		elif ev is InputEventScreenDrag or ev is InputEventScreenTouch or ev is InputEventPanGesture:
+			NarrativeManager.notify_user_scroll(ui)
+	)
+	if ui.has("feed_vscrollbar") and ui["feed_vscrollbar"] is VScrollBar:
+		var fvb: VScrollBar = ui["feed_vscrollbar"] as VScrollBar
+		fvb.scrolling.connect(func(): NarrativeManager.notify_user_scroll(ui))
+		fvb.gui_input.connect(func(ev: InputEvent):
+			if ev is InputEventMouseButton or ev is InputEventScreenTouch or ev is InputEventScreenDrag:
+				NarrativeManager.notify_user_scroll(ui)
+		)
 
 static func _on_messages_list_sorted(ui: Dictionary) -> void:
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
@@ -490,29 +725,27 @@ static func _on_messages_list_sorted(ui: Dictionary) -> void:
 	if sc == null or not is_instance_valid(sc) or list == null or not is_instance_valid(list):
 		return
 	var now_ms: int = Time.get_ticks_msec()
-	# 1) Синхронная компенсация высоты в том же кадре ДО отрисовки при фоновой подгрузке старых сообщений сверху
+	# 1) Фиксация позиции чтения при повороте экрана / смене ориентации (0 скачков)
+	if ui.has("_rotation_anchor") and ui["_rotation_anchor"] is Dictionary:
+		var rot_lk: Dictionary = ui["_rotation_anchor"] as Dictionary
+		apply_visible_scroll_anchor(ui, rot_lk)
+		if now_ms >= int(rot_lk.get("until_ms", 0)):
+			ui.erase("_rotation_anchor")
+		return
+	# 2) Синхронная компенсация позиции видимой карточки в том же кадре ДО отрисовки при фоновой подгрузке старых сообщений сверху
 	if ui.has("_prepend_lock") and ui["_prepend_lock"] is Dictionary:
 		var lk: Dictionary = ui["_prepend_lock"] as Dictionary
-		var new_h: float = list.size.y
-		var last_h: float = float(lk.get("last_h", new_h))
-		var delta_h: float = new_h - last_h
-		lk["last_h"] = new_h
-		if delta_h > 0.5:
-			var vbar: VScrollBar = sc.get_v_scroll_bar()
-			var max_s: float = maxf(0.0, new_h - sc.size.y)
-			if vbar != null:
-				max_s = maxf(max_s, maxf(0.0, vbar.max_value - vbar.page))
-			sc.scroll_vertical = clampi(int(roundf(float(sc.scroll_vertical) + delta_h)), 0, int(roundf(max_s)))
-			if ui.has("_sync_feed_vbar_cb") and ui["_sync_feed_vbar_cb"] is Callable:
-				(ui["_sync_feed_vbar_cb"] as Callable).call()
+		apply_visible_scroll_anchor(ui, lk)
+		lk["last_h"] = list.size.y
 		if now_ms >= int(lk.get("until_ms", 0)):
 			ui.erase("_prepend_lock")
 		return
-	# 2) Мгновенная привязка скролла на 0-м кадре при переключении сцен (исключает вспышку верха ленты)
+	# 3) Мгновенная привязка скролла на 0-м кадре при загрузке сцены или росте нижнего спейсера под варианты действий
 	if now_ms < int(ui.get("_initial_snap_until_ms", 0)):
 		var anchor_var: Variant = ui.get("last_user_card", null)
 		var anchor: Control = anchor_var as Control if anchor_var is Control else null
-		_apply_smart_scroll(sc, anchor)
+		var rest_b: float = float(ui.get("_restore_scroll_from_bottom", 0.0))
+		_apply_smart_scroll(sc, anchor, rest_b)
 		if ui.has("_sync_feed_vbar_cb") and ui["_sync_feed_vbar_cb"] is Callable:
 			(ui["_sync_feed_vbar_cb"] as Callable).call()
 
@@ -800,22 +1033,43 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 	var live_u: Control = ui.get("live_stream_user_wrap", null) as Control
 	var live_a: Control = ui.get("live_stream_wrap", null) as Control
 
+	var cards_box: VBoxContainer = _get_or_create_mode_box(ui, current_mode)
+	ui["_active_cards_mode"] = current_mode
+	var mode_boxes: Dictionary = ui.get("_mode_cards_boxes", {}) as Dictionary
+	for m_key in mode_boxes.keys():
+		var b_var: Variant = mode_boxes[m_key]
+		if b_var is Control and is_instance_valid(b_var):
+			(b_var as Control).visible = (str(m_key) == current_mode)
+
+	# Чистим только посторонние осиротевшие узлы в корне list (не трогая кэш-контейнеры других режимов)
 	for child in list.get_children():
-		if child != stream_box and child != top_sp and child != bot_sp and child != live_u and child != live_a:
+		if child == stream_box or child == top_sp or child == bot_sp or child == live_u or child == live_a:
+			continue
+		var is_mode_box: bool = false
+		for b_val in mode_boxes.values():
+			if child == b_val:
+				is_mode_box = true
+				break
+		if not is_mode_box:
+			list.remove_child(child)
 			child.queue_free()
+
+	# Перестраиваем только карточки текущего режима
+	for old_card in cards_box.get_children():
+		cards_box.remove_child(old_card)
+		old_card.queue_free()
 
 	if stream_box != null:
 		stream_box.clear()
 		stream_box.visible = false
 
-	var last_user_card: Control = null
 	var card_refs: Dictionary = {}
 	ui["msg_card_refs"] = card_refs
 
-	# Мгновенный рендер видимого хвоста (последние INITIAL_TAIL_COUNT записей),
-	# а всё, что выше экрана, плавно дорендеривается в фоне через step_background_render()
+	# Мгновенный рендер видимого хвоста (учитываем _restore_tail_count при возврате в сцену с прокрученной лентой)
 	var total: int = log_arr.size()
-	var start_idx: int = maxi(0, total - INITIAL_TAIL_COUNT)
+	var tail_count: int = maxi(INITIAL_TAIL_COUNT, int(ui.get("_restore_tail_count", INITIAL_TAIL_COUNT)))
+	var start_idx: int = maxi(0, total - tail_count)
 
 	for i in range(start_idx, total):
 		var entry_var: Variant = log_arr[i]
@@ -829,12 +1083,12 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 		var uw: Control = built.get("user_wrap", null) as Control
 		var aw: Control = built.get("asst_wrap", null) as Control
 		if uw != null:
-			list.add_child(uw)
-			last_user_card = uw
+			cards_box.add_child(uw)
 		if aw != null:
-			list.add_child(aw)
+			cards_box.add_child(aw)
 
-	ui["last_user_card"] = last_user_card
+	# При загрузке/смене сцены никогда не якоримся к верху карточки вопроса — всегда восстанавливаем позицию от низа или скроллим до самого конца последнего сообщения
+	ui["last_user_card"] = null
 	if top_sp != null and top_sp.get_parent() == list:
 		list.move_child(top_sp, 0)
 	if stream_box != null and stream_box.get_parent() == list:
@@ -842,11 +1096,12 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 	if bot_sp != null and bot_sp.get_parent() == list:
 		list.move_child(bot_sp, list.get_child_count() - 1)
 
-	ui["_initial_snap_until_ms"] = Time.get_ticks_msec() + 140
+	ui["_initial_snap_until_ms"] = Time.get_ticks_msec() + 260
 	smart_scroll(ui)
 
+	var new_job: Variant = null
 	if start_idx > 0:
-		ui["_feed_render_job"] = {
+		new_job = {
 			"gen": gen,
 			"log": log_arr,
 			"next_idx": start_idx - 1,
@@ -860,6 +1115,22 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 			"ready_at_ms": Time.get_ticks_msec() + 180,
 			"cooldown_frames": 0
 		}
+		ui["_feed_render_job"] = new_job
+
+	if not ui.has("_mode_feed_cache") or not (ui["_mode_feed_cache"] is Dictionary):
+		ui["_mode_feed_cache"] = {}
+	var cache_entry: Dictionary = {
+		"log_size": total,
+		"first_entry_ref": log_arr[0] if total > 0 else null,
+		"last_entry_ref": log_arr[total - 1] if total > 0 else null,
+		"font_size": current_font_size,
+		"is_dark": ThemeManager.is_dark(),
+		"card_refs": card_refs,
+		"gen": gen,
+	}
+	if new_job is Dictionary:
+		cache_entry["render_job"] = new_job
+	(ui["_mode_feed_cache"] as Dictionary)[current_mode] = cache_entry
 
 static func step_background_render(ui: Dictionary) -> void:
 	if not ui.has("_feed_render_job"):
@@ -873,8 +1144,8 @@ static func step_background_render(ui: Dictionary) -> void:
 		ui.erase("_feed_render_job")
 		return
 	var now_ms: int = Time.get_ticks_msec()
-	# Не вставляем карточки сверху пока идёт начальная привязка скролла или анимация клавиатуры Android
-	if now_ms < int(job.get("ready_at_ms", 0)) or now_ms < int(ui.get("_kb_anim_lock_until_ms", 0)):
+	# Не вставляем карточки сверху пока идёт начальная привязка скролла, активный жест прокрутки пользователя или анимация клавиатуры Android
+	if now_ms < int(job.get("ready_at_ms", 0)) or now_ms < int(ui.get("_kb_anim_lock_until_ms", 0)) or now_ms < int(ui.get("_user_scrolling_until_ms", 0)):
 		return
 	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
@@ -893,19 +1164,21 @@ static func step_background_render(ui: Dictionary) -> void:
 		return
 
 	_ensure_sort_children_hook(ui)
+	var mode: String = str(job.get("mode", "chat"))
+	var cards_box: VBoxContainer = _get_active_cards_box(ui, mode)
+	if cards_box == null or not is_instance_valid(cards_box):
+		ui.erase("_feed_render_job")
+		return
 	var card_refs: Dictionary = ui.get("msg_card_refs", {})
-	var top_sp: Control = ui.get("feed_top_spacer", null) as Control
-	var insert_at: int = (top_sp.get_index() + 1) if (top_sp != null and top_sp.get_parent() == list) else 0
 
-	# Фиксируем текущую высоту до вставки; _on_messages_list_sorted компенсирует delta_h ДО отрисовки кадра (без скачков и морганий)
-	ui["_prepend_lock"] = {
-		"last_h": list.size.y,
-		"until_ms": now_ms + 90
-	}
+	# Фиксируем экранную координату первой видимой карточки до вставки; sc.sort_children удерживает её на том же пикселе экрана ДО отрисовки кадра
+	var snap_lk: Dictionary = capture_visible_scroll_anchor(ui)
+	snap_lk["incremental"] = true
+	snap_lk["until_ms"] = now_ms + 90
+	ui["_prepend_lock"] = snap_lk
 
 	var t0_us: int = Time.get_ticks_usec()
 	var built_count: int = 0
-	var mode: String = str(job.get("mode", "chat"))
 	var fsz: int = int(job.get("font_size", 16))
 	var cb_th: Callable = job.get("on_toggle_think", Callable())
 	var cb_cp: Callable = job.get("on_copy_text", Callable())
@@ -924,11 +1197,11 @@ static func step_background_render(ui: Dictionary) -> void:
 			var aw: Control = built.get("asst_wrap", null) as Control
 			var uw: Control = built.get("user_wrap", null) as Control
 			if aw != null:
-				list.add_child(aw)
-				list.move_child(aw, insert_at)
+				cards_box.add_child(aw)
+				cards_box.move_child(aw, 0)
 			if uw != null:
-				list.add_child(uw)
-				list.move_child(uw, insert_at)
+				cards_box.add_child(uw)
+				cards_box.move_child(uw, 0)
 			built_count += 1
 		next_idx -= 1
 		if Time.get_ticks_usec() - t0_us >= 2200:
@@ -938,6 +1211,7 @@ static func step_background_render(ui: Dictionary) -> void:
 	job["cooldown_frames"] = 1
 	if next_idx < 0:
 		ui.erase("_feed_render_job")
+	save_active_mode_job(ui, mode)
 
 static func append_entry_cards(ui: Dictionary, log_arr: Array, entry_idx: int, current_mode: String, current_font_size: int, on_toggle_think: Callable, on_copy_text: Callable, on_toggle_context: Callable = Callable(), on_toggle_temp_context: Callable = Callable(), on_delete_message: Callable = Callable()) -> void:
 	ui.erase("_prepend_lock")
@@ -975,6 +1249,14 @@ static func append_entry_cards(ui: Dictionary, log_arr: Array, entry_idx: int, c
 		if old_aw is Node and is_instance_valid(old_aw):
 			(old_aw as Node).queue_free()
 
+	var cards_box: VBoxContainer = _get_or_create_mode_box(ui, current_mode)
+	ui["_active_cards_mode"] = current_mode
+	if ui.has("_mode_cards_boxes") and ui["_mode_cards_boxes"] is Dictionary:
+		var m_boxes: Dictionary = ui["_mode_cards_boxes"] as Dictionary
+		for mk in m_boxes.keys():
+			var bv: Variant = m_boxes[mk]
+			if bv is Control and is_instance_valid(bv):
+				(bv as Control).visible = (str(mk) == current_mode)
 	var built: Dictionary = _build_entry_widgets(
 		e, entry_idx, current_mode, current_font_size,
 		on_toggle_think, on_copy_text, on_toggle_context, on_toggle_temp_context, on_delete_message
@@ -983,12 +1265,23 @@ static func append_entry_cards(ui: Dictionary, log_arr: Array, entry_idx: int, c
 	var uw: Control = built.get("user_wrap", null) as Control
 	var aw: Control = built.get("asst_wrap", null) as Control
 	if uw != null:
-		list.add_child(uw)
-		ui["last_user_card"] = uw
+		cards_box.add_child(uw)
 	if aw != null:
-		list.add_child(aw)
-		if uw == null:
-			ui["last_user_card"] = aw
+		cards_box.add_child(aw)
+	ui["last_user_card"] = null
+	ui["_restore_scroll_from_bottom"] = 0.0
+	if not ui.has("_mode_feed_cache") or not (ui["_mode_feed_cache"] is Dictionary):
+		ui["_mode_feed_cache"] = {}
+	var cur_cache: Dictionary = ui["_mode_feed_cache"] as Dictionary
+	var ce: Dictionary = cur_cache.get(current_mode, {}) as Dictionary
+	ce["log_size"] = log_arr.size()
+	ce["first_entry_ref"] = log_arr[0] if log_arr.size() > 0 else null
+	ce["last_entry_ref"] = log_arr[log_arr.size() - 1] if log_arr.size() > 0 else null
+	ce["font_size"] = current_font_size
+	ce["is_dark"] = ThemeManager.is_dark()
+	ce["card_refs"] = card_refs
+	ce["gen"] = int(ui.get("_feed_render_gen", 1))
+	cur_cache[current_mode] = ce
 
 	if top_sp != null and top_sp.get_parent() == list:
 		list.move_child(top_sp, 0)
@@ -1041,6 +1334,11 @@ static func remove_entry_part_in_place(ui: Dictionary, idx: int, is_user_msg: bo
 					(ib as Dictionary)["i"] = target_k
 			new_refs[target_k] = r_val
 		ui["msg_card_refs"] = new_refs
+		var act_m: String = str(ui.get("_active_cards_mode", ""))
+		if act_m != "" and ui.has("_mode_feed_cache") and ui["_mode_feed_cache"] is Dictionary:
+			var mc: Dictionary = ui["_mode_feed_cache"] as Dictionary
+			if mc.has(act_m):
+				mc.erase(act_m)
 		if ui.has("_feed_render_job") and ui["_feed_render_job"] is Dictionary:
 			var job: Dictionary = ui["_feed_render_job"]
 			if idx <= int(job.get("next_idx", -1)):
@@ -1054,16 +1352,18 @@ static func rebuild_single_entry_in_place(ui: Dictionary, log_arr: Array, idx: i
 	var refs_map: Dictionary = ui["msg_card_refs"]
 	if not refs_map.has(idx) or not (refs_map[idx] is Dictionary):
 		return false
-	var list: VBoxContainer = ui["messages_list"]
 	var old_ref: Dictionary = refs_map[idx]
 	var old_uw: Control = old_ref.get("user_wrap", null) as Control
 	var old_aw: Control = old_ref.get("asst_wrap", null) as Control
+	var host_box: Container = null
 	var anchor_pos: int = -1
-	if old_uw != null and is_instance_valid(old_uw) and old_uw.get_parent() == list:
+	if old_uw != null and is_instance_valid(old_uw) and old_uw.get_parent() is Container:
+		host_box = old_uw.get_parent() as Container
 		anchor_pos = old_uw.get_index()
-	elif old_aw != null and is_instance_valid(old_aw) and old_aw.get_parent() == list:
+	elif old_aw != null and is_instance_valid(old_aw) and old_aw.get_parent() is Container:
+		host_box = old_aw.get_parent() as Container
 		anchor_pos = old_aw.get_index()
-	if anchor_pos < 0:
+	if host_box == null or anchor_pos < 0:
 		return false
 	var built: Dictionary = _build_entry_widgets(
 		log_arr[idx] as Dictionary, idx, current_mode, current_font_size,
@@ -1074,12 +1374,12 @@ static func rebuild_single_entry_in_place(ui: Dictionary, log_arr: Array, idx: i
 	var new_aw: Control = built.get("asst_wrap", null) as Control
 	var cur_pos: int = anchor_pos
 	if new_uw != null:
-		list.add_child(new_uw)
-		list.move_child(new_uw, cur_pos)
+		host_box.add_child(new_uw)
+		host_box.move_child(new_uw, cur_pos)
 		cur_pos += 1
 	if new_aw != null:
-		list.add_child(new_aw)
-		list.move_child(new_aw, cur_pos)
+		host_box.add_child(new_aw)
+		host_box.move_child(new_aw, cur_pos)
 	if old_uw != null and is_instance_valid(old_uw):
 		old_uw.queue_free()
 	if old_aw != null and is_instance_valid(old_aw):
@@ -1250,12 +1550,35 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	)
 	return panel
 
-static func _apply_smart_scroll(sc: ScrollContainer, anchor: Control) -> void:
+static func get_max_scroll(sc: ScrollContainer) -> float:
+	if sc == null or not is_instance_valid(sc):
+		return 0.0
+	var vbar: VScrollBar = sc.get_v_scroll_bar()
+	var content_h: float = 0.0
+	if sc.get_child_count() > 0 and sc.get_child(0) is Control:
+		var lc: Control = sc.get_child(0) as Control
+		content_h = maxf(lc.size.y, lc.get_combined_minimum_size().y)
+	var max_scroll: float = maxf(0.0, content_h - sc.size.y)
+	if vbar != null:
+		max_scroll = maxf(max_scroll, maxf(0.0, vbar.max_value - vbar.page))
+	return max_scroll
+
+static func _apply_smart_scroll(sc: ScrollContainer, anchor: Control, restore_from_bottom: float = 0.0) -> void:
 	if not is_instance_valid(sc):
 		return
 	var vbar: VScrollBar = sc.get_v_scroll_bar()
-	var max_scroll: float = maxf(0.0, vbar.max_value - vbar.page) if vbar != null else 0.0
-	if anchor != null and is_instance_valid(anchor) and anchor.is_visible_in_tree():
+	var content_h: float = 0.0
+	if sc.get_child_count() > 0 and sc.get_child(0) is Control:
+		var lc: Control = sc.get_child(0) as Control
+		content_h = maxf(lc.size.y, lc.get_combined_minimum_size().y)
+	if vbar != null and content_h > vbar.max_value:
+		vbar.max_value = content_h
+	var max_scroll: float = maxf(0.0, content_h - sc.size.y)
+	if vbar != null:
+		max_scroll = maxf(max_scroll, maxf(0.0, vbar.max_value - vbar.page))
+	if restore_from_bottom > 2.0:
+		sc.scroll_vertical = int(roundf(clampf(max_scroll - restore_from_bottom, 0.0, max_scroll)))
+	elif anchor != null and is_instance_valid(anchor) and anchor.is_visible_in_tree():
 		var top_pad: float = 8.0
 		var m_list: Node = anchor.get_parent()
 		if m_list != null and m_list.get_child_count() > 0 and m_list.get_child(0) is Control:
@@ -1264,32 +1587,34 @@ static func _apply_smart_scroll(sc: ScrollContainer, anchor: Control) -> void:
 				top_pad = first_ch.custom_minimum_size.y + 6.0
 		var anchor_top: float = anchor.global_position.y - sc.global_position.y + float(sc.scroll_vertical)
 		var cap_top: float = maxf(0.0, anchor_top - top_pad)
-		sc.scroll_vertical = int(round(minf(max_scroll, cap_top)))
+		sc.scroll_vertical = int(roundf(minf(max_scroll, cap_top)))
 	else:
-		sc.scroll_vertical = int(round(max_scroll))
+		sc.scroll_vertical = int(roundf(max_scroll))
 
-static func _apply_smart_scroll_async(sc: ScrollContainer, anchor: Control) -> void:
-	_apply_smart_scroll(sc, anchor)
+static func _apply_smart_scroll_async(sc: ScrollContainer, anchor: Control, my_gen: int = 0, restore_from_bottom: float = 0.0) -> void:
 	if not is_instance_valid(sc):
 		return
+	if my_gen > 0 and int(sc.get_meta("_mw_scroll_gen", 0)) != my_gen:
+		return
+	_apply_smart_scroll(sc, anchor, restore_from_bottom)
 	var tree: SceneTree = sc.get_tree()
 	if tree == null:
 		return
 	await tree.process_frame
-	_apply_smart_scroll(sc, anchor)
-	if not is_instance_valid(sc):
+	if not is_instance_valid(sc) or (my_gen > 0 and int(sc.get_meta("_mw_scroll_gen", 0)) != my_gen):
 		return
+	_apply_smart_scroll(sc, anchor, restore_from_bottom)
 	await tree.process_frame
-	_apply_smart_scroll(sc, anchor)
-	if not is_instance_valid(sc):
+	if not is_instance_valid(sc) or (my_gen > 0 and int(sc.get_meta("_mw_scroll_gen", 0)) != my_gen):
 		return
-	await tree.create_timer(0.06).timeout
-	_apply_smart_scroll(sc, anchor)
+	_apply_smart_scroll(sc, anchor, restore_from_bottom)
 
 static func smart_scroll_container(sc: ScrollContainer, anchor: Control) -> void:
 	if not is_instance_valid(sc):
 		return
-	_apply_smart_scroll_async(sc, anchor)
+	var next_gen: int = int(sc.get_meta("_mw_scroll_gen", 0)) + 1
+	sc.set_meta("_mw_scroll_gen", next_gen)
+	_apply_smart_scroll_async(sc, anchor, next_gen, 0.0)
 
 static func smart_scroll(ui: Dictionary) -> void:
 	if not ui.has("messages_scroll"):
@@ -1297,9 +1622,13 @@ static func smart_scroll(ui: Dictionary) -> void:
 	var sc: ScrollContainer = ui["messages_scroll"]
 	if not is_instance_valid(sc):
 		return
+	var next_gen: int = int(ui.get("_smart_scroll_gen", 0)) + 1
+	ui["_smart_scroll_gen"] = next_gen
+	sc.set_meta("_mw_scroll_gen", next_gen)
 	var anchor_var: Variant = ui.get("last_user_card", null)
 	var anchor: Control = anchor_var as Control if anchor_var is Control else null
-	smart_scroll_container(sc, anchor)
+	var rest_b: float = float(ui.get("_restore_scroll_from_bottom", 0.0))
+	_apply_smart_scroll_async(sc, anchor, next_gen, rest_b)
 
 static func scroll_to_bottom(ui: Dictionary) -> void:
 	smart_scroll(ui)
