@@ -30,6 +30,8 @@ var _pending_asset_path: String = ""
 var _pending_platform: String = ""
 var _pending_apk_url: String = ""
 var _pending_version: String = ""
+var _last_android_apk_uri: Variant = null
+var _last_android_apk_fname: String = ""
 
 func _log(msg: String) -> void:
 	var logger: Node = get_node_or_null("/root/AppLogger")
@@ -70,7 +72,7 @@ func _process(_delta: float) -> void:
 		emit_signal("download_progress", _dl_http.get_downloaded_bytes(), _dl_http.get_body_size())
 
 func get_current_version() -> String:
-	return str(ProjectSettings.get_setting("application/config/version", "0.5.14")).strip_edges().trim_prefix("v")
+	return str(ProjectSettings.get_setting("application/config/version", "0.5.15")).strip_edges().trim_prefix("v")
 
 static func compare_semver(a: String, b: String) -> int:
 	var pa: Array[int] = _parse_semver(a)
@@ -345,8 +347,20 @@ func download_and_apply_update(info: Dictionary = {}) -> void:
 	OS.shell_open(str(assets.get("macos", html_url)))
 	emit_signal("update_install_started", "Открыта ссылка на скачивание обновления.")
 
+func has_ready_android_apk() -> bool:
+	return OS.has_feature("android") and _last_android_apk_uri != null and _last_android_apk_fname != ""
+
+func retry_android_install() -> void:
+	if _last_android_apk_uri == null:
+		emit_signal("update_install_failed", "Нет готового APK — скачайте обновление заново или через GitHub.")
+		return
+	if not _launch_android_apk_installer(_last_android_apk_uri, _last_android_apk_fname):
+		emit_signal("update_install_failed", "Не удалось открыть системный установщик Android. Попробуйте «🌐 Скачать с GitHub вручную» или откройте «Загрузки/%s»." % _last_android_apk_fname)
+
 func _start_desktop_download(platform: String, url: String, save_path: String) -> void:
 	download_completed_100 = false
+	_last_android_apk_uri = null
+	_last_android_apk_fname = ""
 	_pending_platform = platform
 	_pending_asset_path = ProjectSettings.globalize_path(save_path)
 	_log("скачивание (%s): %s -> %s" % [platform, url, _pending_asset_path])
@@ -366,29 +380,73 @@ func _check_clear_java_exc(step_name: String) -> String:
 		return msg
 	return ""
 
-func _run_android_intent_ui(rt: Object, activity: Variant, intent_obj: Variant, for_result: bool = false) -> bool:
+func _run_android_intent_ui(rt: Object, activity: Variant, intent_obj: Variant, _for_result: bool = false) -> bool:
 	if activity == null or intent_obj == null:
 		return false
 	var launched: Array[bool] = [false]
 	var run_fn: Callable = func():
-		if for_result:
-			# ВАЖНО: в AOSP InstallStart.java (PackageInstaller) метод getCallingPackage() возвращает НЕ-null
-			# ТОЛЬКО при вызове startActivityForResult() БЕЗ флага FLAG_ACTIVITY_NEW_TASK!
-			# Если вызвать обычный startActivity() или поставить FLAG_ACTIVITY_NEW_TASK, getCallingPackage() == null
-			# и системный установщик Android 8+ мгновенно закрывается (finish()) без окна установки и без запроса разрешения.
-			activity.startActivityForResult(intent_obj, 7711)
-		else:
-			activity.startActivity(intent_obj)
-		var ex: String = _check_clear_java_exc("startActivityForResult" if for_result else "startActivity")
+		activity.startActivity(intent_obj)
+		var ex: String = _check_clear_java_exc("startActivity")
 		launched[0] = (ex == "")
 	if rt != null and rt.has_method("createRunnableFromGodotCallable"):
 		var runnable: Variant = rt.call("createRunnableFromGodotCallable", run_fn)
 		if runnable != null:
 			activity.runOnUiThread(runnable)
-			_check_clear_java_exc("runOnUiThread")
-			return true
+			var ui_ex: String = _check_clear_java_exc("runOnUiThread")
+			return ui_ex == ""
 	run_fn.call()
 	return launched[0]
+
+func _launch_android_apk_installer(apk_uri: Variant, fname: String) -> bool:
+	if apk_uri == null or not Engine.has_singleton("AndroidRuntime"):
+		return false
+	var rt: Object = Engine.get_singleton("AndroidRuntime")
+	if rt == null:
+		return false
+	var activity: Variant = rt.call("getActivity")
+	_check_clear_java_exc("launch.getActivity")
+	if activity == null:
+		return false
+	var uri_cls: Variant = JavaClassWrapper.wrap("android.net.Uri")
+	var intent_cls: Variant = JavaClassWrapper.wrap("android.content.Intent")
+	_check_clear_java_exc("launch.wrap")
+	if uri_cls == null or intent_cls == null:
+		return false
+
+	# На Android 8+ (API 26+) проверяем, выдано ли нашему приложению разрешение «Установка неизвестных приложений».
+	# Если разрешения нет — сразу открываем системный переключатель для нашего packageName.
+	var can_install: bool = true
+	var pm: Variant = activity.getPackageManager()
+	_check_clear_java_exc("getPackageManager")
+	if pm != null:
+		var perm_res: Variant = pm.canRequestPackageInstalls()
+		var perm_ex: String = _check_clear_java_exc("canRequestPackageInstalls")
+		if perm_ex == "" and perm_res is bool:
+			can_install = bool(perm_res)
+	if not can_install:
+		var pkg_name: String = str(activity.getPackageName())
+		_check_clear_java_exc("getPackageName")
+		var pkg_uri: Variant = uri_cls.parse("package:" + pkg_name)
+		var perm_intent: Variant = intent_cls.Intent("android.settings.MANAGE_UNKNOWN_APP_SOURCES", pkg_uri)
+		_check_clear_java_exc("MANAGE_UNKNOWN_APP_SOURCES")
+		if perm_intent != null:
+			perm_intent.addFlags(0x10000000) # FLAG_ACTIVITY_NEW_TASK
+			if _run_android_intent_ui(rt, activity, perm_intent, false):
+				_log("открыт экран разрешения MANAGE_UNKNOWN_APP_SOURCES для " + pkg_name)
+				emit_signal("update_install_started", "Включите «Разрешить установку» в открывшихся настройках Android, вернитесь и нажмите «📦 Установить скачанный APK» (файл в «Загрузки/%s»)." % fname)
+				return true
+
+	# Основной совместимый способ на Android 8–15: ACTION_VIEW с MIME application/vnd.android.package-archive
+	# и флагами FLAG_GRANT_READ_URI_PERMISSION (1) | FLAG_ACTIVITY_NEW_TASK (0x10000000).
+	var inst_intent: Variant = intent_cls.Intent("android.intent.action.VIEW")
+	if inst_intent != null:
+		inst_intent.setDataAndType(apk_uri, "application/vnd.android.package-archive")
+		inst_intent.setFlags(0x10000001)
+		if _run_android_intent_ui(rt, activity, inst_intent, false):
+			_log("запущен установщик ACTION_VIEW (0x10000001) для " + fname)
+			emit_signal("update_install_started", "APK скачан (100%%) — открыт системный установщик Android (файл в «Загрузки/%s»). При необходимости нажмите «📦 Установить скачанный APK» или «🌐 Скачать с GitHub вручную»." % fname)
+			return true
+	return false
 
 func _install_android_apk(user_apk_path: String) -> void:
 	var global_apk_path: String = ProjectSettings.globalize_path(user_apk_path)
@@ -509,21 +567,12 @@ func _install_android_apk(user_apk_path: String) -> void:
 								if copied_ok:
 									saved_to_downloads = true
 									saved_fname = fname
+									_last_android_apk_uri = out_uri
+									_last_android_apk_fname = fname
 									_log("APK сохранён в MediaStore.Downloads: " + fname)
-									# Запускаем установщик через startActivityForResult БЕЗ FLAG_ACTIVITY_NEW_TASK (только FLAG_GRANT_READ_URI_PERMISSION = 1),
-									# чтобы PackageInstaller получил наш callingPackage, сам запросил разрешение при необходимости и открыл окно обновления!
-									for act_str in ["android.intent.action.INSTALL_PACKAGE", "android.intent.action.VIEW"]:
-										var inst_intent: Variant = intent_cls.Intent(act_str)
-										if inst_intent != null:
-											inst_intent.setDataAndType(out_uri, "application/vnd.android.package-archive")
-											inst_intent.setFlags(1) # FLAG_GRANT_READ_URI_PERMISSION (БЕЗ FLAG_ACTIVITY_NEW_TASK!)
-											inst_intent.putExtra("android.intent.extra.NOT_UNKNOWN_SOURCE", true)
-											inst_intent.putExtra("android.intent.extra.RETURN_RESULT", true)
-											if _run_android_intent_ui(rt, activity, inst_intent, true):
-												_log("запущен PackageInstaller (%s, startActivityForResult) для %s" % [act_str, fname])
-												emit_signal("update_install_started", "APK скачан (100%%) — открыт системный установщик (файл также сохранён в «Загрузки/%s»)." % fname)
-												return
-									diag_reason = "startActivityForResult failed"
+									if _launch_android_apk_installer(out_uri, fname):
+										return
+									diag_reason = "installer_intent_failed"
 								else:
 									diag_reason = "copy_failed"
 							else:

@@ -399,6 +399,8 @@ func _get_headers(active_provider: String) -> PackedStringArray:
 	var tok: String = auth_token.strip_edges()
 	if tok == "" and ("opencode.ai" in base_url.to_lower()):
 		tok = "public"
+	elif tok == "" and ("llm7.io" in base_url.to_lower()):
+		tok = "unused"
 	if tok != "":
 		match active_provider:
 			"anthropic":
@@ -741,6 +743,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	var is_zai_host: bool = ("z.ai" in host_l) or ("bigmodel.cn" in host_l)
 	var is_pollinations_host: bool = ("pollinations.ai" in host_l)
 	var is_opencode_host: bool = ("opencode.ai" in host_l)
+	var is_llm7_host: bool = ("llm7.io" in host_l)
 	var req_model_name: String = model_name.strip_edges().trim_prefix("opencode/") if is_opencode_host else model_name.strip_edges()
 	if is_pollinations_host and (auth_token.strip_edges() == "" or auth_token.strip_edges().to_lower() == "public"):
 		_enforce_pollinations_char_limit(effective_msgs, 11000)
@@ -843,7 +846,9 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		if is_opencode_host and response_code == 429 and ("FreeUsageLimitError" in clean_err or "Free models work in OpenCode" in clean_err):
 			clean_err += "\n💡 Подсказка: сервер OpenCode Zen ограничил анонимные запросы без персонального ключа. Переключитесь на Pollinations AI (🟢 openai-fast) или укажите бесплатный ключ с https://opencode.ai/auth в «🔌 Провайдеры»."
 		elif is_pollinations_host and (response_code == 402 or response_code == 429) and ("FREE_LIMIT" in clean_err or "45 seconds" in clean_err):
-			clean_err += "\n💡 Подсказка: бесплатный пул Pollinations AI без ключа разрешает 1 ответ в 45 секунд с одного IP. Подождите ~45 сек или укажите бесплатный ключ с https://enter.pollinations.ai в «🔌 Провайдеры»."
+			clean_err += "\n💡 Подсказка: бесплатный пул Pollinations AI без ключа разрешает 1 ответ в 45 секунд с одного IP. Переключитесь на LLM7 AI (🟢 gpt-oss:20b / mistral-Nemo-Instruct-2407) или укажите бесплатный ключ с https://enter.pollinations.ai в «🔌 Провайдеры»."
+		elif is_llm7_host and (response_code == 429 or response_code == 402):
+			clean_err += "\n💡 Подсказка: достигнут анонимный лимит LLM7 AI или выбрана Pro-модель. Выберите бесплатную модель (gpt-oss:20b / mistral-Nemo-Instruct-2407), переключитесь на Pollinations AI (openai-fast) или получите бесплатный ключ без карты на https://token.llm7.io."
 		stream_error.emit("HTTP %d от %s: %s" % [response_code, _mask_endpoint(endpoint), clean_err])
 		return
 

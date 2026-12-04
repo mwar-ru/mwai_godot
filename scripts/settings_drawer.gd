@@ -479,8 +479,12 @@ func build_ui() -> void:
 		var rel_d: Dictionary = cached_rel_var as Dictionary
 		var new_tag: String = str(rel_d.get("tag", rel_d.get("version", "")))
 		var is_dl_100: bool = bool(upd_node.get("download_completed_100"))
+		var has_ready_apk: bool = upd_node != null and upd_node.has_method("has_ready_android_apk") and bool(upd_node.call("has_ready_android_apk"))
 		var install_upd_btn: Button = Button.new()
-		install_upd_btn.text = ("📦 Запустить установщик %s" % new_tag) if is_dl_100 else ("⬇️ Установить %s" % new_tag)
+		if has_ready_apk:
+			install_upd_btn.text = "📦 Установить скачанный APK (%s)" % new_tag
+		else:
+			install_upd_btn.text = ("📦 Запустить установщик %s" % new_tag) if is_dl_100 else ("⬇️ Установить %s" % new_tag)
 		install_upd_btn.custom_minimum_size = Vector2(0, 32)
 		CommonStyle.apply_accent_button_style(install_upd_btn, true, 8, 10, 4)
 		install_upd_btn.pressed.connect(func():

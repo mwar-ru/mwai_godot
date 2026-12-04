@@ -457,11 +457,24 @@ func refresh_list() -> void:
 
 		var limit_hint_txt: String = VendorManager.get_vendor_limit_hint(v_dict)
 		if limit_hint_txt != "":
-			var lim_lbl: Label = Label.new()
-			lim_lbl.text = limit_hint_txt
+			var lim_lbl: RichTextLabel = RichTextLabel.new()
+			lim_lbl.bbcode_enabled = true
+			lim_lbl.fit_content = true
+			lim_lbl.scroll_active = false
+			lim_lbl.selection_enabled = false
 			lim_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			lim_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
-			lim_lbl.add_theme_color_override("font_color", pal["accent"] if is_active else pal["text_muted"])
+			lim_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			lim_lbl.mouse_filter = Control.MOUSE_FILTER_PASS
+			var cap_sz: int = CommonStyle.caption_font_size()
+			lim_lbl.add_theme_font_size_override("normal_font_size", cap_sz)
+			lim_lbl.add_theme_font_size_override("bold_font_size", cap_sz)
+			lim_lbl.add_theme_color_override("default_color", pal["accent"] if is_active else pal["text_muted"])
+			lim_lbl.text = CommonStyle.linkify_user_bbcode(limit_hint_txt)
+			lim_lbl.meta_clicked.connect(func(meta: Variant):
+				var u: String = str(meta).strip_edges()
+				if u != "":
+					OS.shell_open(u)
+			)
 			cv.add_child(lim_lbl)
 
 		# Строка 2: URL + Протокол

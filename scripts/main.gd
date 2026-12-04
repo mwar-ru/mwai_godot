@@ -57,6 +57,7 @@ var _pending_plain_chat: Dictionary = {}
 var _mode_scroll_from_bottom: Dictionary = {}
 var _mode_rendered_count: Dictionary = {}
 var _mode_initialized: bool = false
+var _scene_fade_gen: int = 0
 var _is_compressing_context: bool = false
 var _live_stream_text: String = ""
 var _live_stream_status: String = ""
@@ -2262,16 +2263,50 @@ func _on_web_search_toggled() -> void:
 	_update_web_search_btn_ui()
 	show_toast("🌐 Поиск в сети включён" if web_search_manager.enabled else "🌐 Поиск в сети выключен")
 
+func _play_scene_fade_in(targets: Array) -> void:
+	_scene_fade_gen += 1
+	var my_gen: int = _scene_fade_gen
+	var valid_ctrls: Array[Control] = []
+	for t in targets:
+		if t is Control and is_instance_valid(t) and (t as Control).visible:
+			var c: Control = t as Control
+			CommonStyle._kill_anim_tween(c)
+			c.modulate.a = 0.0
+			valid_ctrls.append(c)
+	if valid_ctrls.is_empty():
+		return
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		for c in valid_ctrls:
+			c.modulate.a = 1.0
+		return
+	await tree.process_frame
+	if my_gen != _scene_fade_gen:
+		for c in valid_ctrls:
+			if is_instance_valid(c) and not c.has_meta("_mw_anim_tw"):
+				c.modulate.a = 1.0
+		return
+	for c in valid_ctrls:
+		if is_instance_valid(c):
+			var tw: Tween = c.create_tween()
+			c.set_meta("_mw_anim_tw", tw)
+			tw.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			tw.tween_property(c, "modulate:a", 1.0, 0.14)
+
 func set_mode(mode: String) -> void:
-	if _mode_initialized and ui.has("messages_scroll"):
-		var sc_prev: ScrollContainer = ui["messages_scroll"] as ScrollContainer
-		if sc_prev != null and is_instance_valid(sc_prev) and sc_prev.visible:
-			var prev_max: float = NarrativeManager.get_max_scroll(sc_prev)
-			var dist_b: float = maxf(0.0, prev_max - float(sc_prev.scroll_vertical))
-			_mode_scroll_from_bottom[story.current_mode] = 0.0 if dist_b <= 24.0 else dist_b
-			var refs_d: Variant = ui.get("msg_card_refs", {})
-			if refs_d is Dictionary and (refs_d as Dictionary).size() > 0:
-				_mode_rendered_count[story.current_mode] = (refs_d as Dictionary).size()
+	var prev_mode: String = story.current_mode
+	var is_switching: bool = _mode_initialized and (prev_mode != mode)
+	if _mode_initialized:
+		NarrativeManager.save_active_mode_job(ui, prev_mode)
+		if ui.has("messages_scroll"):
+			var sc_prev: ScrollContainer = ui["messages_scroll"] as ScrollContainer
+			if sc_prev != null and is_instance_valid(sc_prev) and sc_prev.visible:
+				var prev_max: float = NarrativeManager.get_max_scroll(sc_prev)
+				var dist_b: float = maxf(0.0, prev_max - float(sc_prev.scroll_vertical))
+				_mode_scroll_from_bottom[prev_mode] = 0.0 if dist_b <= 24.0 else dist_b
+				var refs_d: Variant = ui.get("msg_card_refs", {})
+				if refs_d is Dictionary and (refs_d as Dictionary).size() > 0:
+					_mode_rendered_count[prev_mode] = (refs_d as Dictionary).size()
 	_mode_initialized = true
 	if mode != "game" and sandbox_manager != null:
 		sandbox_manager.set_game_focus(false)
@@ -2287,7 +2322,25 @@ func set_mode(mode: String) -> void:
 	_update_no_context_btn_ui()
 	_sync_compress_button_state()
 	update_smartbar_ui()
-	rebuild_narrative()
+	var active_log: Array = story.get_active_log()
+	if is_switching and NarrativeManager.can_reuse_mode_cache(ui, active_log, mode, layout.current_font_size):
+		_kb_anim_lock_until_ms = 0
+		_kb_locked_bottom_y = -1.0
+		ui["_kb_anim_lock_until_ms"] = 0
+		refresh_choices()
+		_sync_feed_spacers()
+		NarrativeManager.activate_cached_mode(ui, mode)
+		call_deferred("_sync_feed_spacers")
+	else:
+		rebuild_narrative()
+	if is_switching:
+		var fade_targets: Array = []
+		for k in ["messages_scroll", "welcome_scroll", "choices_scroll"]:
+			if ui.has(k):
+				fade_targets.append(ui[k])
+		if sandbox_manager != null and sandbox_manager.sandbox_panel != null:
+			fade_targets.append(sandbox_manager.sandbox_panel)
+		_play_scene_fade_in(fade_targets)
 	_trigger_auto_save()
 
 func _rebuild_narrative_preserve_scroll() -> void:
@@ -2671,6 +2724,7 @@ func _apply_theme_to_ui() -> void:
 		update_character_ui()
 		refresh_choices()
 	if story != null and ui.has("narrative_box"):
+		NarrativeManager.invalidate_mode_cache(ui)
 		rebuild_narrative()
 
 func _on_theme_button_pressed() -> void:
@@ -2740,6 +2794,10 @@ func _on_update_available(info: Dictionary) -> void:
 func _on_update_now_pressed() -> void:
 	var updater: Node = get_node_or_null("/root/UpdateManager")
 	if updater == null:
+		return
+	if updater.has_method("has_ready_android_apk") and bool(updater.call("has_ready_android_apk")):
+		if updater.has_method("retry_android_install"):
+			updater.call("retry_android_install")
 		return
 	var info: Dictionary = _pending_update_info
 	if info.is_empty():
@@ -2839,7 +2897,7 @@ func _refresh_free_vendors_models_async() -> void:
 	if tree == null:
 		return
 	await tree.create_timer(1.2).timeout
-	for vid in ["pollinations_free", "opencode_free"]:
+	for vid in ["llm7_free", "pollinations_free", "opencode_free"]:
 		var v: Dictionary = vendor_manager.get_vendor_by_id(vid)
 		if v.is_empty() or not bool(v.get("enabled", false)):
 			continue
@@ -2856,7 +2914,7 @@ func _refresh_free_vendors_models_async() -> void:
 			var fetched: Array = res["models"] as Array
 			var merged: Array = VendorManager.merge_known_models(v, fetched)
 			vendor_manager.set_vendor_models(vid, merged)
-			if vid == "pollinations_free":
+			if vid == "llm7_free" or vid == "pollinations_free":
 				for pm in merged:
 					if VendorManager.is_free_model(v, str(pm)):
 						vendor_manager.set_model_status(vid, str(pm), "ok")
@@ -2867,12 +2925,17 @@ func _refresh_free_vendors_models_async() -> void:
 					for om in merged:
 						if VendorManager.is_free_model(v, str(om)):
 							vendor_manager.set_model_status(vid, str(om), oc_st)
-					# Если активен opencode_free без ключа и сервер вернул 429 limit, автоматически переключаем на доступный pollinations_free
+					# Если активен opencode_free без ключа и сервер вернул 429 limit, автоматически переключаем на доступный llm7_free (или pollinations_free)
 					if oc_st != "ok" and vendor_manager.active_vendor_id == "opencode_free" and not is_generating:
-						var pv: Dictionary = vendor_manager.get_vendor_by_id("pollinations_free")
-						if not pv.is_empty():
-							vendor_manager.set_active("pollinations_free", "openai-fast")
-							_on_vendor_applied(pv, "openai-fast")
+						var l7v: Dictionary = vendor_manager.get_vendor_by_id("llm7_free")
+						if not l7v.is_empty():
+							vendor_manager.set_active("llm7_free", "gpt-oss:20b")
+							_on_vendor_applied(l7v, "gpt-oss:20b")
+						else:
+							var pv: Dictionary = vendor_manager.get_vendor_by_id("pollinations_free")
+							if not pv.is_empty():
+								vendor_manager.set_active("pollinations_free", "openai-fast")
+								_on_vendor_applied(pv, "openai-fast")
 			if model_switcher != null and model_switcher.is_open:
 				model_switcher.refresh_list()
 			if vendors_modal != null and vendors_modal.visible:
