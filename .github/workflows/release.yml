@@ -18,7 +18,7 @@ jobs:
     name: Validate GDScript & Version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Setup Godot
         uses: chickensoft-games/setup-godot@v2
         with:
@@ -43,12 +43,12 @@ jobs:
     needs: [validate-and-prepare]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Sync version from tag
         run: |
           VER="${GITHUB_REF_NAME#v}"
           if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            VER=$(grep -oP 'config/version="\K[^"]+' project.godot || echo "0.5.21")
+            VER=$(grep -oP 'config/version="\K[^"]+' project.godot || echo "0.5.22")
           fi
           echo "Using build version: $VER"
           sed -i "s|^config/version=.*|config/version=\"$VER\"|" project.godot
@@ -71,17 +71,18 @@ jobs:
       - name: Pack ZIP
         run: cd build/windows && zip -r "../../${{ env.APP_NAME }}-windows-${{ github.ref_name }}.zip" .
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-windows
           path: ${{ env.APP_NAME }}-windows-${{ github.ref_name }}.zip
+          retention-days: 7
 
   build-linux:
     name: Build Linux
     needs: [validate-and-prepare]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Sync version from tag
         run: |
           VER="${GITHUB_REF_NAME#v}"
@@ -106,17 +107,18 @@ jobs:
       - name: Pack ZIP
         run: cd build/linux && zip -r "../../${{ env.APP_NAME }}-linux-${{ github.ref_name }}.zip" .
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-linux
           path: ${{ env.APP_NAME }}-linux-${{ github.ref_name }}.zip
+          retention-days: 7
 
   build-android:
     name: Build Android (APK)
     needs: [validate-and-prepare]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Sync version & versionCode from tag
         run: |
           VER="${GITHUB_REF_NAME#v}"
@@ -129,7 +131,7 @@ jobs:
             echo "Android version=$VER versionCode=$VCODE"
           fi
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -145,6 +147,10 @@ jobs:
         run: godot --headless --path . --import --quit
       - name: Configure Android SDK & Persistent Keystore
         env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
+          ANDROID_KEYSTORE_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_KEY_PASSWORD }}
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ANDROID_KEYSTORE_USER: ${{ secrets.ANDROID_KEYSTORE_USER }}
           ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
@@ -155,15 +161,20 @@ jobs:
             printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\n' > "$CFG"
           fi
           sed -i '/^export\/android\/java_sdk_path/d;/^export\/android\/android_sdk_path/d;/^export\/android\/debug_keystore/d' "$CFG"
-          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
-            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$HOME/.android/release.keystore"
-            KS_USER="${ANDROID_KEYSTORE_USER:-mwai_release}"
-            KS_PASS="${ANDROID_KEYSTORE_PASS:-mwai_release_pass}"
+          KS_B64="${ANDROID_KEYSTORE_BASE64:-$ANDROID_KEYSTORE_B64}"
+          KS_USER="${ANDROID_KEYSTORE_ALIAS:-${ANDROID_KEYSTORE_USER:-mwai_release}}"
+          KS_PASS="${ANDROID_KEYSTORE_PASSWORD:-${ANDROID_KEYSTORE_PASS:-}}"
+          if [ -n "$KS_B64" ]; then
+            printf "%s" "$KS_B64" | tr -d "\r\n " | base64 -d > "$HOME/.android/release.keystore"
+            if ! keytool -list -keystore "$HOME/.android/release.keystore" -storepass "$KS_PASS" -alias "$KS_USER" >/dev/null 2>&1; then
+              echo "::error::Android keystore verification failed (check Base64/password/alias secrets)."
+              exit 1
+            fi
             sed -i "s|^keystore/release=.*|keystore/release=\"$HOME/.android/release.keystore\"|" export_presets.cfg
             sed -i "s|^keystore/release_user=.*|keystore/release_user=\"$KS_USER\"|" export_presets.cfg
             sed -i "s|^keystore/release_password=.*|keystore/release_password=\"$KS_PASS\"|" export_presets.cfg
             echo "USE_RELEASE_KEYSTORE=1" >> "$GITHUB_ENV"
-            echo "Using persistent release keystore from ANDROID_KEYSTORE_B64"
+            echo "Verified and configured persistent Android release keystore"
           else
             if [ ! -f ~/.android/debug.keystore ]; then
               keytool -genkeypair -v -keystore ~/.android/debug.keystore \
@@ -172,7 +183,7 @@ jobs:
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
             echo "USE_RELEASE_KEYSTORE=0" >> "$GITHUB_ENV"
-            echo "::notice::ANDROID_KEYSTORE_B64 secret is not set; using ephemeral debug keystore (in-place APK updates require a persistent keystore secret)."
+            echo "::notice::Release keystore secret not set; using ephemeral debug keystore."
           fi
           cat <<EOF >> "$CFG"
           export/android/java_sdk_path = "$JAVA_HOME"
@@ -190,10 +201,11 @@ jobs:
             godot --headless --export-debug "Android" "build/android/${{ env.APP_NAME }}-android-${{ github.ref_name }}.apk"
           fi
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-android
           path: build/android/${{ env.APP_NAME }}-android-${{ github.ref_name }}.apk
+          retention-days: 7
 
   release:
     name: Create GitHub Release
@@ -201,19 +213,64 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Ensure RELEASE_NOTES.md exists
         run: |
           if [ ! -s RELEASE_NOTES.md ]; then
             echo "Release ${{ github.ref_name }}" > RELEASE_NOTES.md
           fi
       - name: Download all builds
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-files
           merge-multiple: true
+      - name: Add stable asset aliases & release-manifest.json
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          WIN_SRC="release-files/${{ env.APP_NAME }}-windows-${TAG}.zip"
+          LIN_SRC="release-files/${{ env.APP_NAME }}-linux-${TAG}.zip"
+          AND_SRC="release-files/${{ env.APP_NAME }}-android-${TAG}.apk"
+          [ -f "$WIN_SRC" ] && cp "$WIN_SRC" "release-files/${{ env.APP_NAME }}-windows.zip"
+          [ -f "$LIN_SRC" ] && cp "$LIN_SRC" "release-files/${{ env.APP_NAME }}-linux.zip"
+          [ -f "$AND_SRC" ] && cp "$AND_SRC" "release-files/${{ env.APP_NAME }}-android.apk"
+          python3 - <<PY
+          import hashlib, json, os, datetime
+          tag = os.environ["GITHUB_REF_NAME"]
+          ver = tag.lstrip("v")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          app = os.environ["APP_NAME"]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          notes = open("RELEASE_NOTES.md", "r", encoding="utf-8").read().strip() if os.path.exists("RELEASE_NOTES.md") else ""
+          def meta(path, fname):
+              if not os.path.exists(path):
+                  return None
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              return {"name": fname, "url": f"{base}/{fname}", "size": os.path.getsize(path), "sha256": h.hexdigest()}
+          assets = {}
+          for plat, fname in [("windows", f"{app}-windows-{tag}.zip"), ("linux", f"{app}-linux-{tag}.zip"), ("android", f"{app}-android-{tag}.apk")]:
+              m = meta(os.path.join("release-files", fname), fname)
+              if m:
+                  assets[plat] = m
+          manifest = {
+              "tag": tag,
+              "tag_name": tag,
+              "version": ver,
+              "name": tag,
+              "published_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "html_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "notes": notes,
+              "assets": assets,
+          }
+          with open("release-files/release-manifest.json", "w", encoding="utf-8") as out:
+              json.dump(manifest, out, ensure_ascii=False, indent=2)
+          PY
       - name: Publish Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: release-files/*
           body_path: RELEASE_NOTES.md

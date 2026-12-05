@@ -9,21 +9,25 @@ signal update_install_started(message: String)
 signal update_install_failed(error_message: String)
 
 const SETTINGS_PATH := "user://update_settings.cfg"
+const GITHUB_MANIFEST_URL := "https://github.com/mwar-ru/mwai_godot/releases/latest/download/release-manifest.json"
 const GITHUB_LATEST_API := "https://api.github.com/repos/mwar-ru/mwai_godot/releases/latest"
 const GITHUB_RELEASES_LIST_API := "https://api.github.com/repos/mwar-ru/mwai_godot/releases?per_page=5"
 const GITHUB_WEB_LATEST := "https://github.com/mwar-ru/mwai_godot/releases/latest"
 const GITHUB_REPO_WEB := "https://github.com/mwar-ru/mwai_godot"
+const AUTO_CHECK_TTL_SEC: int = 21600 # 6 часов между автоматическими фоновыми проверками
 
 var auto_check_updates: bool = true
 var skipped_version: String = ""
 var last_release_info: Dictionary = {}
 var download_completed_100: bool = false
 var last_direct_download_url: String = ""
+var last_auto_check_unix: int = 0
+var rate_limit_until_unix: int = 0
 
 var _api_http: HTTPRequest
 var _dl_http: HTTPRequest
 var _is_manual_check: bool = false
-var _check_stage: int = 0 # 0 = web /releases/latest JSON (no rate limit), 1 = api /latest, 2 = api /releases list
+var _check_stage: int = 0 # 0 = release-manifest.json (no API limit), 1 = web /releases/latest JSON, 2 = api /latest (ETag), 3 = api /releases
 var _cached_etag: String = ""
 var _cached_api_body: String = ""
 var _pending_asset_path: String = ""
@@ -95,7 +99,7 @@ func _process(_delta: float) -> void:
 		emit_signal("download_progress", _dl_http.get_downloaded_bytes(), _dl_http.get_body_size())
 
 func get_current_version() -> String:
-	return str(ProjectSettings.get_setting("application/config/version", "0.5.21")).strip_edges().trim_prefix("v")
+	return str(ProjectSettings.get_setting("application/config/version", "0.5.22")).strip_edges().trim_prefix("v")
 
 static func compare_semver(a: String, b: String) -> int:
 	var pa: Array[int] = _parse_semver(a)
@@ -122,6 +126,7 @@ func set_auto_check(enabled: bool) -> void:
 	auto_check_updates = enabled
 	if enabled and was_disabled:
 		skipped_version = ""
+		last_auto_check_unix = 0
 	_save_prefs()
 	if enabled and was_disabled:
 		check_for_updates(false)
@@ -130,15 +135,15 @@ func skip_version(version_str: String) -> void:
 	skipped_version = version_str.strip_edges().trim_prefix("v")
 	_save_prefs()
 
-func _request_github_api(url: String, is_web_fallback: bool = false) -> void:
+func _request_github_api(url: String, is_web_or_manifest: bool = false) -> void:
 	_api_http.cancel_request()
 	_api_http.max_redirects = 8
 	var hdr_list: Array[String] = [
 		"User-Agent: mwai-godot-updater/" + get_current_version(),
 		"Cache-Control: no-cache",
 	]
-	if is_web_fallback:
-		# github.com/releases/latest с Accept: application/json не расходует лимит api.github.com (60/час по IP)
+	if is_web_or_manifest:
+		# release-manifest.json и github.com/releases/latest не расходуют лимит api.github.com (60/час по IP)
 		hdr_list.append("Accept: application/json")
 	else:
 		hdr_list.append("Accept: application/vnd.github+json")
@@ -152,14 +157,25 @@ func _request_github_api(url: String, is_web_fallback: bool = false) -> void:
 			emit_signal("check_failed", "Не удалось запустить HTTP-запрос (код %d)" % err)
 
 func check_for_updates(manual: bool = false) -> void:
+	var now_unix: int = int(Time.get_unix_time_from_system())
+	if not manual:
+		if rate_limit_until_unix > now_unix:
+			_log("фоновая проверка пропущена до окончания паузы rate-limit (%d сек)" % (rate_limit_until_unix - now_unix))
+			return
+		if last_auto_check_unix > 0 and (now_unix - last_auto_check_unix) < AUTO_CHECK_TTL_SEC:
+			_log("фоновая проверка пропущена по 6ч TTL (прошло %d сек)" % (now_unix - last_auto_check_unix))
+			return
+		last_auto_check_unix = now_unix
+		_save_prefs()
+
 	_is_manual_check = manual
 	if manual:
 		_cached_etag = ""
 		_cached_api_body = ""
 	_check_stage = 0
 	_log("проверка обновлений (manual=%s, current=v%s)..." % [str(manual), get_current_version()])
-	# Стадия 0: сначала идём на github.com/releases/latest (JSON без лимита 60 req/h по IP)
-	_request_github_api(GITHUB_WEB_LATEST, true)
+	# Стадия 0: release-manifest.json через releases/latest/download (без лимита GitHub API)
+	_request_github_api(GITHUB_MANIFEST_URL, true)
 
 static func _extract_header_value(headers: PackedStringArray, key_lower: String) -> String:
 	for h in headers:
@@ -168,7 +184,27 @@ static func _extract_header_value(headers: PackedStringArray, key_lower: String)
 			return h.substr(colon + 1).strip_edges()
 	return ""
 
+func _record_rate_limit(headers: PackedStringArray) -> int:
+	var now_unix: int = int(Time.get_unix_time_from_system())
+	var retry_after: int = int(_extract_header_value(headers, "retry-after"))
+	var reset_unix: int = int(_extract_header_value(headers, "x-ratelimit-reset"))
+	var target: int = now_unix + 900
+	if retry_after > 0:
+		target = now_unix + retry_after
+	elif reset_unix > now_unix:
+		target = reset_unix + 5
+	rate_limit_until_unix = maxi(rate_limit_until_unix, target)
+	_save_prefs()
+	return maxi(1, int(ceil(float(rate_limit_until_unix - now_unix) / 60.0)))
+
 static func _build_fallback_assets(tag: String) -> Dictionary:
+	if tag.strip_edges() == "":
+		var latest_base: String = "%s/releases/latest/download" % GITHUB_REPO_WEB
+		return {
+			"windows": "%s/mwai_godot-windows.zip" % latest_base,
+			"linux": "%s/mwai_godot-linux.zip" % latest_base,
+			"android": "%s/mwai_godot-android.apk" % latest_base,
+		}
 	var base: String = "%s/releases/download/%s" % [GITHUB_REPO_WEB, tag]
 	return {
 		"windows": "%s/mwai_godot-windows-%s.zip" % [base, tag],
@@ -181,32 +217,47 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 	var body_text: String = body.get_string_from_utf8()
 
 	# 304 Not Modified на стадии API — используем кэшированный ответ API
-	if _check_stage == 1 and result == HTTPRequest.RESULT_SUCCESS and response_code == 304 and _cached_api_body != "":
+	if _check_stage == 2 and result == HTTPRequest.RESULT_SUCCESS and response_code == 304 and _cached_api_body != "":
 		body_text = _cached_api_body
 		response_code = 200
 
 	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
 		# Переход к следующей резервной стадии строго через call_deferred, чтобы не поймать ERR_BUSY на HTTPRequest(use_threads=true)
 		if _check_stage == 0:
-			_log("веб-проверка github.com вернула HTTP %d (result=%d) — переключаемся на api.github.com/releases/latest" % [response_code, result])
+			_log("release-manifest.json недоступен (HTTP %d, result=%d) — пробуем github.com/releases/latest" % [response_code, result])
 			_check_stage = 1
+			call_deferred("_request_github_api", GITHUB_WEB_LATEST, true)
+			return
+		if _check_stage == 1:
+			var now_u: int = int(Time.get_unix_time_from_system())
+			if rate_limit_until_unix > now_u:
+				_log("api.github.com на паузе rate-limit — пропускаем переход на stage 2")
+				if _is_manual_check:
+					var wait_m: int = maxi(1, int(ceil(float(rate_limit_until_unix - now_u) / 60.0)))
+					emit_signal("check_failed", "Лимит GitHub API активен (~%d мин.). Откройте %s" % [wait_m, GITHUB_WEB_LATEST])
+				return
+			_log("веб-проверка github.com вернула HTTP %d (result=%d) — переключаемся на api.github.com/releases/latest" % [response_code, result])
+			_check_stage = 2
 			call_deferred("_request_github_api", GITHUB_LATEST_API, false)
 			return
-		if _check_stage == 1 and response_code != 403 and response_code != 429:
+		if response_code == 403 or response_code == 429:
+			var wait_min: int = _record_rate_limit(headers)
+			_log_err("GitHub rate limit HTTP %d (пауза ~%d мин.)" % [response_code, wait_min])
+			if _is_manual_check:
+				emit_signal("check_failed", "Лимит запросов GitHub (HTTP %d). Повторите через ~%d мин. или откройте %s" % [response_code, wait_min, GITHUB_WEB_LATEST])
+			return
+		if _check_stage == 2:
 			_log("переключаемся на резервный список релизов /releases?per_page=5")
-			_check_stage = 2
+			_check_stage = 3
 			call_deferred("_request_github_api", GITHUB_RELEASES_LIST_API, false)
 			return
 		var err_snip: String = body_text.strip_edges().substr(0, 140)
 		_log_err("ошибка проверки обновлений (stage=%d, result=%d, HTTP=%d, body=%s)" % [_check_stage, result, response_code, err_snip])
 		if _is_manual_check:
-			if response_code == 403 or response_code == 429:
-				emit_signal("check_failed", "Лимит запросов GitHub (HTTP %d). Попробуйте через несколько минут." % response_code)
-			else:
-				emit_signal("check_failed", "Ошибка GitHub (HTTP %d, код %d)" % [response_code, result])
+			emit_signal("check_failed", "Ошибка GitHub (HTTP %d, код %d)" % [response_code, result])
 		return
 
-	if _check_stage == 1:
+	if _check_stage == 2:
 		var etag: String = _extract_header_value(headers, "etag")
 		if etag != "":
 			_cached_etag = etag
@@ -222,7 +273,7 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 				if rel_item is Dictionary and not bool((rel_item as Dictionary).get("draft", false)):
 					data = rel_item as Dictionary
 					break
-	elif _check_stage == 0:
+	elif _check_stage == 1:
 		# Если github.com вернул HTML вместо JSON, вытаскиваем тег из ссылки /releases/tag/vX.Y.Z
 		var re_tag: RegEx = RegEx.create_from_string("/mwar-ru/mwai_godot/releases/tag/(v?[0-9]+\\.[0-9]+\\.[0-9]+[^\"'\\s</\\\\]*)")
 		var m_tag: RegExMatch = re_tag.search(body_text)
@@ -236,13 +287,18 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 				"assets": [],
 			}
 
-	if data.is_empty() or str(data.get("tag_name", "")).strip_edges() == "":
+	var parsed_tag: String = str(data.get("tag_name", data.get("tag", ""))).strip_edges()
+	if data.is_empty() or parsed_tag == "":
 		if _check_stage == 0:
 			_check_stage = 1
-			call_deferred("_request_github_api", GITHUB_LATEST_API, false)
+			call_deferred("_request_github_api", GITHUB_WEB_LATEST, true)
 			return
 		if _check_stage == 1:
 			_check_stage = 2
+			call_deferred("_request_github_api", GITHUB_LATEST_API, false)
+			return
+		if _check_stage == 2:
+			_check_stage = 3
 			call_deferred("_request_github_api", GITHUB_RELEASES_LIST_API, false)
 			return
 		_log("релизы не найдены")
@@ -250,7 +306,7 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 			emit_signal("up_to_date", get_current_version())
 		return
 
-	var tag: String = str(data.get("tag_name", "")).strip_edges()
+	var tag: String = parsed_tag
 	var latest: String = tag.trim_prefix("v").trim_prefix("V")
 	var current: String = get_current_version()
 	_log("сравнение версий: latest=%s vs current=%s" % [latest, current])
@@ -272,7 +328,7 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 				continue
 			var item_d: Dictionary = item as Dictionary
 			var aname: String = str(item_d.get("name", "")).to_lower()
-			var url: String = str(item_d.get("browser_download_url", ""))
+			var url: String = str(item_d.get("browser_download_url", item_d.get("url", "")))
 			if url.is_empty():
 				continue
 			if aname.contains("windows") or aname.ends_with(".exe"):
@@ -283,6 +339,16 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 				assets_map["android"] = url
 			elif aname.contains("macos") or aname.ends_with(".dmg"):
 				assets_map["macos"] = url
+	elif assets_var is Dictionary:
+		var ad: Dictionary = assets_var as Dictionary
+		for plat_k in ["windows", "linux", "android", "macos"]:
+			var pv: Variant = ad.get(plat_k, null)
+			if pv is Dictionary:
+				var pu: String = str((pv as Dictionary).get("url", "")).strip_edges()
+				if pu != "":
+					assets_map[plat_k] = pu
+			elif pv is String and str(pv).strip_edges() != "":
+				assets_map[plat_k] = str(pv).strip_edges()
 
 	# Если ответ пришёл с github.com/releases/latest (без массива assets) — подставляем точные URL артефактов релиза
 	if assets_map.is_empty() and tag != "":
@@ -293,7 +359,7 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 		"version": latest,
 		"current_version": current,
 		"name": str(data.get("name", tag)),
-		"notes": str(data.get("body", "")).strip_edges(),
+		"notes": str(data.get("body", data.get("notes", ""))).strip_edges(),
 		"html_url": str(data.get("html_url", "%s/releases/tag/%s" % [GITHUB_REPO_WEB, tag])),
 		"assets": assets_map,
 	}
@@ -764,21 +830,28 @@ func _on_download_completed(result: int, response_code: int, _headers: PackedStr
 			"  \"Extracted OK\" | Add-Content -Path $log -Encoding utf8",
 			"  Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue",
 			"}",
-			"Start-Process -FilePath $exe -WorkingDirectory $dst"
+			"Start-Process -FilePath $exe -WorkingDirectory $dst",
+			"if ($PSCommandPath) { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue }"
 		])
 		var f: FileAccess = FileAccess.open("user://apply_update.ps1", FileAccess.WRITE)
 		if f:
-			f.store_string("\r\n".join(ps_lines) + "\r\n")
+			# UTF-8 BOM для совместимости и с pwsh (PowerShell 7+), и с Windows PowerShell 5.1
+			f.store_buffer(PackedByteArray([0xEF, 0xBB, 0xBF]))
+			f.store_buffer(("\r\n".join(ps_lines) + "\r\n").to_utf8_buffer())
 			f.close()
-			_log("запуск PowerShell обновления: " + script_path)
-			OS.create_process("powershell.exe", PackedStringArray(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script_path]))
-			emit_signal("update_install_started", "Обновление загружено. Перезапускаем приложение…")
-			get_tree().quit()
-			return
+			_log("запуск PowerShell обновления (pwsh-first): " + script_path)
+			var ps_args: PackedStringArray = PackedStringArray(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script_path])
+			var launch_pid: int = OS.create_process("pwsh", ps_args)
+			if launch_pid <= 0:
+				launch_pid = OS.create_process("powershell.exe", ps_args)
+			if launch_pid > 0:
+				emit_signal("update_install_started", "Обновление загружено. Перезапускаем приложение…")
+				get_tree().quit()
+				return
 
 	elif _pending_platform == "linux":
 		var sh_path: String = ProjectSettings.globalize_path("user://apply_update.sh")
-		var sh: String = "#!/bin/sh\nwhile kill -0 %d 2>/dev/null; do sleep 0.3; done\nunzip -o \"%s\" -d \"%s\"\nrm -f \"%s\"\nchmod +x \"%s\"\n\"%s\" &\n" % [pid, _pending_asset_path, app_dir, _pending_asset_path, exe_path, exe_path]
+		var sh: String = "#!/bin/sh\nwhile kill -0 %d 2>/dev/null; do sleep 0.3; done\nunzip -o \"%s\" -d \"%s\"\nrm -f \"%s\"\nchmod +x \"%s\"\n\"%s\" &\nrm -f \"$0\"\n" % [pid, _pending_asset_path, app_dir, _pending_asset_path, exe_path, exe_path]
 		var f: FileAccess = FileAccess.open("user://apply_update.sh", FileAccess.WRITE)
 		if f:
 			f.store_string(sh)
@@ -796,9 +869,13 @@ func _load_prefs() -> void:
 	if cfg.load(SETTINGS_PATH) == OK:
 		auto_check_updates = bool(cfg.get_value("updater", "auto_check", true))
 		skipped_version = str(cfg.get_value("updater", "skipped_version", ""))
+		last_auto_check_unix = int(cfg.get_value("updater", "last_auto_check_unix", 0))
+		rate_limit_until_unix = int(cfg.get_value("updater", "rate_limit_until_unix", 0))
 
 func _save_prefs() -> void:
 	var cfg: ConfigFile = ConfigFile.new()
 	cfg.set_value("updater", "auto_check", auto_check_updates)
 	cfg.set_value("updater", "skipped_version", skipped_version)
+	cfg.set_value("updater", "last_auto_check_unix", last_auto_check_unix)
+	cfg.set_value("updater", "rate_limit_until_unix", rate_limit_until_unix)
 	cfg.save(SETTINGS_PATH)

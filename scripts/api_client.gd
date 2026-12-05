@@ -1,6 +1,8 @@
 class_name ApiClient
 extends RefCounted
 
+const QuestMasterPromptScript = preload("res://scripts/quest/quest_master_prompt.gd")
+
 var base_url: String = "http://localhost:11434/v1"
 var provider: String = "auto"
 var auth_type: String = "auto"
@@ -748,6 +750,9 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	var is_opencode_host: bool = ("opencode.ai" in host_l)
 	var is_llm7_host: bool = ("llm7.io" in host_l)
 	var req_model_name: String = model_name.strip_edges().trim_prefix("opencode/") if is_opencode_host else model_name.strip_edges()
+	if use_json_mode:
+		var is_compact_qm: bool = is_local_srv or (is_pollinations_host and (auth_token.strip_edges() == "" or auth_token.strip_edges().to_lower() == "public"))
+		QuestMasterPromptScript.enhance_game_messages(effective_msgs, is_compact_qm)
 	if is_pollinations_host and (auth_token.strip_edges() == "" or auth_token.strip_edges().to_lower() == "public"):
 		_enforce_pollinations_char_limit(effective_msgs, 11000)
 	if req_fast_mode and (active_prov == "ollama" or (is_local_srv and active_prov != "gemini" and active_prov != "anthropic")):

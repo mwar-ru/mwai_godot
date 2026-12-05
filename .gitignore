@@ -1,29 +1,29 @@
-# Кэш Godot и учётные данные экспорта
+# Godot 4 local cache & generated files
 .godot/
-.import/
-export_credentials.cfg
 *.translation
 
-# Ключи подписи Android (НИКОГДА не заливать!)
-signing/
-*.keystore
-*.jks
-
-# Тяжёлые бинарники и кэш Android-шаблона (если перенесёшь папку android/ в корень)
-android/libs/
-android/build/
-android/.gradle/
-*.aar
-*.jar
-
-# Готовые билды
-builds/
-export/
-*.exe
-*.pck
+# Exported builds & release archives
+build/
+dist/
 *.apk
 *.aab
+*.exe
+*.pck
 *.zip
+*.tar.gz
 
-# Временные файлы редакторов
-*.sublime-workspace
+# Signing keys & local secret backups (NEVER commit)
+*.keystore
+*.jks
+*.p12
+*secrets-backup*.txt
+.env
+.env.local
+
+# OS & editor clutter
+desktop.ini
+Thumbs.db
+.DS_Store
+*.swp
+*.swo
+*.tmp

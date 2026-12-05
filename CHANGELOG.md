@@ -1,0 +1,33 @@
+# Changelog
+
+All notable changes to **mwar's AI Playground** are documented in this file.
+
+## [0.5.22]
+### Added
+- Deep Space Rangers 2-inspired overhaul of the offline Prison quest ("Колония Мацион"): 12 locations (including Shower & Laundry, Underground Club "Яма", and Guard Control Room), **Смекалка** stat, prison status & faction tension, trainable racing cockroach & Colony Championship, contraband crafting (shiv from aluminum spoon, EMP jammer, laser cutter, technician uniform), multi-step dossier investigation, milestone prison events, and 10 unique victory endings.
+- Dedicated Quest Master prompt module (`scripts/quest/quest_master_prompt.gd`) with stronger narrative structure, NPC character voices, meaningful trade-offs, anti-softlock rules, and strict Russian declension inside entity tags.
+- Clean `.gitignore` and `CHANGELOG.md`.
+- Predictable latest-download release assets and `release-manifest.json` with SHA-256 checksums in GitHub Releases.
+
+### Changed
+- Upgraded GitHub Actions release workflow to current Node 24-native major versions (`actions/checkout@v6`, `actions/setup-java@v6`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `softprops/action-gh-release@v3`) with 7-day artifact retention and Android keystore validation.
+- Hardened `UpdateManager` with 6-hour auto-check TTL throttling, `Retry-After` / `X-RateLimit-Reset` handling on HTTP 403/429, `release-manifest.json` support, and `pwsh`-first self-cleaning Windows update script.
+
+## [0.5.21]
+### Changed
+- Enlarged DPI-adaptive startup loading screen typography with live viewport scale synchronization.
+- Replaced full stream-card rebuilds with incremental committed-block rendering, 60 FPS adaptive reveal buffering, status throttling, and UTF-8 carry-buffer decoding in `ApiClient`.
+
+## [0.5.20]
+### Changed
+- Accelerated startup with non-empty chat history via lazy MCP/search cards, scroll-triggered background history loading, cached context stats, and lazy modal initialization.
+- Preserved active Chat mode on launch when Sandbox was previously left open.
+- Always labeled the model and provider on API error cards and improved Android keyboard height detection.
+
+## [0.5.18]
+### Fixed
+- Synchronized `SettingsDrawer` update state immediately on background release detection and prioritized rate-limit-free `github.com/.../releases/latest` checks with deferred fallbacks.
+
+## [0.5.17]
+### Fixed
+- Migrated Android APK self-installer to `androidx.core.content.FileProvider` with ZIP header validation and automatic install continuation after granting `REQUEST_INSTALL_PACKAGES`.
