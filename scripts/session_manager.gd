@@ -17,6 +17,10 @@ signal toast_requested(message: String)
 
 func _init(parent: Control) -> void:
 	parent_control = parent
+
+func _ensure_dialogs() -> void:
+	if file_dialog != null and is_instance_valid(file_dialog):
+		return
 	_build_dialogs()
 
 func _build_dialogs() -> void:
@@ -37,9 +41,11 @@ func _build_dialogs() -> void:
 	parent_control.add_child(session_file_dialog)
 
 func open_quest_picker() -> void:
+	_ensure_dialogs()
 	file_dialog.popup_centered(Vector2(700, 500))
 
 func open_session_picker() -> void:
+	_ensure_dialogs()
 	session_file_dialog.popup_centered(Vector2(700, 500))
 
 func _on_quest_file_selected(path: String) -> void:

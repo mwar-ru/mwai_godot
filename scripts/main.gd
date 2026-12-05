@@ -27,6 +27,18 @@ var is_bg_expanding: bool = false
 var active_pending_task: Dictionary = {}
 var _has_virtual_keyboard: bool = false
 var _last_kb_height: int = 0
+var _kb_probe_until_ms: int = 0
+var _startup_overlay: ColorRect = null
+var _startup_title_lbl: Label = null
+var _startup_status_lbl: Label = null
+var _startup_box: VBoxContainer = null
+var _pending_sandbox_restore_for_game: bool = false
+var _ctx_stats_frame: int = -1
+var _ctx_stats_log_size: int = -1
+var _ctx_stats_cache: Dictionary = {}
+var _cached_temp_on: int = -1
+var _cached_temp_chars: int = -1
+var _cached_temp_tokens: int = 0
 var _current_genre: String = "scifi"
 
 var _pending_update_info: Dictionary = {}
@@ -61,9 +73,15 @@ var _startup_settle_done: bool = false
 var _scene_fade_gen: int = 0
 var _is_compressing_context: bool = false
 var _live_stream_text: String = ""
+var _live_stream_clean_text: String = ""
+var _live_stream_shown_len: int = 0
+var _live_stream_reveal_accum: float = 0.0
 var _live_stream_status: String = ""
 var _live_stream_dirty: bool = false
 var _live_stream_last_render_ms: int = 0
+var _live_thinking_pending: String = ""
+var _live_thinking_flush_ms: int = 0
+var _live_status_accent_cache: int = -1
 var _resize_cooldown_until_ms: int = 0
 
 func _log_step(msg: String) -> void:
@@ -92,16 +110,120 @@ func _stamp_latest_log_entry(user_ts: String = "") -> void:
 			last_d["timestamp"] = _format_now_timestamp()
 		if user_ts != "" and str(last_d.get("user_timestamp", "")).strip_edges() == "":
 			last_d["user_timestamp"] = user_ts
+		if api != null:
+			if str(last_d.get("model", "")).strip_edges() == "":
+				last_d["model"] = api.model_name
+			if str(last_d.get("address", "")).strip_edges() == "":
+				last_d["address"] = api.base_url
+
+func _compute_startup_font_mult() -> float:
+	var win: Window = get_window()
+	var win_scale: float = win.content_scale_factor if win != null else 1.0
+	if win_scale < 0.25:
+		win_scale = 1.0
+	var scr: int = DisplayServer.window_get_current_screen()
+	var scr_sz: Vector2i = DisplayServer.screen_get_size(scr)
+	var dpi: float = float(DisplayServer.screen_get_dpi(scr))
+	var os_scale: float = DisplayServer.screen_get_scale(scr)
+	var is_touch_os: bool = OS.has_feature("android") or OS.has_feature("ios") or OS.get_name() == "Android" or OS.get_name() == "iOS"
+	var target_density: float = 1.0
+	if is_touch_os:
+		var short_side: float = float(mini(scr_sz.x, scr_sz.y)) if (scr_sz.x > 0 and scr_sz.y > 0) else 1080.0
+		var width_mult: float = clampf(short_side / 400.0, 1.25, 3.8)
+		var dpi_mult: float = clampf(dpi / 160.0, 1.25, 3.8) if dpi > 80.0 else width_mult
+		target_density = lerpf(width_mult, dpi_mult, 0.35)
+	else:
+		var dpi_mult_d: float = clampf(dpi / 96.0, 1.0, 2.5) if dpi > 60.0 else 1.0
+		target_density = maxf(os_scale if os_scale >= 1.0 else 1.0, dpi_mult_d)
+	return clampf(target_density / win_scale, 1.0, 3.8)
+
+func _update_startup_overlay_scale() -> void:
+	if _startup_overlay == null or not is_instance_valid(_startup_overlay):
+		return
+	var mult: float = _compute_startup_font_mult()
+	var title_sz: int = clampi(int(roundf(34.0 * mult)), 28, 128)
+	var status_sz: int = clampi(int(roundf(23.0 * mult)), 19, 86)
+	var sep_px: int = clampi(int(roundf(16.0 * mult)), 12, 56)
+	if _startup_box != null and is_instance_valid(_startup_box):
+		_startup_box.add_theme_constant_override("separation", sep_px)
+		var p_node: Node = _startup_box.get_parent()
+		if p_node is MarginContainer:
+			var pad_x: int = clampi(int(roundf(28.0 * mult)), 24, 120)
+			(p_node as MarginContainer).add_theme_constant_override("margin_left", pad_x)
+			(p_node as MarginContainer).add_theme_constant_override("margin_right", pad_x)
+	if _startup_title_lbl != null and is_instance_valid(_startup_title_lbl):
+		_startup_title_lbl.add_theme_font_size_override("font_size", title_sz)
+	if _startup_status_lbl != null and is_instance_valid(_startup_status_lbl):
+		_startup_status_lbl.add_theme_font_size_override("font_size", status_sz)
+
+func _build_startup_overlay() -> void:
+	if _startup_overlay != null and is_instance_valid(_startup_overlay):
+		return
+	_startup_overlay = ColorRect.new()
+	_startup_overlay.color = Color("#12161f")
+	_startup_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_startup_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_startup_overlay.z_index = 4096
+	add_child(_startup_overlay)
+	var margin: MarginContainer = MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_startup_overlay.add_child(margin)
+	_startup_box = VBoxContainer.new()
+	_startup_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_startup_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_startup_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	margin.add_child(_startup_box)
+	_startup_title_lbl = Label.new()
+	_startup_title_lbl.text = "⚡ mwar's AI Playground"
+	_startup_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_startup_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_startup_title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_startup_title_lbl.add_theme_color_override("font_color", Color("#f8fafc"))
+	_startup_box.add_child(_startup_title_lbl)
+	_startup_status_lbl = Label.new()
+	_startup_status_lbl.text = "Запуск и подготовка интерфейса..."
+	_startup_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_startup_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_startup_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_startup_status_lbl.add_theme_color_override("font_color", Color("#cbd5e1"))
+	_startup_box.add_child(_startup_status_lbl)
+	_update_startup_overlay_scale()
+
+func _set_startup_progress(status_text: String) -> void:
+	if _startup_status_lbl != null and is_instance_valid(_startup_status_lbl):
+		_startup_status_lbl.text = status_text
+
+func _hide_startup_overlay() -> void:
+	if _startup_overlay == null or not is_instance_valid(_startup_overlay):
+		return
+	var ov: ColorRect = _startup_overlay
+	_startup_overlay = null
+	_startup_title_lbl = null
+	_startup_status_lbl = null
+	_startup_box = null
+	ov.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var tw: Tween = create_tween()
+	tw.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_property(ov, "modulate:a", 0.0, 0.16)
+	tw.tween_callback(ov.queue_free)
 
 func _ready() -> void:
 	_log_step("Main._ready: старт инициализации")
-	_has_virtual_keyboard = DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD)
+	_has_virtual_keyboard = DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD) or OS.has_feature("android") or OS.has_feature("ios")
 	get_tree().set_quit_on_go_back(false)
 	if OS.has_feature("android") or OS.has_feature("ios"):
 		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR)
 	get_window().snap_2d_transforms_to_pixel = true
 	get_window().snap_2d_vertices_to_pixel = false
 	_cleanup_windows_dpi_compat_layer()
+	_build_startup_overlay()
+	call_deferred("_finish_startup_async")
+
+func _finish_startup_async() -> void:
+	var tree: SceneTree = get_tree()
+	if tree != null:
+		await tree.process_frame
+	_set_startup_progress("Инициализация модулей и темы...")
 	api = ApiClient.new()
 	quest = QuestEngine.new()
 	story = StoryController.new(quest, api)
@@ -112,6 +234,9 @@ func _ready() -> void:
 	_apply_window_icon()
 	ThemeManager.load_prefs()
 	theme = CommonStyle.create_base_theme()
+	if tree != null:
+		await tree.process_frame
+	_set_startup_progress("Построение сцены...")
 
 	ui = UIBuilder.build(self)
 	_log_step("Main._ready: UIBuilder.build завершён")
@@ -261,6 +386,9 @@ func _ready() -> void:
 	var initial_mode: String = "chat"
 	var pending_to_resume: Dictionary = {}
 	var restore_sandbox_on_start: bool = false
+	if tree != null:
+		await tree.process_frame
+	_set_startup_progress("Восстановление сессии и истории...")
 
 	if session_manager.has_auto_save():
 		var saved_data: Dictionary = session_manager.load_auto_save()
@@ -273,16 +401,23 @@ func _ready() -> void:
 
 	# Сначала применяем точные размеры вьюпорта/шрифтов/спейсеров, и ТОЛЬКО ПОТОМ рендерим сцену и выставляем сохранённый скролл
 	_apply_viewport_resize_now(true)
-	set_mode(initial_mode)
+	_pending_sandbox_restore_for_game = false
+	if restore_sandbox_on_start and sandbox_manager != null and sandbox_manager.has_last_state():
+		if initial_mode == "game":
+			set_mode("game")
+			if sandbox_manager.restore_last_state():
+				layout.apply_mode_visibility("game", is_generating, quest.is_game_active, true)
+				_sync_relief_background()
+				update_smartbar_ui()
+		else:
+			_pending_sandbox_restore_for_game = true
+			set_mode(initial_mode)
+	else:
+		set_mode(initial_mode)
 	ui["_initial_snap_until_ms"] = Time.get_ticks_msec() + 650
 	if ui.has("_feed_render_job") and ui["_feed_render_job"] is Dictionary:
 		(ui["_feed_render_job"] as Dictionary)["ready_at_ms"] = Time.get_ticks_msec() + 450
-	if restore_sandbox_on_start and sandbox_manager != null and sandbox_manager.has_last_state():
-		story.current_mode = "game"
-		if sandbox_manager.restore_last_state():
-			layout.apply_mode_visibility("game", is_generating, quest.is_game_active, true)
-			_sync_relief_background()
-			update_smartbar_ui()
+	_hide_startup_overlay()
 	get_tree().create_timer(0.75).timeout.connect(func(): _startup_settle_done = true)
 	call_deferred("_refresh_free_vendors_models_async")
 	_log_step("Main._ready: инициализация успешно завершена (mode=%s, sandbox=%s)" % [initial_mode, str(restore_sandbox_on_start)])
@@ -297,6 +432,8 @@ func _bind_events() -> void:
 	api.stream_finished.connect(_on_stream_finished)
 	api.stream_error.connect(_on_stream_error)
 	get_viewport().size_changed.connect(_schedule_viewport_resize.bind(false))
+	if get_viewport().has_signal("gui_focus_changed"):
+		get_viewport().gui_focus_changed.connect(_on_viewport_focus_changed)
 
 	story.ui_update_requested.connect(func(): update_smartbar_ui(); rebuild_narrative(); _trigger_auto_save())
 	story.story_entry_added.connect(func(): append_latest_narrative_entry(); _trigger_auto_save())
@@ -543,10 +680,40 @@ func _notification(what: int) -> void:
 		if not _is_applying_resize:
 			_schedule_viewport_resize(true)
 
+func _has_text_input_focus() -> bool:
+	var vp: Viewport = get_viewport()
+	if vp == null:
+		return false
+	var fc: Control = vp.gui_get_focus_owner()
+	return fc != null and (fc is TextEdit or fc is LineEdit or fc is CodeEdit)
+
+func _kick_android_keyboard_probe() -> void:
+	if not _has_virtual_keyboard:
+		return
+	_kb_probe_until_ms = maxi(_kb_probe_until_ms, Time.get_ticks_msec() + 1800)
+	var h_now: int = _poll_virtual_keyboard_height(true)
+	if h_now != _last_kb_height:
+		_last_kb_height = h_now
+		_update_root_margins()
+		_reposition_open_overlays()
+
+func _on_viewport_focus_changed(ctrl: Control) -> void:
+	if not _has_virtual_keyboard:
+		return
+	if ctrl != null and (ctrl is TextEdit or ctrl is LineEdit or ctrl is CodeEdit):
+		_kick_android_keyboard_probe()
+	else:
+		_kb_probe_until_ms = maxi(_kb_probe_until_ms, Time.get_ticks_msec() + 900)
+
+func _poll_virtual_keyboard_height(force_probe: bool = false) -> int:
+	var now_ms: int = Time.get_ticks_msec()
+	var should_probe: bool = force_probe or (now_ms < _kb_probe_until_ms) or _has_text_input_focus() or (_last_kb_height > 0)
+	return CommonStyle.get_virtual_keyboard_height_px(should_probe, force_probe)
+
 func _process(delta: float) -> void:
 	# На мобильных обновляем отступ под экранную клавиатуру и сдвигаем открытые модалки/меню выше клавиатуры
 	if _has_virtual_keyboard:
-		var kb_h: int = DisplayServer.virtual_keyboard_get_height()
+		var kb_h: int = _poll_virtual_keyboard_height(false)
 		if kb_h != _last_kb_height:
 			_last_kb_height = kb_h
 			_update_root_margins()
@@ -584,12 +751,33 @@ func _process(delta: float) -> void:
 
 	NarrativeManager.step_background_render(ui)
 
-	if _live_stream_dirty:
-		var now_ms: int = Time.get_ticks_msec()
-		if now_ms - _live_stream_last_render_ms >= 70:
+	if _live_thinking_pending != "":
+		var now_t_ms: int = Time.get_ticks_msec()
+		if _live_thinking_flush_ms == 0 or now_t_ms - _live_thinking_flush_ms >= 35:
+			_live_thinking_flush_ms = now_t_ms
+			if ui.has("live_thinking_toggle_btn") and is_instance_valid(ui["live_thinking_toggle_btn"]):
+				ui["live_thinking_toggle_btn"].visible = true
+			if ui.has("live_thinking_box") and is_instance_valid(ui["live_thinking_box"]):
+				(ui["live_thinking_box"] as RichTextLabel).append_text(_live_thinking_pending)
+			_live_thinking_pending = ""
+
+	if _live_stream_clean_text != "" and ui.has("live_stream_body"):
+		if _live_stream_shown_len > _live_stream_clean_text.length():
+			_live_stream_shown_len = _live_stream_clean_text.length()
+			_live_stream_dirty = true
+		var backlog: int = _live_stream_clean_text.length() - _live_stream_shown_len
+		if backlog > 0:
+			var rate: float = 70.0 + float(backlog) * 7.5
+			_live_stream_reveal_accum += clampf(delta, 0.004, 0.05) * rate
+			var step: int = int(floorf(_live_stream_reveal_accum))
+			if step > 0:
+				_live_stream_reveal_accum -= float(step)
+				_live_stream_shown_len = mini(_live_stream_clean_text.length(), _live_stream_shown_len + step)
+				_live_stream_dirty = true
+		if _live_stream_dirty:
 			_live_stream_dirty = false
-			_live_stream_last_render_ms = now_ms
-			NarrativeManager.update_live_stream_card(ui, _live_stream_text, _live_stream_status, layout.current_font_size, func(_txt: String): show_toast("📋 Код скопирован"))
+			NarrativeManager.update_live_stream_card(ui, _live_stream_clean_text.substr(0, _live_stream_shown_len), _live_stream_status, layout.current_font_size, Callable(self, "_on_live_code_copied"), true)
+		NarrativeManager.pin_live_stream_bottom_if_needed(ui)
 
 	if is_generating or is_bg_expanding:
 		var pulse = 0.45 + 0.55 * (0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.006))
@@ -924,6 +1112,10 @@ func _on_input_text_changed() -> void:
 		call_deferred("_sync_feed_spacers")
 
 func _on_input_gui_input(event: InputEvent) -> void:
+	if _has_virtual_keyboard and CommonStyle.is_press_event(event):
+		_kick_android_keyboard_probe()
+		if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD) and ui.has("input_text_edit"):
+			DisplayServer.virtual_keyboard_show((ui["input_text_edit"] as TextEdit).text)
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_ENTER or event.keycode == KEY_KP_ENTER:
 			# Enter всегда переносит строку (чинит вставку многострочного текста на мобильных); на ПК отправка по Ctrl+Enter / Cmd+Enter
@@ -1198,14 +1390,30 @@ func _on_stream_error(msg: String) -> void:
 	var err_ts: String = str(pc_copy.get("user_ts", _pending_user_timestamp)).strip_edges()
 	var err_no_ctx: bool = bool(pc_copy.get("no_context", no_context_mode))
 	var err_tmp_ctx: bool = bool(pc_copy.get("temp_context", temp_context_mode))
+	var interrupted_snap: Dictionary = {}
 	if mcp_agent != null:
+		if mcp_agent.has_method("export_interrupted_snapshot"):
+			interrupted_snap = mcp_agent.export_interrupted_snapshot()
 		if err_action == "" and mcp_agent.has_method("get_pending_user_text"):
 			err_action = str(mcp_agent.call("get_pending_user_text")).strip_edges()
 		if err_ts == "" and mcp_agent.has_method("get_pending_user_timestamp"):
 			err_ts = str(mcp_agent.call("get_pending_user_timestamp")).strip_edges()
 		mcp_agent.on_stream_error()
 	if err_action == "":
-		err_action = story.pending_user_action.strip_edges()
+		err_action = str(interrupted_snap.get("user_text", story.pending_user_action)).strip_edges()
+	if err_ts == "":
+		err_ts = str(interrupted_snap.get("user_timestamp", "")).strip_edges()
+	var partial_text: String = _live_stream_text.strip_edges()
+	var partial_think: String = (ui["live_thinking_box"] as RichTextLabel).get_parsed_text().strip_edges() if (ui.has("live_thinking_box") and ui["live_thinking_box"] is RichTextLabel) else ""
+	if _live_thinking_pending.strip_edges() != "":
+		partial_think = (partial_think + _live_thinking_pending).strip_edges()
+	if partial_text == "" and interrupted_snap.has("partial_narrative"):
+		partial_text = str(interrupted_snap.get("partial_narrative", "")).strip_edges()
+	if partial_think == "" and interrupted_snap.has("thinking"):
+		partial_think = str(interrupted_snap.get("thinking", "")).strip_edges()
+	var interrupted_mcp_calls: Array = []
+	if interrupted_snap.has("mcp_calls") and interrupted_snap["mcp_calls"] is Array:
+		interrupted_mcp_calls = (interrupted_snap["mcp_calls"] as Array).duplicate(true)
 	clear_live_stream()
 
 	if sandbox_manager and sandbox_manager.is_generating_game:
@@ -1214,10 +1422,14 @@ func _on_stream_error(msg: String) -> void:
 		return
 
 	if story.current_mode == "chat":
+		var err_block: String = "[color=#f87171]❌ Ошибка обращения к модели:\n" + msg + "[/color]"
+		var combined_nar: String = (partial_text + "\n\n[color=#fbbf24]⚠️ Ответ прерван:[/color]\n" + err_block) if partial_text != "" else err_block
 		var err_entry: Dictionary = {
 			"action": err_action,
 			"user_timestamp": err_ts if err_ts != "" else _format_now_timestamp(),
-			"narrative": "[color=#f87171]❌ Ошибка обращения к модели:\n" + msg + "[/color]",
+			"narrative": combined_nar,
+			"thinking": partial_think,
+			"mcp_calls": interrupted_mcp_calls,
 			"timestamp": _format_now_timestamp(),
 			"model": api.model_name if api != null else "",
 			"address": api.base_url if api != null else "",
@@ -1227,6 +1439,7 @@ func _on_stream_error(msg: String) -> void:
 			"assistant_temp_context": false
 		}
 		story.chat_story_log.append(err_entry)
+		_ctx_stats_frame = -1
 		_pending_user_timestamp = ""
 		story.pending_user_action = ""
 		if not err_no_ctx and not err_tmp_ctx:
@@ -1237,7 +1450,9 @@ func _on_stream_error(msg: String) -> void:
 		_trigger_auto_save()
 		return
 
-	story.add_story_entry(err_action, "[color=#f87171]❌ Ошибка обращения к модели:\n" + msg + "[/color]")
+	var game_err_block: String = "[color=#f87171]❌ Ошибка обращения к модели:\n" + msg + "[/color]"
+	var game_combined: String = (partial_text + "\n\n[color=#fbbf24]⚠️ Ответ прерван:[/color]\n" + game_err_block) if partial_text != "" else game_err_block
+	story.add_story_entry(err_action, game_combined)
 	_stamp_latest_log_entry(_pending_user_timestamp)
 	_pending_user_timestamp = ""
 	story.pending_user_action = ""
@@ -1690,7 +1905,7 @@ func _update_root_margins() -> void:
 		top_m = clampi(safe_top_px, 28, 56) if safe_top_px > 6 else 30
 	var bot_m: int = 6
 	if _has_virtual_keyboard:
-		var kb_h: int = DisplayServer.virtual_keyboard_get_height()
+		var kb_h: int = maxi(_last_kb_height, CommonStyle.get_virtual_keyboard_height_px(false, false))
 		if kb_h > 0:
 			bot_m = int(ceilf(float(kb_h) / scale_f)) + 4
 	# Для сквозной прокрутки ленты под верхним/нижним баром убираем верхний/нижний margin у root_margin (кроме клавиатуры)
@@ -1949,6 +2164,8 @@ func _apply_viewport_resize_now(force: bool = false) -> void:
 	_is_applying_resize = true
 	_last_win_size = cur_sz
 	layout.update_layout(story.current_mode, quest.is_game_active, is_generating, quest, settings_drawer, _request_rebuild_narrative)
+	if _startup_overlay != null and is_instance_valid(_startup_overlay):
+		_update_startup_overlay_scale()
 	_on_input_text_changed()
 	call_deferred("_on_input_text_changed")
 	_update_root_margins()
@@ -2015,6 +2232,10 @@ func _on_theme_mode_selected(mode: int) -> void:
 func _set_live_status_color(is_accent: bool) -> void:
 	if not ui.has("live_status_label"):
 		return
+	var cache_k: int = (2 if ThemeManager.is_dark() else 0) + (1 if is_accent else 0)
+	if _live_status_accent_cache == cache_k:
+		return
+	_live_status_accent_cache = cache_k
 	var lbl: Label = ui["live_status_label"]
 	var pal: Dictionary = ThemeManager.get_palette()
 	lbl.modulate = Color(1.0, 1.0, 1.0, lbl.modulate.a)
@@ -2169,9 +2390,14 @@ func _on_temp_context_toggled() -> void:
 	show_toast("⏳ Временный контекст включён" if temp_context_mode else "✓ Обычный контекст активен")
 
 func _count_context_stats() -> Dictionary:
+	var cur_frame: int = Engine.get_process_frames()
+	var log_sz: int = story.chat_story_log.size() if story != null else 0
+	if cur_frame == _ctx_stats_frame and log_sz == _ctx_stats_log_size and not _ctx_stats_cache.is_empty():
+		return _ctx_stats_cache
 	var total_msgs: int = 0
 	var main_on: int = 0
 	var temp_on: int = 0
+	var temp_chars: int = 0
 	var temp_msgs: Array = []
 	for entry_var in story.chat_story_log:
 		if entry_var is Dictionary:
@@ -2184,6 +2410,7 @@ func _count_context_stats() -> Dictionary:
 					main_on += 1
 				if bool(e.get("user_temp_context", false)):
 					temp_on += 1
+					temp_chars += act_s.length()
 					temp_msgs.append({"role": "user", "content": act_s})
 			if nar_s != "":
 				total_msgs += 1
@@ -2191,13 +2418,25 @@ func _count_context_stats() -> Dictionary:
 					main_on += 1
 				if bool(e.get("assistant_temp_context", false)):
 					temp_on += 1
+					temp_chars += nar_s.length()
 					temp_msgs.append({"role": "assistant", "content": nar_s})
-	return {
+	if temp_on == 0:
+		_cached_temp_on = 0
+		_cached_temp_chars = 0
+		_cached_temp_tokens = 0
+	elif temp_on != _cached_temp_on or temp_chars != _cached_temp_chars:
+		_cached_temp_on = temp_on
+		_cached_temp_chars = temp_chars
+		_cached_temp_tokens = ApiClient.estimate_messages_tokens(temp_msgs)
+	_ctx_stats_cache = {
 		"total": total_msgs,
 		"main_on": main_on,
 		"temp_on": temp_on,
-		"temp_tokens": ApiClient.estimate_messages_tokens(temp_msgs)
+		"temp_tokens": _cached_temp_tokens
 	}
+	_ctx_stats_frame = cur_frame
+	_ctx_stats_log_size = log_sz
+	return _ctx_stats_cache
 
 func _get_idle_status_text() -> String:
 	if story == null or story.current_mode != "chat":
@@ -2334,27 +2573,16 @@ func _play_scene_fade_in(targets: Array) -> void:
 		if t is Control and is_instance_valid(t) and (t as Control).visible:
 			var c: Control = t as Control
 			CommonStyle._kill_anim_tween(c)
-			c.modulate.a = 0.0
+			c.modulate.a = 0.82
 			valid_ctrls.append(c)
-	if valid_ctrls.is_empty():
-		return
-	var tree: SceneTree = get_tree()
-	if tree == null:
-		for c in valid_ctrls:
-			c.modulate.a = 1.0
-		return
-	await tree.process_frame
-	if my_gen != _scene_fade_gen:
-		for c in valid_ctrls:
-			if is_instance_valid(c) and not c.has_meta("_mw_anim_tw"):
-				c.modulate.a = 1.0
+	if valid_ctrls.is_empty() or my_gen != _scene_fade_gen:
 		return
 	for c in valid_ctrls:
 		if is_instance_valid(c):
 			var tw: Tween = c.create_tween()
 			c.set_meta("_mw_anim_tw", tw)
 			tw.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-			tw.tween_property(c, "modulate:a", 1.0, 0.14)
+			tw.tween_property(c, "modulate:a", 1.0, 0.11)
 
 func set_mode(mode: String) -> void:
 	var prev_mode: String = story.current_mode
@@ -2373,10 +2601,13 @@ func set_mode(mode: String) -> void:
 	_mode_initialized = true
 	if mode != "game" and sandbox_manager != null:
 		sandbox_manager.set_game_focus(false)
+	elif mode == "game" and _pending_sandbox_restore_for_game and sandbox_manager != null and sandbox_manager.has_last_state():
+		_pending_sandbox_restore_for_game = false
+		sandbox_manager.restore_last_state()
 	story.current_mode = mode
 	ui["_restore_scroll_from_bottom"] = float(_mode_scroll_from_bottom.get(mode, 0.0))
-	ui["_restore_tail_count"] = int(_mode_rendered_count.get(mode, 5))
-	var sb_on: bool = sandbox_manager != null and sandbox_manager.is_active
+	ui["_restore_tail_count"] = int(_mode_rendered_count.get(mode, 4))
+	var sb_on: bool = (mode == "game") and sandbox_manager != null and sandbox_manager.is_active
 	layout.apply_mode_visibility(mode, is_generating, quest.is_game_active, sb_on)
 	if mcp_agent != null:
 		mcp_agent.set_banner_visible_for_mode(mode)
@@ -2390,7 +2621,8 @@ func set_mode(mode: String) -> void:
 		_kb_anim_lock_until_ms = 0
 		_kb_locked_bottom_y = -1.0
 		ui["_kb_anim_lock_until_ms"] = 0
-		refresh_choices()
+		if mode == "game" and not sb_on:
+			refresh_choices()
 		_sync_feed_spacers()
 		NarrativeManager.activate_cached_mode(ui, mode)
 		call_deferred("_sync_feed_spacers")
@@ -2641,9 +2873,14 @@ func set_ui_locked(locked: bool) -> void:
 
 func begin_live_stream(user_text: String, status_text: String = "") -> void:
 	_live_stream_text = ""
+	_live_stream_clean_text = ""
+	_live_stream_shown_len = 0
+	_live_stream_reveal_accum = 0.0
 	_live_stream_status = status_text
 	_live_stream_dirty = false
 	_live_stream_last_render_ms = 0
+	_live_thinking_pending = ""
+	_live_thinking_flush_ms = 0
 	NarrativeManager.begin_live_stream_card(ui, user_text, status_text, story.current_mode, layout.current_font_size)
 
 func set_live_stream_status(status_text: String) -> void:
@@ -2655,9 +2892,17 @@ func set_live_stream_status(status_text: String) -> void:
 
 func clear_live_stream() -> void:
 	_live_stream_text = ""
+	_live_stream_clean_text = ""
+	_live_stream_shown_len = 0
+	_live_stream_reveal_accum = 0.0
 	_live_stream_status = ""
 	_live_stream_dirty = false
+	_live_thinking_pending = ""
+	_live_thinking_flush_ms = 0
 	NarrativeManager.clear_live_stream_card(ui)
+
+func _on_live_code_copied(_txt: String) -> void:
+	show_toast("📋 Код скопирован")
 
 func _on_stream_status_changed(status_text: String, elapsed: float, tokens: int) -> void:
 	ui["live_status_label"].text = "%s (⏱️ %.1fs | 🔢 %d tok)" % [status_text, elapsed, tokens]
@@ -2668,15 +2913,19 @@ func _on_token_received(delta: String) -> void:
 		if not ui.has("live_stream_body"):
 			begin_live_stream("", "✍️ Ответ...")
 		_live_stream_text += delta
-		_live_stream_dirty = true
-		if _live_stream_last_render_ms == 0:
-			_live_stream_last_render_ms = Time.get_ticks_msec()
+		if _live_stream_text.find("<") == -1:
+			_live_stream_clean_text = _live_stream_text.strip_edges(true, false)
+		else:
+			_live_stream_clean_text = NarrativeManager.clean_live_stream_preview(_live_stream_text)
+		if _live_stream_shown_len == 0 and _live_stream_clean_text != "":
+			_live_stream_shown_len = mini(6, _live_stream_clean_text.length())
+			_live_stream_reveal_accum = 0.0
 			_live_stream_dirty = false
-			NarrativeManager.update_live_stream_card(ui, _live_stream_text, _live_stream_status, layout.current_font_size, func(_txt: String): show_toast("📋 Код скопирован"))
+			NarrativeManager.update_live_stream_card(ui, _live_stream_clean_text.substr(0, _live_stream_shown_len), _live_stream_status, layout.current_font_size, Callable(self, "_on_live_code_copied"), true)
+			NarrativeManager.pin_live_stream_bottom_if_needed(ui)
 
 func _on_thinking_token_received(delta: String) -> void:
-	ui["live_thinking_toggle_btn"].visible = true
-	ui["live_thinking_box"].append_text(delta)
+	_live_thinking_pending += delta
 
 func _on_open_vendors_pressed() -> void:
 	if settings_drawer != null and settings_drawer.is_open:

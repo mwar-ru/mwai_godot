@@ -658,3 +658,28 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		var next_text: String = story.chat_queue.pop_front()
 		ui["input_text_edit"].text = next_text
 		host.call("_submit_input")
+
+func export_interrupted_snapshot() -> Dictionary:
+	if not _active and not _paused and _traces.is_empty() and _thinking.strip_edges() == "" and _pending_narrative.strip_edges() == "":
+		return {}
+	var snap: Dictionary = {
+		"user_text": _user_text,
+		"user_timestamp": _user_timestamp,
+		"traces": _traces.duplicate(true),
+		"thinking": _thinking,
+		"partial_narrative": _pending_narrative,
+		"no_context": _no_context,
+		"temp_context": _use_temp_context,
+		"est_prev_ctx_tokens": _est_prev_ctx_tokens,
+		"est_user_msg_tokens": _est_user_msg_tokens,
+		"first_prompt_tokens": _first_prompt_tokens,
+		"acc_content_tokens": _acc_content_tokens,
+		"acc_thinking_tokens": _acc_thinking_tokens,
+		"acc_total_tokens": _acc_total_tokens,
+		"acc_content_time": _acc_content_time,
+		"acc_thinking_time": _acc_thinking_time,
+		"acc_total_time": _acc_total_time,
+		"acc_steps": maxi(1, _acc_steps)
+	}
+	clear_paused_state()
+	return snap

@@ -28,7 +28,6 @@ func _init() -> void:
 
 func setup(p_vendor_manager: VendorManager) -> void:
 	vendor_manager = p_vendor_manager
-	_build_shell()
 
 func _build_shell() -> void:
 	for child in get_children():

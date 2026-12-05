@@ -12,6 +12,8 @@ const UI_ANIM_DURATION: float = 0.22
 
 static var _center_map_icon_cache: Dictionary = {}
 static var _blur_fade_shader: Shader = null
+static var _android_kb_cache_px: int = 0
+static var _android_kb_cache_ms: int = 0
 
 static var _re_item: RegEx
 static var _re_loc: RegEx
@@ -233,6 +235,8 @@ static func _is_upper_const(word: String) -> bool:
 	return true
 
 static func highlight_code_bbcode(code: String, lang: String = "") -> String:
+	if code.length() > 3500:
+		return escape_bbcode(code.replace("\r\n", "\n"))
 	var l: String = lang.strip_edges().to_lower()
 	var fam: String = "generic"
 	var hash_comm: bool = true
@@ -479,10 +483,97 @@ static func caption_font_size() -> int:
 static func heading_font_size() -> int:
 	return maxi(15, int(roundf(float(ThemeManager.last_font_size) * 1.15)))
 
+static func get_virtual_keyboard_height_px(force_probe: bool = false, allow_android_probe: bool = true) -> int:
+	var ds_px: int = 0
+	if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
+		ds_px = DisplayServer.virtual_keyboard_get_height()
+	if ds_px > 0:
+		_android_kb_cache_px = ds_px
+		_android_kb_cache_ms = Time.get_ticks_msec()
+		return ds_px
+	if not OS.has_feature("android"):
+		return 0
+	if not allow_android_probe and not force_probe:
+		return _android_kb_cache_px
+	var now_ms: int = Time.get_ticks_msec()
+	if not force_probe and (now_ms - _android_kb_cache_ms) < 55:
+		return _android_kb_cache_px
+	_android_kb_cache_ms = now_ms
+	_android_kb_cache_px = _query_android_keyboard_height_px()
+	return _android_kb_cache_px
+
+static func _query_android_keyboard_height_px() -> int:
+	if not OS.has_feature("android") or not Engine.has_singleton("AndroidRuntime"):
+		return 0
+	var rt: Object = Engine.get_singleton("AndroidRuntime")
+	if rt == null or not rt.has_method("getActivity"):
+		return 0
+	var act_j: Variant = rt.call("getActivity")
+	if act_j == null or not (act_j is JavaObject):
+		return 0
+	var win_j: Variant = (act_j as JavaObject).call("getWindow")
+	if JavaClassWrapper.get_exception() != null or win_j == null or not (win_j is JavaObject):
+		return 0
+	var decor_j: Variant = (win_j as JavaObject).call("getDecorView")
+	if JavaClassWrapper.get_exception() != null or decor_j == null or not (decor_j is JavaObject):
+		return 0
+	var best_px: int = 0
+	var decor_h: int = int((decor_j as JavaObject).call("getHeight"))
+	if JavaClassWrapper.get_exception() != null or decor_h <= 0:
+		decor_h = DisplayServer.window_get_size().y
+	# 1. Android WindowInsets (Type.ime() = 8 на API 30+ и getSystemWindowInsetBottom - getStableInsetBottom на API 23+)
+	var root_insets: Variant = (decor_j as JavaObject).call("getRootWindowInsets")
+	if JavaClassWrapper.get_exception() == null and root_insets != null and root_insets is JavaObject:
+		var ri_obj: JavaObject = root_insets as JavaObject
+		var ime_insets: Variant = ri_obj.call("getInsets", 8)
+		if JavaClassWrapper.get_exception() == null and ime_insets != null:
+			var s_insets: String = str(ime_insets)
+			var b_pos: int = s_insets.find("bottom=")
+			if b_pos != -1:
+				var tail: String = s_insets.substr(b_pos + 7)
+				var num_s: String = ""
+				for ci in range(tail.length()):
+					var ch: String = tail.substr(ci, 1)
+					if ch >= "0" and ch <= "9":
+						num_s += ch
+					elif num_s != "":
+						break
+				if num_s != "":
+					best_px = maxi(best_px, int(num_s))
+		var sys_bot_v: Variant = ri_obj.call("getSystemWindowInsetBottom")
+		if JavaClassWrapper.get_exception() == null and (sys_bot_v is int or sys_bot_v is float):
+			var sys_bot: int = int(sys_bot_v)
+			var stable_bot: int = 0
+			var st_v: Variant = ri_obj.call("getStableInsetBottom")
+			if JavaClassWrapper.get_exception() == null and (st_v is int or st_v is float):
+				stable_bot = maxi(0, int(st_v))
+			var net_ime: int = sys_bot - stable_bot
+			if decor_h > 0 and net_ime > int(float(decor_h) * 0.12):
+				best_px = maxi(best_px, net_ime)
+			elif decor_h > 0 and sys_bot > int(float(decor_h) * 0.16):
+				best_px = maxi(best_px, sys_bot)
+	# 2. Универсальный фолбэк через DecorView.getWindowVisibleDisplayFrame(Rect) (работает даже в immersive_mode=true)
+	var rect_cls: Variant = JavaClassWrapper.wrap("android.graphics.Rect")
+	if JavaClassWrapper.get_exception() == null and rect_cls != null:
+		var rect_obj: Variant = (rect_cls as JavaClass).call("Rect")
+		if JavaClassWrapper.get_exception() != null or rect_obj == null:
+			rect_obj = rect_cls.Rect()
+		if JavaClassWrapper.get_exception() == null and rect_obj != null and rect_obj is JavaObject:
+			(decor_j as JavaObject).call("getWindowVisibleDisplayFrame", rect_obj)
+			if JavaClassWrapper.get_exception() == null:
+				var s_rect: String = str(rect_obj)
+				var c_idx: int = s_rect.rfind(",")
+				var p_idx: int = s_rect.rfind(")")
+				if c_idx != -1 and p_idx > c_idx:
+					var vis_bottom: int = int(s_rect.substr(c_idx + 1, p_idx - c_idx - 1).strip_edges())
+					if decor_h > 0 and vis_bottom > 0:
+						var diff: int = decor_h - vis_bottom
+						if diff > int(float(decor_h) * 0.13):
+							best_px = maxi(best_px, diff)
+	return best_px
+
 static func get_virtual_keyboard_height_ui(node: Node) -> float:
-	if not DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
-		return 0.0
-	var kb_px: int = DisplayServer.virtual_keyboard_get_height()
+	var kb_px: int = get_virtual_keyboard_height_px()
 	if kb_px <= 0:
 		return 0.0
 	var scale_f: float = 1.0

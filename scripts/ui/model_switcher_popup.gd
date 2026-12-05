@@ -31,7 +31,6 @@ func _ready() -> void:
 func setup(vm: VendorManager, api_client: ApiClient) -> void:
 	vendor_manager = vm
 	api = api_client
-	_build_shell()
 
 func _build_shell() -> void:
 	for c in get_children():

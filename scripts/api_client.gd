@@ -26,6 +26,9 @@ const MODEL_CTX_CACHE_PATH: String = "user://model_ctx_cache.json"
 const DEFAULT_CONTEXT_WINDOW: int = 128000
 var _model_ctx_cache: Dictionary = {}
 var _ctx_cache_loaded: bool = false
+var _last_partial_narrative: String = ""
+var _last_partial_thinking: String = ""
+var _stream_partial_emitted: bool = false
 
 func _init() -> void:
 	_load_ctx_cache()
@@ -821,15 +824,19 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 
 	var req_timeout: float = get_effective_request_timeout(u)
 	var start_time: int = Time.get_ticks_msec()
+	var req_last_emit_ms: int = 0
 	while client.get_status() == HTTPClient.STATUS_REQUESTING:
 		client.poll()
-		var elapsed: float = (Time.get_ticks_msec() - start_time) / 1000.0
+		var now_r: int = Time.get_ticks_msec()
+		var elapsed: float = (now_r - start_time) / 1000.0
 		if elapsed > req_timeout:
 			stream_error.emit("Таймаут ответа сервера (%.0fs). Увеличьте таймаут в «🔌 Провайдеры» или настройках." % req_timeout)
 			client.close()
 			return
-		var wait_text: String = "⏳ Ожидание ответа..." if not is_game else "⏳ Ожидание мастера..."
-		stream_status_changed.emit(wait_text, elapsed, 0)
+		if req_last_emit_ms == 0 or now_r - req_last_emit_ms >= 150:
+			req_last_emit_ms = now_r
+			var wait_text: String = "⏳ Ожидание ответа..." if not is_game else "⏳ Ожидание мастера..."
+			stream_status_changed.emit(wait_text, elapsed, 0)
 		await tree.process_frame
 
 	var response_code: int = client.get_response_code()
@@ -852,6 +859,9 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		stream_error.emit("HTTP %d от %s: %s" % [response_code, _mask_endpoint(endpoint), clean_err])
 		return
 
+	_last_partial_narrative = ""
+	_last_partial_thinking = ""
+	_stream_partial_emitted = false
 	var state: Dictionary = {
 		"thinking_tokens": 0, "content_tokens": 0, "prompt_tokens": 0,
 		"api_output_tokens": 0, "api_content_tokens": 0, "api_thinking_tokens": 0, "usage_exact": false,
@@ -861,59 +871,91 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	}
 	var raw_stream: String = ""
 	var buffer: String = ""
+	var utf8_carry: PackedByteArray = PackedByteArray()
 	var last_chunk_time: int = Time.get_ticks_msec()
+	var last_status_emit_ms: int = 0
+	var last_status_key: String = ""
 
 	while client.get_status() == HTTPClient.STATUS_BODY:
-		client.poll()
-		var chunk: PackedByteArray = client.read_response_body_chunk()
-		if chunk.size() > 0:
+		var frame_start_ms: int = Time.get_ticks_msec()
+		var reads_this_frame: int = 0
+		while client.get_status() == HTTPClient.STATUS_BODY and reads_this_frame < 4:
+			client.poll()
+			var chunk: PackedByteArray = client.read_response_body_chunk()
+			reads_this_frame += 1
+			if chunk.size() <= 0:
+				break
 			last_chunk_time = Time.get_ticks_msec()
-			var chunk_str: String = chunk.get_string_from_utf8()
-			raw_stream += chunk_str
-			buffer += chunk_str
+			var dec: Dictionary = _decode_utf8_stream_chunk(chunk, utf8_carry)
+			utf8_carry = dec["carry"] as PackedByteArray
+			var chunk_str: String = str(dec["text"])
+			if chunk_str != "":
+				if not bool(state["stream_parsed_any"]) and raw_stream.length() < 65536:
+					raw_stream += chunk_str
+				buffer += chunk_str
 
-			var lines: PackedStringArray = buffer.split("\n")
-			buffer = lines[-1]
+				var lines: PackedStringArray = buffer.split("\n")
+				buffer = lines[-1]
 
-			for i in range(lines.size() - 1):
-				var line: String = lines[i].strip_edges()
-				if line == "" or line == "data: [DONE]" or line == "[DONE]":
-					continue
+				for i in range(lines.size() - 1):
+					var line: String = lines[i].strip_edges()
+					if line == "" or line == "data: [DONE]" or line == "[DONE]":
+						continue
 
-				var raw_json: String = ""
-				if line.begins_with("data:"):
-					raw_json = line.substr(5).strip_edges()
-				elif line.begins_with("{") and line.ends_with("}"):
-					raw_json = line
+					var raw_json: String = ""
+					if line.begins_with("data:"):
+						raw_json = line.substr(5).strip_edges()
+					elif line.begins_with("{") and line.ends_with("}"):
+						raw_json = line
 
-				if raw_json == "" or raw_json == "[DONE]":
-					continue
+					if raw_json == "" or raw_json == "[DONE]":
+						continue
 
-				var json: Variant = JSON.parse_string(raw_json)
-				if json is Dictionary:
-					_process_stream_chunk(json as Dictionary, req_fast_mode, is_game, state)
+					var json: Variant = JSON.parse_string(raw_json)
+					if json is Dictionary:
+						_process_stream_chunk(json as Dictionary, req_fast_mode, is_game, state)
+			if Time.get_ticks_msec() - frame_start_ms >= 4:
+				break
 
-		var elapsed: float = (Time.get_ticks_msec() - start_time) / 1000.0
+		var now_ms: int = Time.get_ticks_msec()
+		var elapsed: float = (now_ms - start_time) / 1000.0
 		var total_cur: int = int(state["thinking_tokens"]) + int(state["content_tokens"])
 		var is_thinking_now: bool = bool(state["is_in_reasoning_field"]) or bool(state["is_in_think_tag"])
 
+		var st_txt: String = ""
+		var st_tok: int = total_cur
 		if total_cur == 0:
-			var w_txt: String = "⏳ Ожидание ответа..." if not is_game else "⏳ Просчёт ситуации мастером..."
-			stream_status_changed.emit(w_txt, elapsed, 0)
+			st_txt = "⏳ Ожидание ответа..." if not is_game else "⏳ Просчёт ситуации мастером..."
+			st_tok = 0
 		elif is_thinking_now and not req_fast_mode:
-			var th_txt: String = "💭 Размышление..." if not is_game else "💭 Мастер обдумывает ход..."
-			stream_status_changed.emit(th_txt, elapsed, int(state["thinking_tokens"]))
+			st_txt = "💭 Размышление..." if not is_game else "💭 Мастер обдумывает ход..."
+			st_tok = int(state["thinking_tokens"])
 		else:
-			var ans_txt: String = "✍️ Печатает..." if not is_game else "✍️ Формирование сцены..."
-			stream_status_changed.emit(ans_txt, elapsed, total_cur)
+			st_txt = "✍️ Печатает..." if not is_game else "✍️ Формирование сцены..."
 
-		if (Time.get_ticks_msec() - last_chunk_time) / 1000.0 > req_timeout:
-			stream_error.emit("Таймаут ожидания потока данных (%.0fs). Увеличьте таймаут в «🔌 Провайдеры» или настройках." % req_timeout)
+		if st_txt != last_status_key or now_ms - last_status_emit_ms >= 150:
+			last_status_key = st_txt
+			last_status_emit_ms = now_ms
+			stream_status_changed.emit(st_txt, elapsed, st_tok)
+
+		if (now_ms - last_chunk_time) / 1000.0 > req_timeout:
 			client.close()
+			_emit_partial_and_error(state, req_fast_mode, is_game, start_time, effective_msgs, "Таймаут ожидания потока данных (%.0fs). Увеличьте таймаут в «🔌 Провайдеры» или настройках." % req_timeout)
 			return
 		await tree.process_frame
 
+	if utf8_carry.size() > 0:
+		var tail_str: String = utf8_carry.get_string_from_utf8()
+		if not bool(state["stream_parsed_any"]) and raw_stream.length() < 65536:
+			raw_stream += tail_str
+		buffer += tail_str
+		utf8_carry = PackedByteArray()
+
+	var end_status: int = client.get_status()
 	client.close()
+	if (end_status == HTTPClient.STATUS_CONNECTION_ERROR or end_status == HTTPClient.STATUS_TLS_HANDSHAKE_ERROR or end_status == HTTPClient.STATUS_CANT_CONNECT) and (str(state["narrative_text"]).strip_edges() != "" or str(state["thinking_text"]).strip_edges() != ""):
+		_emit_partial_and_error(state, req_fast_mode, is_game, start_time, effective_msgs, "Соединение с сервером прервано до завершения ответа (статус %d)." % end_status)
+		return
 
 	if buffer.strip_edges() != "":
 		var line: String = buffer.strip_edges()
@@ -1027,7 +1069,73 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		"prompt_tokens": int(state["prompt_tokens"]),
 		"usage_exact": bool(state["usage_exact"])
 	}
+	_last_partial_narrative = narrative_str.strip_edges()
+	_last_partial_thinking = thinking_str
+	if not is_game and _last_partial_narrative == "" and _last_partial_thinking.strip_edges() == "":
+		stream_error.emit("Сервер закрыл поток, не вернув текста ответа.")
+		return
 	stream_finished.emit(narrative_str.strip_edges(), thinking_str, stats_dict)
+
+static func _decode_utf8_stream_chunk(chunk: PackedByteArray, carry: PackedByteArray) -> Dictionary:
+	var combined: PackedByteArray = carry.duplicate() if carry.size() > 0 else PackedByteArray()
+	if chunk.size() > 0:
+		combined.append_array(chunk)
+	var total: int = combined.size()
+	if total == 0:
+		return {"text": "", "carry": PackedByteArray()}
+	var cut: int = total
+	var back_limit: int = mini(3, total)
+	for back in range(1, back_limit + 1):
+		var idx: int = total - back
+		var b: int = combined[idx]
+		if (b & 0x80) == 0:
+			break
+		if (b & 0xC0) == 0xC0:
+			var expected_len: int = 2
+			if (b & 0xF8) == 0xF0:
+				expected_len = 4
+			elif (b & 0xF0) == 0xE0:
+				expected_len = 3
+			elif (b & 0xE0) == 0xC0:
+				expected_len = 2
+			else:
+				break
+			if back < expected_len:
+				cut = idx
+			break
+	if cut == total:
+		return {"text": combined.get_string_from_utf8(), "carry": PackedByteArray()}
+	var ready_bytes: PackedByteArray = combined.slice(0, cut)
+	var rem_bytes: PackedByteArray = combined.slice(cut, total)
+	return {"text": ready_bytes.get_string_from_utf8() if ready_bytes.size() > 0 else "", "carry": rem_bytes}
+
+func _emit_partial_and_error(state: Dictionary, req_fast_mode: bool, is_game: bool, start_time: int, effective_msgs: Array, err_msg: String) -> void:
+	var part_n: String = LLMJsonParser.strip_think_tag(str(state.get("narrative_text", ""))).strip_edges()
+	var part_t: String = str(state.get("thinking_text", "")).strip_edges()
+	if part_t == "" and not req_fast_mode:
+		part_t = LLMJsonParser.extract_think_tag(str(state.get("narrative_text", ""))).strip_edges()
+	_last_partial_narrative = part_n
+	_last_partial_thinking = part_t
+	if not is_game and (part_n != "" or part_t != ""):
+		_stream_partial_emitted = true
+		var elapsed_s: float = maxf(0.1, float(Time.get_ticks_msec() - start_time) / 1000.0)
+		var c_tok: int = maxi(int(state.get("content_tokens", 0)), estimate_tokens(part_n) if part_n != "" else 0)
+		var t_tok: int = maxi(int(state.get("thinking_tokens", 0)), estimate_tokens(part_t) if part_t != "" else 0)
+		var p_tok: int = int(state.get("prompt_tokens", 0))
+		if p_tok <= 0:
+			p_tok = estimate_messages_tokens(effective_msgs)
+		var st_d: Dictionary = {
+			"content_tokens": c_tok, "content_time": elapsed_s,
+			"thinking_tokens": t_tok, "thinking_time": 0.0,
+			"total_tokens": c_tok + t_tok, "total_time": elapsed_s,
+			"prompt_tokens": p_tok, "usage_exact": false,
+			"interrupted": true
+		}
+		var final_n: String = part_n if part_n != "" else "*(Поток прерван на этапе размышлений)*"
+		final_n += "\n\n⚠️ *[Ответ прерван: %s]*" % err_msg
+		stream_finished.emit(final_n, part_t, st_d)
+		return
+	stream_error.emit(err_msg)
 
 func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: Callable, expect_json: bool = true) -> Dictionary:
 	var req_fast_mode: bool = fast_mode

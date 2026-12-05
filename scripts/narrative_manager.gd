@@ -296,7 +296,7 @@ static func update_all_context_visuals(ui: Dictionary, log_arr: Array) -> void:
 		if log_arr[i] is Dictionary:
 			update_message_context_visuals(ui, i, log_arr[i] as Dictionary)
 
-static func _create_copy_context_button(context_text: String, font_size: int, on_copy_text: Callable) -> Button:
+static func _create_copy_context_button(context_or_entry: Variant, font_size: int, on_copy_text: Callable, is_user_msg: bool = false) -> Button:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var btn: Button = Button.new()
 	btn.text = "📑 Контекст"
@@ -307,12 +307,14 @@ static func _create_copy_context_button(context_text: String, font_size: int, on
 	btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
 	_apply_compact_action_btn_style(btn, pal, 8, 3)
 
-	var ctx_capture: String = context_text
+	var src_capture: Variant = context_or_entry
+	var user_flag: bool = is_user_msg
 	btn.pressed.connect(func():
-		DisplayServer.clipboard_set(ctx_capture)
+		var ctx_str: String = build_entry_full_context(src_capture as Dictionary, user_flag) if (src_capture is Dictionary) else str(src_capture)
+		DisplayServer.clipboard_set(ctx_str)
 		btn.text = "✓ Скопировано"
 		if on_copy_text.is_valid():
-			on_copy_text.call(ctx_capture)
+			on_copy_text.call(ctx_str)
 		var tree: SceneTree = btn.get_tree()
 		if tree != null:
 			await tree.create_timer(1.4).timeout
@@ -473,7 +475,7 @@ static func _create_delete_icon_button(entry_idx_or_box: Variant, is_user_msg: b
 	)
 	return btn
 
-const INITIAL_TAIL_COUNT: int = 10
+const INITIAL_TAIL_COUNT: int = 4
 
 static func _get_or_create_mode_box(ui: Dictionary, mode: String) -> VBoxContainer:
 	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
@@ -867,7 +869,6 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			if mcp_vbox.get_child_count() > 0:
 				a_vbox.add_child(mcp_vbox)
 
-		var full_asst_ctx: String = build_entry_full_context(e, false)
 		if current_mode == "chat":
 			var hdr_row: HFlowContainer = HFlowContainer.new()
 			hdr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -884,7 +885,7 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			entry_ref["asst_tmp_btn"] = a_tmp_b
 			hdr_row.add_child(a_ctx_b)
 			hdr_row.add_child(a_tmp_b)
-			hdr_row.add_child(_create_copy_context_button(full_asst_ctx, current_font_size, on_copy_text))
+			hdr_row.add_child(_create_copy_context_button(e, current_font_size, on_copy_text, false))
 			hdr_row.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
 			if on_delete_message.is_valid():
 				hdr_row.add_child(_create_delete_icon_button(idx_box, false, current_font_size, on_delete_message))
@@ -904,7 +905,7 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			var g_sp: Control = Control.new()
 			g_sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			g_hdr.add_child(g_sp)
-			g_hdr.add_child(_create_copy_context_button(full_asst_ctx, current_font_size, on_copy_text))
+			g_hdr.add_child(_create_copy_context_button(e, current_font_size, on_copy_text, false))
 			g_hdr.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
 			if on_delete_message.is_valid():
 				g_hdr.add_child(_create_delete_icon_button(idx_box, false, current_font_size, on_delete_message))
@@ -943,6 +944,8 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			]
 		elif str(e.get("meta", "")) != "":
 			meta_line = str(e.get("meta", ""))
+		elif saved_model != "":
+			meta_line = "🤖 %s%s" % [saved_model, addr_badge]
 
 		var msg_ts: String = str(e.get("timestamp", "")).strip_edges()
 		if meta_line != "" or thinking_str != "" or msg_ts != "":
@@ -1170,6 +1173,9 @@ static func step_background_render(ui: Dictionary) -> void:
 		ui.erase("_feed_render_job")
 		return
 	var card_refs: Dictionary = ui.get("msg_card_refs", {})
+	if float(ui.get("_restore_scroll_from_bottom", 0.0)) <= 24.0 and card_refs.size() >= 6 and cards_box.size.y >= sc.size.y * 1.6:
+		if sc.scroll_vertical > maxf(480.0, sc.size.y * 0.75):
+			return
 
 	# Фиксируем экранную координату первой видимой карточки до вставки; если пользователь в самом низу ленты — держим строгую привязку к max_scroll
 	var snap_lk: Dictionary = capture_visible_scroll_anchor(ui)
@@ -1467,6 +1473,39 @@ static func _create_web_sources_panel(sources: Array[Dictionary], font_size: int
 	panel.add_child(rtl)
 	return panel
 
+static func _populate_mcp_trace_details(details: VBoxContainer, mc: Dictionary, font_size: int, on_copy_text: Callable) -> void:
+	if details.get_child_count() > 0:
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var is_err: bool = bool(mc.get("is_error", false))
+	var err_c: Color = Color("#f87171") if dark else Color("#dc2626")
+	var args_var: Variant = mc.get("arguments", {})
+	var req_str: String = JSON.stringify(args_var, "  ") if (args_var is Dictionary or args_var is Array) else str(args_var)
+	if req_str.strip_edges() == "":
+		req_str = "{}"
+	var req_lbl: Label = Label.new()
+	req_lbl.text = "📤 Запрос (arguments):"
+	req_lbl.add_theme_color_override("font_color", pal["text_muted"])
+	req_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
+	details.add_child(req_lbl)
+	details.add_child(_create_code_block_panel(req_str, "json", maxi(13, int(roundf(float(font_size) * 0.90))), on_copy_text))
+
+	var raw_out: String = str(mc.get("output", "")).strip_edges()
+	var out_display: String = raw_out if raw_out != "" else "(пустой ответ)"
+	var out_lang: String = "text"
+	if (raw_out.begins_with("{") or raw_out.begins_with("[")) and raw_out.length() <= 16000:
+		var parsed_out: Variant = JSON.parse_string(raw_out)
+		if parsed_out != null:
+			out_display = JSON.stringify(parsed_out, "  ")
+			out_lang = "json"
+	var res_lbl: Label = Label.new()
+	res_lbl.text = "📥 Ответ сервера:" if not is_err else "⚠️ Ответ с ошибкой:"
+	res_lbl.add_theme_color_override("font_color", err_c if is_err else pal["text_muted"])
+	res_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
+	details.add_child(res_lbl)
+	details.add_child(_create_code_block_panel(out_display, out_lang, maxi(13, int(roundf(float(font_size) * 0.90))), on_copy_text, out_lang == "text"))
+
 static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text: Callable) -> PanelContainer:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
@@ -1516,35 +1555,13 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	details.add_theme_constant_override("separation", 6)
 	details.visible = is_open
 	vbox.add_child(details)
-
-	var args_var: Variant = mc.get("arguments", {})
-	var req_str: String = JSON.stringify(args_var, "  ") if (args_var is Dictionary or args_var is Array) else str(args_var)
-	if req_str.strip_edges() == "":
-		req_str = "{}"
-	var req_lbl: Label = Label.new()
-	req_lbl.text = "📤 Запрос (arguments):"
-	req_lbl.add_theme_color_override("font_color", pal["text_muted"])
-	req_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
-	details.add_child(req_lbl)
-	details.add_child(_create_code_block_panel(req_str, "json", maxi(13, int(roundf(float(font_size) * 0.90))), on_copy_text))
-
-	var raw_out: String = str(mc.get("output", "")).strip_edges()
-	var out_display: String = raw_out if raw_out != "" else "(пустой ответ)"
-	var out_lang: String = "text"
-	if raw_out.begins_with("{") or raw_out.begins_with("["):
-		var parsed_out: Variant = JSON.parse_string(raw_out)
-		if parsed_out != null:
-			out_display = JSON.stringify(parsed_out, "  ")
-			out_lang = "json"
-	var res_lbl: Label = Label.new()
-	res_lbl.text = "📥 Ответ сервера:" if not is_err else "⚠️ Ответ с ошибкой:"
-	res_lbl.add_theme_color_override("font_color", err_c if is_err else pal["text_muted"])
-	res_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
-	details.add_child(res_lbl)
-	details.add_child(_create_code_block_panel(out_display, out_lang, maxi(13, int(roundf(float(font_size) * 0.90))), on_copy_text, out_lang == "text"))
+	if is_open:
+		_populate_mcp_trace_details(details, mc, font_size, on_copy_text)
 
 	hdr_btn.pressed.connect(func():
 		var next_open: bool = not details.visible
+		if next_open and details.get_child_count() == 0:
+			_populate_mcp_trace_details(details, mc, font_size, on_copy_text)
 		CommonStyle.animate_collapsible(details, next_open)
 		mc["expanded"] = next_open
 		hdr_btn.text = "%s 🧩 MCP · %s → %s · %s%s" % ["▼" if next_open else "▶", srv_name, tool_name, status_part, time_part]
@@ -1631,7 +1648,9 @@ static func smart_scroll(ui: Dictionary) -> void:
 static func scroll_to_bottom(ui: Dictionary) -> void:
 	smart_scroll(ui)
 
-static func _clean_live_stream_preview(raw_text: String) -> String:
+static func clean_live_stream_preview(raw_text: String) -> String:
+	if raw_text.find("<") == -1:
+		return raw_text.strip_edges()
 	var cleaned: String = raw_text
 	if _re_live_call == null:
 		_re_live_call = RegEx.create_from_string("(?s)<mcp_call>.*?</mcp_call>")
@@ -1648,7 +1667,110 @@ static func _clean_live_stream_preview(raw_text: String) -> String:
 	var open_learn: int = cleaned.find("<mcp_learn")
 	if open_learn != -1:
 		cleaned = cleaned.substr(0, open_learn)
+	var open_think: int = cleaned.find("<think")
+	if open_think != -1:
+		cleaned = cleaned.substr(0, open_think)
 	return cleaned.strip_edges()
+
+static func _clean_live_stream_preview(raw_text: String) -> String:
+	return clean_live_stream_preview(raw_text)
+
+static func _has_md_syntax_char(s: String) -> bool:
+	for i in range(s.length()):
+		var c: String = s.substr(i, 1)
+		if c == "*" or c == "_" or c == "`" or c == "[" or c == "]" or c == "#" or c == "~" or c == "\n" or c == ">" or c == "<" or c == "|" or c == ":" or c == "/" or c == "\\":
+			return true
+	return false
+
+static func _can_fast_append_prose(tail: String) -> bool:
+	if tail == "":
+		return false
+	var last_nl: int = tail.rfind("\n")
+	var last_ln: String = (tail.substr(last_nl + 1) if last_nl != -1 else tail).strip_edges(true, false)
+	if last_ln.begins_with("#") or last_ln.begins_with(">"):
+		return false
+	if last_ln == "-" or last_ln == "--" or last_ln == "---" or last_ln == "*" or last_ln == "**" or last_ln == "***" or last_ln == "_" or last_ln == "__" or last_ln == "___":
+		return false
+	return true
+
+static func _create_live_code_panel(lang: String, font_size: int) -> Dictionary:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var panel: PanelContainer = PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.bg_color = Color("#0b1020") if dark else Color("#f1f5f9")
+	sb.border_color = pal["border"]
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(8)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 8
+	panel.add_theme_stylebox_override("panel", sb)
+
+	var box: VBoxContainer = VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_theme_constant_override("separation", 6)
+	panel.add_child(box)
+
+	var hdr: HBoxContainer = HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 8)
+	var lang_lbl: Label = Label.new()
+	lang_lbl.text = lang.to_upper() if lang != "" else "CODE"
+	lang_lbl.add_theme_color_override("font_color", pal["text_muted"])
+	lang_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lang_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
+	hdr.add_child(lang_lbl)
+
+	var copy_btn: Button = Button.new()
+	copy_btn.text = "📋 Копировать"
+	copy_btn.custom_minimum_size = Vector2(0, 26)
+	copy_btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
+	_apply_compact_action_btn_style(copy_btn, pal, 8, 3)
+	copy_btn.visible = false
+	hdr.add_child(copy_btn)
+	box.add_child(hdr)
+
+	var code_rtl: RichTextLabel = _make_rich_label("", max(12, font_size - 1))
+	code_rtl.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
+	box.add_child(code_rtl)
+	return {"panel": panel, "code_rtl": code_rtl, "copy_btn": copy_btn, "lang": lang}
+
+static func _finalize_live_code_panel(code_info: Dictionary, code_text: String, on_copy_text: Callable) -> void:
+	var code_rtl: RichTextLabel = code_info.get("code_rtl", null) as RichTextLabel
+	var lang: String = str(code_info.get("lang", ""))
+	if code_rtl != null and is_instance_valid(code_rtl):
+		code_rtl.text = "[code]" + CommonStyle.highlight_code_bbcode(code_text, lang) + "[/code]"
+	var copy_btn: Button = code_info.get("copy_btn", null) as Button
+	if copy_btn != null and is_instance_valid(copy_btn):
+		copy_btn.visible = true
+		var code_capture: String = code_text
+		copy_btn.pressed.connect(func():
+			DisplayServer.clipboard_set(code_capture)
+			copy_btn.text = "✓ Скопировано"
+			if on_copy_text.is_valid():
+				on_copy_text.call(code_capture)
+			var tr: SceneTree = copy_btn.get_tree()
+			if tr != null:
+				await tr.create_timer(1.4).timeout
+				if is_instance_valid(copy_btn):
+					copy_btn.text = "📋 Копировать"
+		)
+
+static func _reset_live_stream_body(body_box: VBoxContainer, state: Dictionary) -> void:
+	for ch in body_box.get_children():
+		body_box.remove_child(ch)
+		ch.queue_free()
+	state["committed_len"] = 0
+	state["committed_prefix"] = ""
+	state["active_type"] = ""
+	state["active_lang"] = ""
+	state["active_raw"] = ""
+	state["active_node"] = null
+	state["active_code_info"] = {}
+	state["active_can_fast_append"] = false
+	state["wait_lbl"] = null
 
 static func clear_live_stream_card(ui: Dictionary) -> void:
 	for k in ["live_stream_user_wrap", "live_stream_wrap"]:
@@ -1659,6 +1781,7 @@ static func clear_live_stream_card(ui: Dictionary) -> void:
 			ui.erase(k)
 	ui.erase("live_stream_body")
 	ui.erase("live_stream_status_lbl")
+	ui.erase("_live_stream_state")
 
 static func begin_live_stream_card(ui: Dictionary, user_text: String, status_text: String, current_mode: String, current_font_size: int) -> void:
 	ui.erase("_prepend_lock")
@@ -1741,10 +1864,40 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 	ui["live_stream_wrap"] = asst_wrap
 	ui["live_stream_body"] = body_box
 	ui["live_stream_status_lbl"] = st_lbl
+	ui["_live_stream_state"] = {
+		"committed_len": 0,
+		"committed_prefix": "",
+		"active_type": "",
+		"active_lang": "",
+		"active_raw": "",
+		"active_node": null,
+		"active_code_info": {},
+		"active_can_fast_append": false,
+		"wait_lbl": wait_lbl,
+		"auto_scroll": true
+	}
 	ui["last_user_card"] = user_wrap if user_wrap != null else asst_wrap
 	smart_scroll(ui)
 
-static func update_live_stream_card(ui: Dictionary, raw_text: String, status_text: String, current_font_size: int, on_copy_text: Callable = Callable()) -> void:
+static func pin_live_stream_bottom_if_needed(ui: Dictionary) -> void:
+	if not ui.has("_live_stream_state") or not ui.has("messages_scroll"):
+		return
+	var st_var: Variant = ui["_live_stream_state"]
+	if not (st_var is Dictionary) or not bool((st_var as Dictionary).get("auto_scroll", false)):
+		return
+	var sc: ScrollContainer = ui["messages_scroll"] as ScrollContainer
+	if sc == null or not is_instance_valid(sc) or not sc.visible:
+		return
+	var max_sc: float = get_max_scroll(sc)
+	if max_sc > float(sc.scroll_vertical) + 2.0:
+		var target_v: int = int(roundf(max_sc))
+		var diff_v: float = max_sc - float(sc.scroll_vertical)
+		if diff_v <= 24.0:
+			sc.scroll_vertical = target_v
+		else:
+			sc.scroll_vertical = int(roundf(lerpf(float(sc.scroll_vertical), max_sc, 0.45)))
+
+static func update_live_stream_card(ui: Dictionary, raw_text: String, status_text: String, current_font_size: int, on_copy_text: Callable = Callable(), pre_cleaned: bool = false) -> void:
 	ui.erase("_prepend_lock")
 	if not ui.has("live_stream_body"):
 		return
@@ -1754,29 +1907,204 @@ static func update_live_stream_card(ui: Dictionary, raw_text: String, status_tex
 	var body_box: VBoxContainer = body_var as VBoxContainer
 	if ui.has("live_stream_status_lbl") and ui["live_stream_status_lbl"] is Label and is_instance_valid(ui["live_stream_status_lbl"]):
 		var st_lbl: Label = ui["live_stream_status_lbl"] as Label
-		st_lbl.text = status_text
-		st_lbl.visible = status_text.strip_edges() != ""
+		if st_lbl.text != status_text:
+			st_lbl.text = status_text
+			st_lbl.visible = status_text.strip_edges() != ""
 
-	var preview: String = _clean_live_stream_preview(raw_text)
+	var preview: String = raw_text if pre_cleaned else clean_live_stream_preview(raw_text)
+	if preview.find("\r") != -1:
+		preview = preview.replace("\r\n", "\n")
 	if preview == "":
 		return
 
-	# Закрываем незавершённый тройной блок кода в реальном времени, чтобы он сразу рендерился карточкой кода
-	var fence_count: int = preview.count("```")
-	if fence_count % 2 == 1:
-		preview += "\n```"
+	var state: Dictionary = ui.get("_live_stream_state", {}) as Dictionary
+	if state.is_empty():
+		state = {
+			"committed_len": 0,
+			"committed_prefix": "",
+			"active_type": "",
+			"active_lang": "",
+			"active_raw": "",
+			"active_node": null,
+			"active_code_info": {},
+			"active_can_fast_append": false,
+			"wait_lbl": null,
+			"auto_scroll": true
+		}
+		ui["_live_stream_state"] = state
 
-	for ch in body_box.get_children():
-		ch.queue_free()
+	# Проверяем позицию скролла ДО изменения высоты, чтобы не мешать пользователю читать выше
+	if ui.has("messages_scroll"):
+		var sc_chk: ScrollContainer = ui["messages_scroll"] as ScrollContainer
+		if sc_chk != null and is_instance_valid(sc_chk) and sc_chk.visible:
+			var dist_b: float = maxf(0.0, get_max_scroll(sc_chk) - float(sc_chk.scroll_vertical))
+			if dist_b <= 96.0:
+				state["auto_scroll"] = true
+			elif dist_b > 140.0:
+				state["auto_scroll"] = false
 
-	var segments: Array[Dictionary] = _split_markdown_segments(preview)
-	for seg in segments:
-		if str(seg.get("type", "prose")) == "code":
-			body_box.add_child(_create_code_block_panel(str(seg.get("content", "")), str(seg.get("lang", "")), current_font_size, on_copy_text))
+	var w_lbl_v: Variant = state.get("wait_lbl", null)
+	if w_lbl_v is Node and is_instance_valid(w_lbl_v):
+		var w_node: Node = w_lbl_v as Node
+		if w_node.get_parent() == body_box:
+			body_box.remove_child(w_node)
+		w_node.queue_free()
+		state["wait_lbl"] = null
+
+	# Если префикс сдвинулся (например, вырезался служебный тег <mcp_call>), безопасно сбрасываем инкрементальное состояние
+	var pos: int = int(state.get("committed_len", 0))
+	var comm_pref: String = str(state.get("committed_prefix", ""))
+	if pos > preview.length() or (pos > 0 and not preview.begins_with(comm_pref)):
+		_reset_live_stream_body(body_box, state)
+		pos = 0
+
+	var active_type: String = str(state.get("active_type", ""))
+	var plen: int = preview.length()
+
+	while pos < plen:
+		if active_type != "code":
+			while pos < plen and preview.substr(pos, 1) == "\n":
+				pos += 1
+			if pos >= plen:
+				break
+
+		if active_type == "code":
+			var close_idx: int = -1
+			var close_end: int = -1
+			if preview.substr(pos, 3) == "```":
+				var nl0: int = preview.find("\n", pos + 3)
+				if nl0 != -1 and preview.substr(pos + 3, nl0 - (pos + 3)).strip_edges() == "":
+					close_idx = pos
+					close_end = nl0 + 1
+			if close_idx == -1:
+				var search_from: int = pos
+				while true:
+					var cf: int = preview.find("\n```", search_from)
+					if cf == -1:
+						break
+					var nl_after: int = preview.find("\n", cf + 4)
+					if nl_after == -1:
+						break
+					if preview.substr(cf + 4, nl_after - (cf + 4)).strip_edges() == "":
+						close_idx = cf
+						close_end = nl_after + 1
+						break
+					search_from = cf + 4
+			if close_idx != -1:
+				var final_code: String = preview.substr(pos, close_idx - pos)
+				var c_info: Dictionary = state.get("active_code_info", {}) as Dictionary
+				_finalize_live_code_panel(c_info, final_code, on_copy_text)
+				pos = close_end
+				active_type = ""
+				state["active_type"] = ""
+				state["active_lang"] = ""
+				state["active_raw"] = ""
+				state["active_node"] = null
+				state["active_code_info"] = {}
+				state["active_can_fast_append"] = false
+				continue
+			break
 		else:
-			var prose_txt: String = str(seg.get("content", "")).strip_edges()
-			if prose_txt != "":
-				body_box.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(prose_txt, current_font_size), current_font_size))
+			var para_break: int = preview.find("\n\n", pos)
+			var fence_idx: int = -1
+			if preview.substr(pos, 3) == "```":
+				fence_idx = pos
+			else:
+				var nf: int = preview.find("\n```", pos)
+				if nf != -1:
+					fence_idx = nf + 1
+
+			if fence_idx != -1 and (para_break == -1 or fence_idx <= para_break):
+				var hdr_nl: int = preview.find("\n", fence_idx)
+				if hdr_nl == -1:
+					break
+				if fence_idx > pos:
+					var pre_prose: String = preview.substr(pos, fence_idx - pos).strip_edges()
+					if pre_prose != "":
+						var p_node: Variant = state.get("active_node", null)
+						if p_node is RichTextLabel and is_instance_valid(p_node):
+							(p_node as RichTextLabel).text = CommonStyle.markdown_to_bbcode(pre_prose, current_font_size)
+						else:
+							body_box.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(pre_prose, current_font_size), current_font_size))
+				var lang_s: String = preview.substr(fence_idx + 3, hdr_nl - (fence_idx + 3)).strip_edges()
+				var cp: Dictionary = _create_live_code_panel(lang_s, current_font_size)
+				body_box.add_child(cp["panel"] as PanelContainer)
+				pos = hdr_nl + 1
+				active_type = "code"
+				state["active_type"] = "code"
+				state["active_lang"] = lang_s
+				state["active_raw"] = ""
+				state["active_node"] = cp["panel"]
+				state["active_code_info"] = cp
+				state["active_can_fast_append"] = false
+				continue
+			elif para_break != -1:
+				var para_txt: String = preview.substr(pos, para_break - pos).strip_edges()
+				if para_txt != "":
+					var p_node2: Variant = state.get("active_node", null)
+					if p_node2 is RichTextLabel and is_instance_valid(p_node2):
+						(p_node2 as RichTextLabel).text = CommonStyle.markdown_to_bbcode(para_txt, current_font_size)
+					else:
+						body_box.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(para_txt, current_font_size), current_font_size))
+				pos = para_break + 2
+				active_type = ""
+				state["active_type"] = ""
+				state["active_raw"] = ""
+				state["active_node"] = null
+				state["active_can_fast_append"] = false
+				continue
+			else:
+				break
+
+	state["committed_len"] = pos
+	state["committed_prefix"] = preview.substr(0, pos)
+
+	var tail: String = preview.substr(pos) if pos < plen else ""
+	if active_type == "code":
+		var prev_code: String = str(state.get("active_raw", ""))
+		if tail != prev_code:
+			var c_info2: Dictionary = state.get("active_code_info", {}) as Dictionary
+			var c_rtl: RichTextLabel = c_info2.get("code_rtl", null) as RichTextLabel
+			if c_rtl != null and is_instance_valid(c_rtl):
+				if prev_code != "" and tail.begins_with(prev_code):
+					var d_code: String = tail.substr(prev_code.length())
+					c_rtl.append_text("[code]" + CommonStyle.escape_bbcode(d_code) + "[/code]")
+				else:
+					c_rtl.text = "[code]" + CommonStyle.escape_bbcode(tail) + "[/code]"
+			state["active_raw"] = tail
+	else:
+		var pending_fence: int = -1
+		if tail.begins_with("```"):
+			pending_fence = 0
+		else:
+			var pf: int = tail.find("\n```")
+			if pf != -1:
+				pending_fence = pf
+		var render_tail: String = (tail.substr(0, pending_fence) if pending_fence != -1 else tail).strip_edges(true, false)
+		if render_tail != "":
+			var prev_prose: String = str(state.get("active_raw", ""))
+			if render_tail != prev_prose:
+				var a_node: Variant = state.get("active_node", null)
+				var a_rtl: RichTextLabel = a_node as RichTextLabel if (a_node is RichTextLabel and is_instance_valid(a_node)) else null
+				if a_rtl == null:
+					a_rtl = _make_rich_label("", current_font_size)
+					body_box.add_child(a_rtl)
+					state["active_node"] = a_rtl
+					state["active_type"] = "prose"
+					prev_prose = ""
+				if prev_prose != "" and render_tail.begins_with(prev_prose) and bool(state.get("active_can_fast_append", false)):
+					var d_txt: String = render_tail.substr(prev_prose.length())
+					if not _has_md_syntax_char(d_txt):
+						a_rtl.append_text(d_txt)
+						state["active_raw"] = render_tail
+					else:
+						a_rtl.text = CommonStyle.markdown_to_bbcode(render_tail, current_font_size)
+						state["active_raw"] = render_tail
+						state["active_can_fast_append"] = _can_fast_append_prose(render_tail)
+				else:
+					a_rtl.text = CommonStyle.markdown_to_bbcode(render_tail, current_font_size)
+					state["active_raw"] = render_tail
+					state["active_can_fast_append"] = _can_fast_append_prose(render_tail)
 
 static func build_plain_transcript(log_arr: Array, current_mode: String) -> String:
 	var parts: Array[String] = []

@@ -27,6 +27,9 @@ static var _ui_font_bold_italic: Font = null
 static var _ui_font_mono: Font = null
 static var _last_calibrated_dpi: int = 96
 static var _last_calibrated_scale: float = 1.0
+static var _cached_theme: Theme = null
+static var _cached_theme_font_size: int = -1
+static var _cached_theme_dark: bool = true
 
 const _DARK_PALETTE := {
 	"bg_canvas": Color("#0D121A"),
@@ -229,6 +232,8 @@ static func create_theme(font_size: int = 16) -> Theme:
 	refresh_system_theme()
 	_ensure_desktop_fonts()
 	last_font_size = font_size
+	if _cached_theme != null and _cached_theme_font_size == font_size and _cached_theme_dark == _resolved_dark:
+		return _cached_theme
 	var p: Dictionary = get_palette()
 	var th: Theme = Theme.new()
 	th.default_font_size = font_size
@@ -358,4 +363,7 @@ static func create_theme(font_size: int = 16) -> Theme:
 
 	if DisplayServer.get_name() != "headless":
 		RenderingServer.set_default_clear_color(p["bg_canvas"])
+	_cached_theme = th
+	_cached_theme_font_size = font_size
+	_cached_theme_dark = _resolved_dark
 	return th
