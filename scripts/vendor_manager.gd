@@ -31,9 +31,13 @@ const OPENCODE_RETIRED_MODELS: Array[String] = [
 	"deepseek-v3-0324-free",
 	"qwen3-coder-free",
 ]
+const LLM7_FREE_MODELS: Array[String] = [
+	"gpt-oss:20b",
+	"mistral-Nemo-Instruct-2407",
+	"codestral-latest",
+]
 const POLLINATIONS_FREE_MODELS: Array[String] = [
 	"openai-fast",
-	"openai",
 ]
 const POLLINATIONS_KEY_ONLY_MODELS: Array[String] = [
 	"openai-large",
@@ -80,6 +84,14 @@ static func vendor_requires_private_key(v: Dictionary) -> bool:
 	if is_opencode_vendor_fields(vid, v_url):
 		return false
 	return true
+
+static func is_llm7_vendor_fields(vid: String, base_url: String) -> bool:
+	var id_low: String = vid.strip_edges().to_lower()
+	var url_low: String = base_url.strip_edges().to_lower()
+	return id_low == "llm7_free" or id_low == "llm7" or ("api.llm7.io" in url_low) or ("llm7.io" in url_low)
+
+static func is_llm7_vendor(v: Dictionary) -> bool:
+	return is_llm7_vendor_fields(str(v.get("id", "")), str(v.get("base_url", "")))
 
 static func is_z_ai_vendor_fields(vid: String, base_url: String) -> bool:
 	var id_low: String = vid.strip_edges().to_lower()
@@ -147,32 +159,40 @@ static func detect_local_opencode_token() -> String:
 static func get_vendor_limit_hint(v: Dictionary) -> String:
 	var vid: String = str(v.get("id", ""))
 	var v_url: String = str(v.get("base_url", ""))
+	if is_llm7_vendor_fields(vid, v_url):
+		if has_non_public_key(v):
+			return "🔑 Ключ LLM7 AI подключён · Баланс и ключи → https://dash.llm7.io/#/billing"
+		return "⚠️ Анонимный пул LLM7 перегружен (HTTP 429), а выдача ключей переведена на баланс → https://dash.llm7.io/#/billing · Для работы без карты используйте Pollinations AI (без ключа) или бесплатный ключ Groq / OpenRouter / Gemini"
+	if is_pollinations_vendor_fields(vid, v_url):
+		return "🆓 Работает из коробки без ключей и регистрации (GPT-6 Luna / openai-fast) · Лимит без ключа: до 16 000 символов контекста и ~1 запрос раз в 45 сек по IP · Свой бесплатный ключ для снятия лимита → https://enter.pollinations.ai"
 	if is_opencode_vendor_fields(vid, v_url):
 		if has_non_public_key(v):
-			return "🆓 Ключ OpenCode Zen подключён · Доступны бесплатные модели *-free и big-pickle по персональному лимиту opencode.ai"
-		return "🔑 Для работы вне OpenCode CLI сервер opencode.ai/zen требует бесплатный персональный ключ с https://opencode.ai/auth (без него возвращается HTTP 429 FreeUsageLimitError)"
-	if is_pollinations_vendor_fields(vid, v_url):
-		return "🆓 Работает из коробки по всему миру без ключей и регистрации (GPT-6 Luna / openai-fast) · Лимит без ключа: до 16 000 символов контекста и ~1 запрос раз в 45 сек по IP"
+			return "🆓 Ключ OpenCode Zen подключён (модели *-free и big-pickle) · Управление ключом → https://opencode.ai/auth"
+		return "🔑 Бесплатные модели OpenCode работают только внутри экосистемы OpenCode или с персональным ключом (без него сервер возвращает HTTP 429 FreeUsageLimitError) · Авторизация и ключ → https://opencode.ai/auth · Подписка Go → https://opencode.ai/go"
 	if is_z_ai_vendor_fields(vid, v_url):
-		return "🆓 Модели GLM-*-Flash бесплатны после ввода бесплатного API-ключа Z.AI · Лимит: до 5 одновременных потоков (concurrency 5) без списания баланса"
+		return "🆓 Модели GLM-*-Flash бесплатны с API-ключом Z.AI (до 5 одновременных потоков) · Получить ключ → https://z.ai"
 	var u_low: String = v_url.to_lower()
 	if "generativelanguage.googleapis.com" in u_low or vid == "gemini":
-		return "🆓 Free Tier с бесплатным ключом Google AI Studio · Лимит: до 15 запр./мин (RPM) и 1 000–1 500 запр./сутки на модели Flash / Flash-Lite"
+		return "🆓 Бесплатный ключ БЕЗ привязки карты (Google AI Studio: до 15 RPM / 1 000–1 500 запр./сутки на Flash) · Получить ключ → https://aistudio.google.com/apikey"
 	if "openrouter.ai" in u_low or vid == "openrouter":
-		return "🆓 Модели с суффиксом :free бесплатны с ключом OpenRouter · Лимит: 20 запр./мин (RPM) и 50 запр./сутки (до 1 000/сутки при балансе от $10)"
+		return "🆓 Бесплатный ключ БЕЗ привязки карты (модели :free, 20 RPM / 50 запр./сутки) · Получить ключ → https://openrouter.ai/keys"
 	if "api.groq.com" in u_low or vid == "groq":
-		return "🆓 Free Tier с бесплатным ключом Groq · Лимит: ~30 запр./мин (RPM), 6 000–14 400 токенов/мин (TPM) и до 1 000–14 400 запр./сутки"
+		return "🆓 Бесплатный ключ БЕЗ привязки карты (Groq Free Tier: ~30 RPM, очень быстрый ответ) · Получить ключ → https://console.groq.com/keys"
 	return ""
 
 static func get_vendor_limit_hint_short(v: Dictionary) -> String:
 	var vid: String = str(v.get("id", ""))
 	var v_url: String = str(v.get("base_url", ""))
+	if is_llm7_vendor_fields(vid, v_url):
+		if has_non_public_key(v):
+			return "🔑 Ключ LLM7 AI подключён"
+		return "🔑 Нужен ключ/баланс LLM7 (анонимный пул перегружен)"
+	if is_pollinations_vendor_fields(vid, v_url):
+		return "🟢 Без ключа · openai-fast, ~1 запрос / 45 сек"
 	if is_opencode_vendor_fields(vid, v_url):
 		if has_non_public_key(v):
 			return "🆓 Персональный ключ OpenCode · Модели *-free и big-pickle"
-		return "⏳ Анонимный пул ограничен · Укажите бесплатный ключ с opencode.ai/auth"
-	if is_pollinations_vendor_fields(vid, v_url):
-		return "🟢 Без ключа по всему миру · До 16K символов, ~1 запрос / 45 сек"
+		return "🔑 Нужен ключ с opencode.ai/auth (вне OpenCode CLI)"
 	if is_z_ai_vendor_fields(vid, v_url):
 		return "ℹ️ GLM-*-Flash бесплатны с ключом Z.AI · До 5 потоков"
 	return ""
@@ -180,6 +200,11 @@ static func get_vendor_limit_hint_short(v: Dictionary) -> String:
 static func is_free_model_by_id(vid: String, v_url: String, model_name: String) -> bool:
 	var m: String = model_name.strip_edges().to_lower()
 	if m == "":
+		return false
+	if is_llm7_vendor_fields(vid, v_url):
+		for lm in LLM7_FREE_MODELS:
+			if lm.to_lower() == m:
+				return true
 		return false
 	if is_pollinations_vendor_fields(vid, v_url):
 		return POLLINATIONS_FREE_MODELS.has(m)
@@ -231,18 +256,27 @@ static func merge_known_models(v: Dictionary, raw_models: Array) -> Array[String
 				if s_paid != "" and not OPENCODE_RETIRED_MODELS.has(s_paid.to_lower()) and not clean_list.has(s_paid):
 					clean_list.append(s_paid)
 		return clean_list
+	elif is_llm7_vendor(v):
+		for fm in LLM7_FREE_MODELS:
+			if not clean_list.has(fm):
+				clean_list.append(fm)
+		if has_key:
+			for m in raw_models:
+				var s_l: String = str(m).strip_edges()
+				if s_l != "" and not clean_list.has(s_l):
+					clean_list.append(s_l)
+		return clean_list
 	elif is_pollinations_vendor(v):
 		for fm in POLLINATIONS_FREE_MODELS:
 			if not clean_list.has(fm):
 				clean_list.append(fm)
-		for m in raw_models:
-			var s_p: String = str(m).strip_edges()
-			if s_p == "":
-				continue
-			if not has_key and POLLINATIONS_KEY_ONLY_MODELS.has(s_p.to_lower()):
-				continue
-			if not clean_list.has(s_p):
-				clean_list.append(s_p)
+		if has_key:
+			for m in raw_models:
+				var s_p: String = str(m).strip_edges()
+				if s_p == "":
+					continue
+				if not clean_list.has(s_p):
+					clean_list.append(s_p)
 		return clean_list
 	for m in raw_models:
 		var s: String = str(m).strip_edges()
@@ -264,6 +298,7 @@ func get_display_models_for_vendor(v: Dictionary) -> Array[String]:
 		return out
 	var is_oc: bool = is_opencode_vendor(v)
 	var is_poll: bool = is_pollinations_vendor(v)
+	var is_l7: bool = is_llm7_vendor(v)
 	for m_var in (models_var as Array):
 		var ms: String = str(m_var).strip_edges()
 		if ms == "":
@@ -276,6 +311,9 @@ func get_display_models_for_vendor(v: Dictionary) -> Array[String]:
 				continue
 			# Без непубличного ключа платные модели OpenCode Zen и модели, требующие CLI-авторизацию, не показываем
 			if not has_key and (not is_free_model(v, ms) or st != "ok"):
+				continue
+		elif is_l7 and not has_key:
+			if not is_free_model(v, ms):
 				continue
 		elif is_poll and not has_key:
 			if POLLINATIONS_KEY_ONLY_MODELS.has(ms.to_lower()) or not is_free_model(v, ms):
@@ -322,12 +360,23 @@ func _default_vendors() -> Array[Dictionary]:
 			"models": POLLINATIONS_FREE_MODELS.duplicate()
 		},
 		{
+			"id": "llm7_free",
+			"name": "LLM7 AI (🔑 Ключ/баланс)",
+			"protocol": "openai",
+			"base_url": "https://api.llm7.io/v1",
+			"auth_token": "",
+			"enabled": false,
+			"safe_12b_mode": false,
+			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
+			"models": LLM7_FREE_MODELS.duplicate()
+		},
+		{
 			"id": "opencode_free",
-			"name": "OpenCode Zen (🆓 Бесплатные модели)",
+			"name": "OpenCode Zen (🔑 Ключ OpenCode)",
 			"protocol": "openai",
 			"base_url": "https://opencode.ai/zen/v1",
 			"auth_token": oc_tok,
-			"enabled": true,
+			"enabled": (oc_tok != ""),
 			"safe_12b_mode": false,
 			"timeout_sec": DEFAULT_CLOUD_TIMEOUT_SEC,
 			"models": OPENCODE_FREE_MODELS.duplicate()
@@ -681,18 +730,13 @@ func save_config() -> void:
 		f.store_string(JSON.stringify(data, "  "))
 
 func load_config() -> void:
-	# По умолчанию отмечаем безключевые модели Pollinations как проверенные и доступные
-	set_model_status("pollinations_free", "openai-fast", "ok")
-	set_model_status("pollinations_free", "openai", "ok")
+	# По умолчанию отмечаем проверенные безключевые модели Pollinations как доступные (🟢)
+	for pm in POLLINATIONS_FREE_MODELS:
+		set_model_status("pollinations_free", pm, "ok")
 	if not FileAccess.file_exists(VENDORS_PATH):
 		vendors = _default_vendors()
-		var oc_v0: Dictionary = get_vendor_by_id("opencode_free")
-		if has_non_public_key(oc_v0):
-			active_vendor_id = "opencode_free"
-			active_model = "big-pickle"
-		else:
-			active_vendor_id = "pollinations_free"
-			active_model = "openai-fast"
+		active_vendor_id = "pollinations_free"
+		active_model = "openai-fast"
 		save_config()
 		return
 	var f: FileAccess = FileAccess.open(VENDORS_PATH, FileAccess.READ)
@@ -724,7 +768,7 @@ func load_config() -> void:
 			var def_v: Dictionary = defaults[idx]
 			var def_id: String = str(def_v["id"])
 			if get_vendor_by_id(def_id).is_empty():
-				if def_id == "pollinations_free" or def_id == "opencode_free":
+				if def_id == "llm7_free" or def_id == "pollinations_free" or def_id == "opencode_free":
 					vendors.insert(mini(idx, vendors.size()), def_v)
 				else:
 					vendors.append(def_v)
@@ -740,17 +784,24 @@ func load_config() -> void:
 					if cur_tok != det_tok:
 						v["auth_token"] = det_tok
 						changed = true
-			if is_z_ai_vendor(v) or is_opencode_vendor(v) or is_pollinations_vendor(v):
+			if is_llm7_vendor(v) and not has_non_public_key(v):
+				if bool(v.get("enabled", false)):
+					v["enabled"] = false
+					changed = true
+				if str(v.get("name", "")) == "LLM7 AI (🆓 Бесплатно без ключа)":
+					v["name"] = "LLM7 AI (🔑 Ключ/баланс)"
+					changed = true
+			if is_z_ai_vendor(v) or is_opencode_vendor(v) or is_pollinations_vendor(v) or is_llm7_vendor(v):
 				var cur_models: Array = v.get("models", []) if v.get("models", []) is Array else []
 				var merged_models: Array[String] = merge_known_models(v, cur_models)
 				if merged_models != cur_models:
 					v["models"] = merged_models
 					changed = true
-		# Если выбранная модель или провайдер недоступны без ключа (например старый glm-4.7-free или opencode_free без ключа), переключаем на рабочий pollinations_free (openai-fast)
+		# Если выбранная модель или провайдер недоступны без ключа (например llm7_free или opencode_free без ключа), переключаем на рабочий pollinations_free (openai-fast)
 		var act_v: Dictionary = get_vendor_by_id(active_vendor_id)
 		var allowed_act: Array[String] = get_display_models_for_vendor(act_v)
-		if act_v.is_empty() or not allowed_act.has(active_model):
-			if not allowed_act.is_empty():
+		if act_v.is_empty() or not bool(act_v.get("enabled", false)) or not allowed_act.has(active_model):
+			if not act_v.is_empty() and bool(act_v.get("enabled", false)) and not allowed_act.is_empty():
 				active_model = allowed_act[0]
 				changed = true
 			else:

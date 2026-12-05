@@ -60,6 +60,10 @@ func setup(p_parent: Control, p_ui: Dictionary, p_api: ApiClient) -> void:
 	parent_control = p_parent
 	ui = p_ui
 	api = p_api
+
+func _ensure_sandbox_ui() -> void:
+	if sandbox_panel != null and is_instance_valid(sandbox_panel):
+		return
 	_build_sandbox_ui()
 	apply_theme()
 
@@ -811,6 +815,7 @@ func _build_platform_context() -> String:
 	return ctx
 
 func start_new_game(user_prompt: String) -> void:
+	_ensure_sandbox_ui()
 	has_ever_launched = true
 	is_active = true
 	is_generating_game = true
@@ -1364,6 +1369,7 @@ func load_saved_state_from_autosave(state: Dictionary) -> void:
 func restore_last_state() -> bool:
 	if not has_last_state():
 		return false
+	_ensure_sandbox_ui()
 	if is_active:
 		sandbox_panel.visible = true
 		if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = false
@@ -1605,7 +1611,8 @@ func close_sandbox() -> void:
 
 	is_active = false
 	is_generating_game = false
-	sandbox_panel.visible = false
+	if sandbox_panel != null:
+		sandbox_panel.visible = false
 
 	if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = true
 	if ui.has("welcome_panel"): ui["welcome_panel"].visible = true
@@ -1651,6 +1658,7 @@ func load_game_from_data(data: Dictionary) -> bool:
 	var code: String = str(data.get("sandbox_code", ""))
 	if code == "":
 		return false
+	_ensure_sandbox_ui()
 
 	has_ever_launched = true
 	is_active = true

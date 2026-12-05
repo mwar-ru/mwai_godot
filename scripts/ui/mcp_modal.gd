@@ -42,6 +42,9 @@ func setup(manager: McpManager, api_mgr: CustomApiManager = null, ws_mgr: WebSea
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
+func _ensure_ui() -> void:
+	if _card != null and is_instance_valid(_card):
+		return
 	_dim = ColorRect.new()
 	_dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_dim.color = Color(0.0, 0.0, 0.0, 0.62)
@@ -74,6 +77,7 @@ func setup(manager: McpManager, api_mgr: CustomApiManager = null, ws_mgr: WebSea
 	_margin.add_child(_root_vbox)
 
 func open_modal() -> void:
+	_ensure_ui()
 	_is_closing = false
 	if _selected_id == "":
 		if mcp_manager != null and mcp_manager.servers.size() > 0:

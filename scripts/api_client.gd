@@ -26,6 +26,9 @@ const MODEL_CTX_CACHE_PATH: String = "user://model_ctx_cache.json"
 const DEFAULT_CONTEXT_WINDOW: int = 128000
 var _model_ctx_cache: Dictionary = {}
 var _ctx_cache_loaded: bool = false
+var _last_partial_narrative: String = ""
+var _last_partial_thinking: String = ""
+var _stream_partial_emitted: bool = false
 
 func _init() -> void:
 	_load_ctx_cache()
@@ -399,6 +402,8 @@ func _get_headers(active_provider: String) -> PackedStringArray:
 	var tok: String = auth_token.strip_edges()
 	if tok == "" and ("opencode.ai" in base_url.to_lower()):
 		tok = "public"
+	elif tok == "" and ("llm7.io" in base_url.to_lower()):
+		tok = "unused"
 	if tok != "":
 		match active_provider:
 			"anthropic":
@@ -741,6 +746,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	var is_zai_host: bool = ("z.ai" in host_l) or ("bigmodel.cn" in host_l)
 	var is_pollinations_host: bool = ("pollinations.ai" in host_l)
 	var is_opencode_host: bool = ("opencode.ai" in host_l)
+	var is_llm7_host: bool = ("llm7.io" in host_l)
 	var req_model_name: String = model_name.strip_edges().trim_prefix("opencode/") if is_opencode_host else model_name.strip_edges()
 	if is_pollinations_host and (auth_token.strip_edges() == "" or auth_token.strip_edges().to_lower() == "public"):
 		_enforce_pollinations_char_limit(effective_msgs, 11000)
@@ -843,10 +849,15 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		if is_opencode_host and response_code == 429 and ("FreeUsageLimitError" in clean_err or "Free models work in OpenCode" in clean_err):
 			clean_err += "\n💡 Подсказка: сервер OpenCode Zen ограничил анонимные запросы без персонального ключа. Переключитесь на Pollinations AI (🟢 openai-fast) или укажите бесплатный ключ с https://opencode.ai/auth в «🔌 Провайдеры»."
 		elif is_pollinations_host and (response_code == 402 or response_code == 429) and ("FREE_LIMIT" in clean_err or "45 seconds" in clean_err):
-			clean_err += "\n💡 Подсказка: бесплатный пул Pollinations AI без ключа разрешает 1 ответ в 45 секунд с одного IP. Подождите ~45 сек или укажите бесплатный ключ с https://enter.pollinations.ai в «🔌 Провайдеры»."
+			clean_err += "\n💡 Подсказка: бесплатный пул Pollinations AI без ключа разрешает 1 ответ в 45 секунд с одного IP. Подождите ~45 сек или добавьте бесплатный ключ БЕЗ карты (Groq / OpenRouter / Google Gemini) в «🔌 Провайдеры»."
+		elif is_llm7_host and (response_code == 429 or response_code == 402):
+			clean_err += "\n💡 Подсказка: анонимный пул LLM7 AI перегружен или требует пополнения баланса (https://dash.llm7.io/#/billing). Переключитесь на Pollinations AI (openai-fast, без ключа) или добавьте бесплатный ключ БЕЗ карты в Groq / OpenRouter / Google Gemini."
 		stream_error.emit("HTTP %d от %s: %s" % [response_code, _mask_endpoint(endpoint), clean_err])
 		return
 
+	_last_partial_narrative = ""
+	_last_partial_thinking = ""
+	_stream_partial_emitted = false
 	var state: Dictionary = {
 		"thinking_tokens": 0, "content_tokens": 0, "prompt_tokens": 0,
 		"api_output_tokens": 0, "api_content_tokens": 0, "api_thinking_tokens": 0, "usage_exact": false,
@@ -903,12 +914,16 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			stream_status_changed.emit(ans_txt, elapsed, total_cur)
 
 		if (Time.get_ticks_msec() - last_chunk_time) / 1000.0 > req_timeout:
-			stream_error.emit("Таймаут ожидания потока данных (%.0fs). Увеличьте таймаут в «🔌 Провайдеры» или настройках." % req_timeout)
 			client.close()
+			_emit_partial_and_error(state, req_fast_mode, is_game, start_time, effective_msgs, "Таймаут ожидания потока данных (%.0fs). Увеличьте таймаут в «🔌 Провайдеры» или настройках." % req_timeout)
 			return
 		await tree.process_frame
 
+	var end_status: int = client.get_status()
 	client.close()
+	if (end_status == HTTPClient.STATUS_CONNECTION_ERROR or end_status == HTTPClient.STATUS_TLS_HANDSHAKE_ERROR or end_status == HTTPClient.STATUS_CANT_CONNECT) and (str(state["narrative_text"]).strip_edges() != "" or str(state["thinking_text"]).strip_edges() != ""):
+		_emit_partial_and_error(state, req_fast_mode, is_game, start_time, effective_msgs, "Соединение с сервером прервано до завершения ответа (статус %d)." % end_status)
+		return
 
 	if buffer.strip_edges() != "":
 		var line: String = buffer.strip_edges()
@@ -1022,7 +1037,40 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		"prompt_tokens": int(state["prompt_tokens"]),
 		"usage_exact": bool(state["usage_exact"])
 	}
+	_last_partial_narrative = narrative_str.strip_edges()
+	_last_partial_thinking = thinking_str
+	if not is_game and _last_partial_narrative == "" and _last_partial_thinking.strip_edges() == "":
+		stream_error.emit("Сервер закрыл поток, не вернув текста ответа.")
+		return
 	stream_finished.emit(narrative_str.strip_edges(), thinking_str, stats_dict)
+
+func _emit_partial_and_error(state: Dictionary, req_fast_mode: bool, is_game: bool, start_time: int, effective_msgs: Array, err_msg: String) -> void:
+	var part_n: String = LLMJsonParser.strip_think_tag(str(state.get("narrative_text", ""))).strip_edges()
+	var part_t: String = str(state.get("thinking_text", "")).strip_edges()
+	if part_t == "" and not req_fast_mode:
+		part_t = LLMJsonParser.extract_think_tag(str(state.get("narrative_text", ""))).strip_edges()
+	_last_partial_narrative = part_n
+	_last_partial_thinking = part_t
+	if not is_game and (part_n != "" or part_t != ""):
+		_stream_partial_emitted = true
+		var elapsed_s: float = maxf(0.1, float(Time.get_ticks_msec() - start_time) / 1000.0)
+		var c_tok: int = maxi(int(state.get("content_tokens", 0)), estimate_tokens(part_n) if part_n != "" else 0)
+		var t_tok: int = maxi(int(state.get("thinking_tokens", 0)), estimate_tokens(part_t) if part_t != "" else 0)
+		var p_tok: int = int(state.get("prompt_tokens", 0))
+		if p_tok <= 0:
+			p_tok = estimate_messages_tokens(effective_msgs)
+		var st_d: Dictionary = {
+			"content_tokens": c_tok, "content_time": elapsed_s,
+			"thinking_tokens": t_tok, "thinking_time": 0.0,
+			"total_tokens": c_tok + t_tok, "total_time": elapsed_s,
+			"prompt_tokens": p_tok, "usage_exact": false,
+			"interrupted": true
+		}
+		var final_n: String = part_n if part_n != "" else "*(Поток прерван на этапе размышлений)*"
+		final_n += "\n\n⚠️ *[Ответ прерван: %s]*" % err_msg
+		stream_finished.emit(final_n, part_t, st_d)
+		return
+	stream_error.emit(err_msg)
 
 func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: Callable, expect_json: bool = true) -> Dictionary:
 	var req_fast_mode: bool = fast_mode
