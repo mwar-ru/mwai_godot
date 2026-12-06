@@ -2,6 +2,15 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.5.27]
+### Fixed
+- Enabled startup update checks via `release-manifest.json` and `github.com/releases/latest` on every launch without being skipped by the 6-hour API TTL, while keeping the 6-hour cooldown strictly for `api.github.com` fallback requests.
+- Initialized the inline status-bar update controls before binding `UpdateManager` in `Main._ready()` so newly discovered updates always appear immediately.
+- Fixed `ModelSwitcherPopup` opening slightly shifted to the left of its trigger button due to `global_position` interacting with the open scale animation.
+
+### Changed
+- Dynamically sized `ModelSwitcherPopup` height to fit its visible items and grow when expanding provider groups up to 85% of available window height whenever 85% exceeds the fixed maximum height (preserving the fixed maximum and small-window clamping otherwise).
+
 ## [0.5.26]
 ### Fixed
 - Extended the translucent blurred status-bar backdrop across the full window width in landscape layout with a seamless transition into the feed fade.

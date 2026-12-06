@@ -362,7 +362,6 @@ func _finish_startup_async() -> void:
 	settings_drawer.import_session_requested.connect(session_manager.open_session_picker)
 
 	_bind_events()
-	_bind_updater()
 	if ui.has("fast_mode_btn"):
 		ui["fast_mode_btn"].visible = true
 	if ui.has("web_search_btn"):
@@ -383,6 +382,7 @@ func _finish_startup_async() -> void:
 		ui["live_status_label"].max_lines_visible = 3
 		ui["live_status_label"].size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_ensure_inline_update_row()
+	_bind_updater()
 	_apply_theme_to_ui()
 	_update_mcp_status_dot()
 
@@ -3204,6 +3204,7 @@ func _ensure_inline_update_row() -> void:
 	ui["status_update_row"] = row
 	ui["inline_update_btn"] = upd_btn
 	ui["inline_update_dismiss_btn"] = dismiss_btn
+	_update_inline_update_bar()
 
 func _update_inline_update_bar() -> void:
 	if not ui.has("inline_update_btn") or not ui.has("inline_update_dismiss_btn"):

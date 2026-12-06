@@ -180,7 +180,7 @@ func build_ui() -> void:
 	var dark: bool = ThemeManager.is_dark()
 	var small_f: int = CommonStyle.caption_font_size()
 	var is_port: bool = _is_current_portrait()
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.26"))
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.27"))
 	add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 14, 12, 10, 14, 0.34 if dark else 0.16))
 
 	var outer_vbox: VBoxContainer = VBoxContainer.new()

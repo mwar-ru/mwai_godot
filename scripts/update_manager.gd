@@ -14,7 +14,7 @@ const GITHUB_LATEST_API := "https://api.github.com/repos/mwar-ru/mwai_godot/rele
 const GITHUB_RELEASES_LIST_API := "https://api.github.com/repos/mwar-ru/mwai_godot/releases?per_page=5"
 const GITHUB_WEB_LATEST := "https://github.com/mwar-ru/mwai_godot/releases/latest"
 const GITHUB_REPO_WEB := "https://github.com/mwar-ru/mwai_godot"
-const AUTO_CHECK_TTL_SEC: int = 21600 # 6 часов между автоматическими фоновыми проверками
+const API_FALLBACK_TTL_SEC: int = 21600 # 6 часов между автоматическими резервными обращениями к api.github.com
 
 var auto_check_updates: bool = true
 var skipped_version: String = ""
@@ -100,7 +100,7 @@ func _process(_delta: float) -> void:
 		emit_signal("download_progress", _dl_http.get_downloaded_bytes(), _dl_http.get_body_size())
 
 func get_current_version() -> String:
-	return str(ProjectSettings.get_setting("application/config/version", "0.5.26")).strip_edges().trim_prefix("v")
+	return str(ProjectSettings.get_setting("application/config/version", "0.5.27")).strip_edges().trim_prefix("v")
 
 static func compare_semver(a: String, b: String) -> int:
 	var pa: Array[int] = _parse_semver(a)
@@ -169,24 +169,13 @@ func _request_github_api(url: String, is_web_or_manifest: bool = false) -> void:
 			emit_signal("check_failed", "Не удалось запустить HTTP-запрос (код %d)" % err)
 
 func check_for_updates(manual: bool = false) -> void:
-	var now_unix: int = int(Time.get_unix_time_from_system())
-	if not manual:
-		if rate_limit_until_unix > now_unix:
-			_log("фоновая проверка пропущена до окончания паузы rate-limit (%d сек)" % (rate_limit_until_unix - now_unix))
-			return
-		if last_auto_check_unix > 0 and (now_unix - last_auto_check_unix) < AUTO_CHECK_TTL_SEC:
-			_log("фоновая проверка пропущена по 6ч TTL (прошло %d сек)" % (now_unix - last_auto_check_unix))
-			return
-		last_auto_check_unix = now_unix
-		_save_prefs()
-
 	_is_manual_check = manual
 	if manual:
 		_cached_etag = ""
 		_cached_api_body = ""
 	_check_stage = 0
 	_log("проверка обновлений (manual=%s, current=v%s)..." % [str(manual), get_current_version()])
-	# Стадия 0: release-manifest.json через releases/latest/download (без лимита GitHub API)
+	# Стадия 0: release-manifest.json через releases/latest/download (без лимита GitHub API — выполняется при каждом запуске)
 	_request_github_api(GITHUB_MANIFEST_URL, true)
 
 static func _extract_header_value(headers: PackedStringArray, key_lower: String) -> String:
@@ -248,6 +237,12 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 					var wait_m: int = maxi(1, int(ceil(float(rate_limit_until_unix - now_u) / 60.0)))
 					emit_signal("check_failed", "Лимит GitHub API активен (~%d мин.). Откройте %s" % [wait_m, GITHUB_WEB_LATEST])
 				return
+			if not _is_manual_check and last_auto_check_unix > 0 and (now_u - last_auto_check_unix) < API_FALLBACK_TTL_SEC:
+				_log("резервный переход на api.github.com пропущен по 6ч TTL (прошло %d сек)" % (now_u - last_auto_check_unix))
+				return
+			if not _is_manual_check:
+				last_auto_check_unix = now_u
+				_save_prefs()
 			_log("веб-проверка github.com вернула HTTP %d (result=%d) — переключаемся на api.github.com/releases/latest" % [response_code, result])
 			_check_stage = 2
 			call_deferred("_request_github_api", GITHUB_LATEST_API, false)
@@ -306,6 +301,16 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 			call_deferred("_request_github_api", GITHUB_WEB_LATEST, true)
 			return
 		if _check_stage == 1:
+			var now_u2: int = int(Time.get_unix_time_from_system())
+			if rate_limit_until_unix > now_u2:
+				_log("api.github.com на паузе rate-limit — пропускаем переход на stage 2")
+				return
+			if not _is_manual_check and last_auto_check_unix > 0 and (now_u2 - last_auto_check_unix) < API_FALLBACK_TTL_SEC:
+				_log("резервный переход на api.github.com пропущен по 6ч TTL (прошло %d сек)" % (now_u2 - last_auto_check_unix))
+				return
+			if not _is_manual_check:
+				last_auto_check_unix = now_u2
+				_save_prefs()
 			_check_stage = 2
 			call_deferred("_request_github_api", GITHUB_LATEST_API, false)
 			return

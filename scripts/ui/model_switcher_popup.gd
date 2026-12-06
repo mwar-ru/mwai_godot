@@ -11,6 +11,7 @@ var is_open: bool = false
 var current_anchor: Control = null
 var toggle_button: Control = null
 
+var _root_vbox: VBoxContainer
 var _search_edit: LineEdit
 var _list_vbox: VBoxContainer
 var _scroll: ScrollContainer
@@ -58,6 +59,27 @@ func _update_filter_buttons_style() -> void:
 		if fb != null and is_instance_valid(fb):
 			CommonStyle.apply_accent_button_style(fb, str(fk) == _filter_mode, 8, 4, 4)
 
+func _measure_desired_height(max_popup_h: float) -> float:
+	var chrome_h: float = 18.0
+	if _root_vbox != null and is_instance_valid(_root_vbox):
+		var sep: float = float(_root_vbox.get_theme_constant("separation"))
+		var vis_count: int = 0
+		for ch in _root_vbox.get_children():
+			if not (ch is Control) or not (ch as Control).visible:
+				continue
+			vis_count += 1
+			if ch == _scroll:
+				continue
+			var ch_c: Control = ch as Control
+			chrome_h += maxf(ch_c.custom_minimum_size.y, ch_c.get_combined_minimum_size().y)
+		if vis_count > 1:
+			chrome_h += sep * float(vis_count - 1)
+	var list_h: float = 64.0
+	if _list_vbox != null and is_instance_valid(_list_vbox):
+		list_h = maxf(48.0, _list_vbox.get_combined_minimum_size().y + 6.0)
+	var desired_h: float = ceilf(chrome_h + list_h)
+	return roundf(clampf(desired_h, minf(220.0, max_popup_h), max_popup_h))
+
 func _compute_target_frame() -> Dictionary:
 	var vp: Vector2 = get_viewport_rect().size
 	var kb_h: float = CommonStyle.get_virtual_keyboard_height_ui(self)
@@ -76,14 +98,24 @@ func _compute_target_frame() -> Dictionary:
 			left_x = roundf(clampf(br.position.x, 4.0, maxf(4.0, vp.x - pop_w - 4.0)))
 			if current_anchor == null or not is_instance_valid(current_anchor):
 				top_y = maxf(top_safe + 4.0, br.position.y + br.size.y + 4.0)
-	var max_h: float = maxf(160.0, vp.y - kb_h - top_y - 12.0)
-	var pop_h: float = roundf(minf(max_h, maxf(ModalsStyle.MODEL_POPUP_MAX_H, 540.0)))
+	# Высота растёт по содержимому вплоть до 85% доступной высоты окна (если 85% > фиксированного максимума; иначе фиксированный максимум с автоуменьшением под маленькое окно)
+	var avail_below_h: float = maxf(160.0, vp.y - kb_h - top_y - 12.0)
+	var fixed_max_h: float = maxf(ModalsStyle.MODEL_POPUP_MAX_H, 540.0)
+	var pct85_h: float = maxf(160.0, (vp.y - kb_h) * 0.85)
+	var max_popup_h: float = roundf(minf(avail_below_h, maxf(fixed_max_h, pct85_h)))
+	var pop_h: float = _measure_desired_height(max_popup_h)
 	return {"pos": Vector2(left_x, roundf(top_y)), "size": Vector2(pop_w, pop_h)}
 
 func _apply_locked_frame() -> void:
+	# top_level = true: используем position (не global_position!), чтобы scale анимации открытия (0.96 -> 1.0) не сдвигал список влево
+	anchor_left = 0.0
+	anchor_top = 0.0
+	anchor_right = 0.0
+	anchor_bottom = 0.0
 	custom_minimum_size = Vector2.ZERO
-	global_position = _locked_pos
+	position = _locked_pos
 	size = _locked_size
+	pivot_offset = Vector2(_locked_size.x * 0.5, 0.0)
 
 func _build_shell(target_w: float) -> void:
 	for c in get_children():
@@ -105,6 +137,7 @@ func _build_shell(target_w: float) -> void:
 	root.custom_minimum_size = Vector2.ZERO
 	root.add_theme_constant_override("separation", 6)
 	add_child(root)
+	_root_vbox = root
 
 	# Шапка с активной моделью и кнопкой закрытия
 	var top_card: PanelContainer = PanelContainer.new()
@@ -583,12 +616,18 @@ func refresh_list() -> void:
 		_list_vbox.add_child(empty_lbl)
 
 	if is_open:
+		var frame_now: Dictionary = _compute_target_frame()
+		_locked_pos = frame_now["pos"]
+		_locked_size = frame_now["size"]
 		_apply_locked_frame()
 		call_deferred("_restore_scroll_and_lock", prev_scroll_y)
 
 func _restore_scroll_and_lock(scroll_y: int) -> void:
 	if not is_open:
 		return
+	var frame_post: Dictionary = _compute_target_frame()
+	_locked_pos = frame_post["pos"]
+	_locked_size = frame_post["size"]
 	_apply_locked_frame()
 	if _scroll != null and is_instance_valid(_scroll):
 		_scroll.scroll_vertical = maxi(0, scroll_y)
@@ -603,16 +642,20 @@ func toggle_below(anchor: Control, btn: Control) -> void:
 
 func open_popup() -> void:
 	_query = ""
-	var frame: Dictionary = _compute_target_frame()
-	_locked_pos = frame["pos"]
-	_locked_size = frame["size"]
+	var pre_frame: Dictionary = _compute_target_frame()
+	_locked_pos = pre_frame["pos"]
+	_locked_size = pre_frame["size"]
 	_build_shell(_locked_size.x)
 	refresh_list()
+	var fit_frame: Dictionary = _compute_target_frame()
+	_locked_pos = fit_frame["pos"]
+	_locked_size = fit_frame["size"]
 	is_open = true
+	scale = Vector2.ONE
 	_apply_locked_frame()
 	visible = true
-	call_deferred("_position_popup", false)
 	CommonStyle.animate_popup_open(self)
+	call_deferred("_position_popup", false)
 	if _search_edit != null and not (OS.has_feature("android") or OS.has_feature("ios")):
 		_search_edit.grab_focus()
 
