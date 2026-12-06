@@ -304,6 +304,8 @@ func _finish_startup_async() -> void:
 		settings_drawer.web_search_toggled.connect(_on_web_search_toggled)
 	if settings_drawer.has_signal("top_inset_changed"):
 		settings_drawer.top_inset_changed.connect(_on_top_inset_changed)
+	if settings_drawer.has_signal("input_min_lines_changed"):
+		settings_drawer.input_min_lines_changed.connect(_on_input_min_lines_changed)
 	if settings_drawer.has_signal("install_update_requested"):
 		settings_drawer.install_update_requested.connect(_on_update_now_pressed)
 	if settings_drawer.has_signal("open_last_sandbox_requested"):
@@ -1075,15 +1077,29 @@ func _on_session_data_loaded(json: Dictionary) -> void:
 	_trigger_auto_save()
 	show_toast("Сессия успешно загружена!")
 
+func _is_input_toggle_icon_only() -> bool:
+	if layout != null and (layout.is_mobile_view or layout.is_compact_bar):
+		return true
+	var tg: GridContainer = ui.get("input_toggles_grid", null) as GridContainer
+	return tg != null and tg.columns == 4
+
+func _on_input_min_lines_changed() -> void:
+	_on_input_text_changed()
+	call_deferred("_sync_feed_spacers")
+
 func _on_input_text_changed() -> void:
 	if not ui.has("input_text_edit"):
 		return
 	var te: TextEdit = ui["input_text_edit"]
+	var win: Window = get_window()
+	var is_port: bool = layout.is_mobile_view if layout != null else (win != null and win.size.x < win.size.y)
+	var min_lines: int = ThemeManager.get_input_min_lines(is_port)
+	var max_lines: int = maxi(10, min_lines + 1)
 	var vis_lines: int = 0
 	var lc: int = te.get_line_count()
 	for li in range(lc):
 		vis_lines += maxi(1, 1 + te.get_line_wrap_count(li))
-	var target_lines: int = clampi(vis_lines, 3, 10)
+	var target_lines: int = clampi(vis_lines, min_lines, max_lines)
 	var lh: float = float(te.get_line_height())
 	if lh <= 4.0:
 		var font: Font = te.get_theme_font("font")
@@ -1091,13 +1107,34 @@ func _on_input_text_changed() -> void:
 		lh = font.get_height(font_sz) if font != null else 22.0
 	var stack_h: float = layout.get_input_stack_height() if layout != null else 72.0
 	var pad_v: float = float(LayoutStyle.INPUT_PAD_Y * 2 + 2)
+	var real_min_h: float = roundf(float(min_lines) * lh + pad_v)
 	var real_3_h: float = roundf(3.0 * lh + pad_v)
-	var target_stack_h: float = maxf(stack_h, real_3_h)
 	var sep_v: float = 2.0
-	var btn_h: float = ceilf((target_stack_h - sep_v) / 2.0)
-	var exact_stack_h: float = btn_h * 2.0 + sep_v
 	var is_compact_in: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
+	var toggles_grid: GridContainer = ui.get("input_toggles_grid", null) as GridContainer
+	var btn_h: float = 0.0
+	var exact_stack_h: float = 0.0
 	var btn_w: float = 36.0 if is_compact_in else 92.0
+	if min_lines == 1 and target_lines == 1:
+		if toggles_grid != null:
+			toggles_grid.columns = 4
+		btn_h = maxf(30.0, real_min_h)
+		btn_w = 32.0 if is_compact_in else 36.0
+		exact_stack_h = btn_h
+	else:
+		if toggles_grid != null:
+			toggles_grid.columns = 2
+		var target_stack_h: float = real_min_h if min_lines == 2 else maxf(stack_h, real_3_h)
+		btn_h = maxf(24.0, ceilf((target_stack_h - sep_v) / 2.0))
+		exact_stack_h = btn_h * 2.0 + sep_v
+	if toggles_grid != null:
+		var want_icon_only: bool = _is_input_toggle_icon_only()
+		if bool(toggles_grid.get_meta("_icon_only_cache", false)) != want_icon_only:
+			toggles_grid.set_meta("_icon_only_cache", want_icon_only)
+			_update_fast_mode_btn_ui()
+			_update_web_search_btn_ui()
+			_update_no_context_btn_ui()
+			_update_temp_context_btn_ui()
 	for tk in ["fast_mode_btn", "web_search_btn", "no_context_btn", "temp_context_btn"]:
 		if ui.has(tk) and ui[tk] is Button:
 			var tb: Button = ui[tk] as Button
@@ -1107,8 +1144,8 @@ func _on_input_text_changed() -> void:
 		var sb_btn: Button = ui["send_button"] as Button
 		if absf(sb_btn.custom_minimum_size.y - exact_stack_h) > 0.5:
 			sb_btn.custom_minimum_size.y = exact_stack_h
-	var min_h: float = exact_stack_h
-	var max_h: float = maxf(min_h, 10.0 * lh + pad_v)
+	var min_h: float = maxf(real_min_h, exact_stack_h) if min_lines <= 3 else real_min_h
+	var max_h: float = maxf(min_h, float(max_lines) * lh + pad_v)
 	var new_h: float = roundf(clampf(float(target_lines) * lh + pad_v, min_h, max_h))
 	if absf(te.custom_minimum_size.y - new_h) > 0.5:
 		te.custom_minimum_size.y = new_h
@@ -2211,8 +2248,11 @@ func _apply_viewport_resize_now(force: bool = false) -> void:
 	_update_root_margins()
 	update_smartbar_ui()
 	_reposition_open_overlays()
-	if force and settings_drawer != null and settings_drawer.is_open:
-		settings_drawer.schedule_rebuild()
+	if settings_drawer != null:
+		if force and settings_drawer.is_open:
+			settings_drawer.schedule_rebuild()
+		elif force:
+			settings_drawer.mark_dirty()
 	_resize_cooldown_until_ms = Time.get_ticks_msec() + 140
 	_is_applying_resize = false
 
@@ -2286,7 +2326,7 @@ func _update_fast_mode_btn_ui() -> void:
 		return
 	var btn: Button = ui["fast_mode_btn"]
 	btn.visible = true
-	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
+	var is_compact: bool = _is_input_toggle_icon_only()
 	btn.autowrap_mode = TextServer.AUTOWRAP_OFF
 	btn.custom_minimum_size.x = 40.0 if is_compact else 112.0
 	if is_compact:
@@ -2307,7 +2347,7 @@ func _update_web_search_btn_ui() -> void:
 		return
 	var btn: Button = ui["web_search_btn"]
 	btn.visible = true
-	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
+	var is_compact: bool = _is_input_toggle_icon_only()
 	btn.autowrap_mode = TextServer.AUTOWRAP_OFF
 	btn.custom_minimum_size.x = 40.0 if is_compact else 112.0
 	if is_compact:
@@ -2324,7 +2364,7 @@ func _update_no_context_btn_ui() -> void:
 	btn.visible = true
 	var is_quest_only: bool = (story.current_mode == "game") and (sandbox_manager == null or not sandbox_manager.is_active)
 	btn.disabled = is_generating or is_quest_only
-	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
+	var is_compact: bool = _is_input_toggle_icon_only()
 	btn.autowrap_mode = TextServer.AUTOWRAP_OFF
 	btn.custom_minimum_size.x = 40.0 if is_compact else 112.0
 	var ctx_on: bool = not no_context_mode
@@ -2381,7 +2421,7 @@ func _update_temp_context_btn_ui() -> void:
 	var btn: Button = ui["temp_context_btn"]
 	var is_chat: bool = (story.current_mode == "chat")
 	btn.disabled = is_generating or (not is_chat)
-	var is_compact: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
+	var is_compact: bool = _is_input_toggle_icon_only()
 	var tmp_on: bool = temp_context_mode and is_chat
 	if is_compact:
 		btn.text = "⏳" if tmp_on else "⏱️"

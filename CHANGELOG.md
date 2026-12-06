@@ -2,6 +2,13 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.5.28]
+### Added
+- Configurable minimum input field height from 1 to 9 lines (default 3) persisted separately for portrait and landscape layouts, with an automatic compact 1x4 toggle strip in 1-line mode.
+
+### Changed
+- Filtered orientation-specific settings in `SettingsDrawer` (interface scale, minimum input lines, top inset) to display only the controls for the currently active orientation while keeping portrait and landscape values stored independently.
+
 ## [0.5.27]
 ### Fixed
 - Enabled startup update checks via `release-manifest.json` and `github.com/releases/latest` on every launch without being skipped by the 6-hour API TTL, while keeping the 6-hour cooldown strictly for `api.github.com` fallback requests.

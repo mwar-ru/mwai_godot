@@ -17,6 +17,7 @@ signal theme_mode_changed(mode: int)
 signal fast_mode_toggled
 signal web_search_toggled
 signal top_inset_changed
+signal input_min_lines_changed
 
 var current_anchor: Control = null
 var toggle_button: Control = null
@@ -36,16 +37,18 @@ var last_sandbox_title: String = ""
 var _drawer_scroll: ScrollContainer = null
 var _drawer_content: VBoxContainer = null
 var _info_lbl: Label = null
-var _land_val_lbl: Label = null
-var _port_val_lbl: Label = null
-var _inset_p_btn: Button = null
-var _inset_l_btn: Button = null
+var _scale_val_lbl: Label = null
+var _input_lines_val_lbl: Label = null
+var _input_lines_minus_btn: Button = null
+var _input_lines_plus_btn: Button = null
+var _inset_cur_btn: Button = null
 var _compress_btn: Button = null
 var compress_context_available: bool = true
 var compress_context_tooltip: String = "Сжать историю диалога в компактное резюме, сохранив ключевые факты"
 var _rebuild_scheduled: bool = false
 var _dirty_rebuild: bool = true
 var _last_built_update_sig: String = ""
+var _last_built_is_portrait: int = -1
 
 const SETTINGS_FILE = "user://settings.json"
 
@@ -180,7 +183,8 @@ func build_ui() -> void:
 	var dark: bool = ThemeManager.is_dark()
 	var small_f: int = CommonStyle.caption_font_size()
 	var is_port: bool = _is_current_portrait()
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.27"))
+	_last_built_is_portrait = 1 if is_port else 0
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.28"))
 	add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 14, 12, 10, 14, 0.34 if dark else 0.16))
 
 	var outer_vbox: VBoxContainer = VBoxContainer.new()
@@ -394,134 +398,145 @@ func build_ui() -> void:
 		)
 		pat_flow.add_child(rnd_btn)
 
-	# ===== 3. МАСШТАБ И ВЕРХНИЙ ОТСТУП =====
-	var sec_scale: VBoxContainer = _make_section_card(root_vbox, "📐 Масштаб и экран (сейчас: %s)" % ("Вертикальная" if is_port else "Горизонтальная"))
+	# ===== 3. МАСШТАБ, ПОЛЕ ВВОДА И ЭКРАН (ТОЛЬКО ДЛЯ ТЕКУЩЕЙ ОРИЕНТАЦИИ; ЗНАЧЕНИЯ ХРАНЯТСЯ РАЗДЕЛЬНО) =====
+	var orient_title: String = "вертикальная" if is_port else "горизонтальная"
+	var sec_scale: VBoxContainer = _make_section_card(root_vbox, "📐 Интерфейс и экран (%s)" % orient_title)
 
-	var land_row: HBoxContainer = HBoxContainer.new()
-	land_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	land_row.add_theme_constant_override("separation", 6)
-	var land_lbl: Label = Label.new()
-	land_lbl.text = ("● " if not is_port else "") + "Горизонтальный масштаб"
-	land_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	land_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	land_lbl.add_theme_font_size_override("font_size", small_f)
-	land_lbl.add_theme_color_override("font_color", pal["accent"] if not is_port else pal["text_muted"])
-	land_row.add_child(land_lbl)
-	var land_minus: Button = Button.new()
-	land_minus.text = "−"
-	land_minus.custom_minimum_size = Vector2(34, 34)
-	land_minus.pressed.connect(func():
-		ThemeManager.set_ui_scale_landscape(ThemeManager.ui_scale_landscape - ThemeManager.UI_SCALE_STEP)
+	# Строка 1: Масштаб интерфейса текущей вёрстки
+	var scale_row: HBoxContainer = HBoxContainer.new()
+	scale_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scale_row.add_theme_constant_override("separation", 6)
+	var scale_lbl: Label = Label.new()
+	scale_lbl.text = "Масштаб интерфейса"
+	scale_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scale_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	scale_lbl.add_theme_font_size_override("font_size", small_f)
+	scale_lbl.add_theme_color_override("font_color", pal["text"])
+	scale_row.add_child(scale_lbl)
+	var scale_minus: Button = Button.new()
+	scale_minus.text = "−"
+	scale_minus.custom_minimum_size = Vector2(34, 34)
+	scale_minus.pressed.connect(func():
+		var port_now: bool = _is_current_portrait()
+		if port_now:
+			ThemeManager.set_ui_scale_portrait(ThemeManager.ui_scale_portrait - ThemeManager.UI_SCALE_STEP)
+		else:
+			ThemeManager.set_ui_scale_landscape(ThemeManager.ui_scale_landscape - ThemeManager.UI_SCALE_STEP)
 		refresh_dynamic_labels()
 		ui_scale_changed.emit()
 	)
-	land_row.add_child(land_minus)
-	var land_val: Label = Label.new()
-	land_val.text = "%d%%" % int(round(ThemeManager.ui_scale_landscape * 100.0))
-	land_val.custom_minimum_size = Vector2(48, 34)
-	land_val.add_theme_font_size_override("font_size", small_f)
-	land_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	land_val.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_land_val_lbl = land_val
-	land_row.add_child(land_val)
-	var land_plus: Button = Button.new()
-	land_plus.text = "+"
-	land_plus.custom_minimum_size = Vector2(34, 34)
-	land_plus.pressed.connect(func():
-		ThemeManager.set_ui_scale_landscape(ThemeManager.ui_scale_landscape + ThemeManager.UI_SCALE_STEP)
+	scale_row.add_child(scale_minus)
+	var scale_val: Label = Label.new()
+	var cur_scale: float = ThemeManager.ui_scale_portrait if is_port else ThemeManager.ui_scale_landscape
+	scale_val.text = "%d%%" % int(round(cur_scale * 100.0))
+	scale_val.custom_minimum_size = Vector2(48, 34)
+	scale_val.add_theme_font_size_override("font_size", small_f)
+	scale_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	scale_val.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_scale_val_lbl = scale_val
+	scale_row.add_child(scale_val)
+	var scale_plus: Button = Button.new()
+	scale_plus.text = "+"
+	scale_plus.custom_minimum_size = Vector2(34, 34)
+	scale_plus.pressed.connect(func():
+		var port_now: bool = _is_current_portrait()
+		if port_now:
+			ThemeManager.set_ui_scale_portrait(ThemeManager.ui_scale_portrait + ThemeManager.UI_SCALE_STEP)
+		else:
+			ThemeManager.set_ui_scale_landscape(ThemeManager.ui_scale_landscape + ThemeManager.UI_SCALE_STEP)
 		refresh_dynamic_labels()
 		ui_scale_changed.emit()
 	)
-	land_row.add_child(land_plus)
-	sec_scale.add_child(land_row)
-
-	var port_row: HBoxContainer = HBoxContainer.new()
-	port_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	port_row.add_theme_constant_override("separation", 6)
-	var port_lbl: Label = Label.new()
-	port_lbl.text = ("● " if is_port else "") + "Вертикальный масштаб"
-	port_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	port_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	port_lbl.add_theme_font_size_override("font_size", small_f)
-	port_lbl.add_theme_color_override("font_color", pal["accent"] if is_port else pal["text_muted"])
-	port_row.add_child(port_lbl)
-	var port_minus: Button = Button.new()
-	port_minus.text = "−"
-	port_minus.custom_minimum_size = Vector2(34, 34)
-	port_minus.pressed.connect(func():
-		ThemeManager.set_ui_scale_portrait(ThemeManager.ui_scale_portrait - ThemeManager.UI_SCALE_STEP)
-		refresh_dynamic_labels()
-		ui_scale_changed.emit()
-	)
-	port_row.add_child(port_minus)
-	var port_val: Label = Label.new()
-	port_val.text = "%d%%" % int(round(ThemeManager.ui_scale_portrait * 100.0))
-	port_val.custom_minimum_size = Vector2(48, 34)
-	port_val.add_theme_font_size_override("font_size", small_f)
-	port_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	port_val.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_port_val_lbl = port_val
-	port_row.add_child(port_val)
-	var port_plus: Button = Button.new()
-	port_plus.text = "+"
-	port_plus.custom_minimum_size = Vector2(34, 34)
-	port_plus.pressed.connect(func():
-		ThemeManager.set_ui_scale_portrait(ThemeManager.ui_scale_portrait + ThemeManager.UI_SCALE_STEP)
-		refresh_dynamic_labels()
-		ui_scale_changed.emit()
-	)
-	port_row.add_child(port_plus)
-	sec_scale.add_child(port_row)
-
-	var inset_row: HBoxContainer = HBoxContainer.new()
-	inset_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	inset_row.add_theme_constant_override("separation", 6)
-	sec_scale.add_child(inset_row)
-
-	var inset_p_btn: Button = Button.new()
-	inset_p_btn.text = "📱 Отступ верт.: " + ("Да" if ThemeManager.top_inset_portrait else "Нет")
-	inset_p_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	inset_p_btn.custom_minimum_size = Vector2(0, 34)
-	inset_p_btn.clip_text = true
-	inset_p_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	inset_p_btn.add_theme_font_size_override("font_size", small_f)
-	CommonStyle.apply_accent_button_style(inset_p_btn, ThemeManager.top_inset_portrait, 8, 8, 4)
-	_inset_p_btn = inset_p_btn
-	inset_p_btn.pressed.connect(func():
-		ThemeManager.set_top_inset_portrait(not ThemeManager.top_inset_portrait)
-		refresh_dynamic_labels()
-		top_inset_changed.emit()
-	)
-	inset_row.add_child(inset_p_btn)
-
-	var inset_l_btn: Button = Button.new()
-	inset_l_btn.text = "🖥️ Отступ гориз.: " + ("Да" if ThemeManager.top_inset_landscape else "Нет")
-	inset_l_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	inset_l_btn.custom_minimum_size = Vector2(0, 34)
-	inset_l_btn.clip_text = true
-	inset_l_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	inset_l_btn.add_theme_font_size_override("font_size", small_f)
-	CommonStyle.apply_accent_button_style(inset_l_btn, ThemeManager.top_inset_landscape, 8, 8, 4)
-	_inset_l_btn = inset_l_btn
-	inset_l_btn.pressed.connect(func():
-		ThemeManager.set_top_inset_landscape(not ThemeManager.top_inset_landscape)
-		refresh_dynamic_labels()
-		top_inset_changed.emit()
-	)
-	inset_row.add_child(inset_l_btn)
-
+	scale_row.add_child(scale_plus)
 	var reset_scale_btn: Button = Button.new()
-	reset_scale_btn.text = "↺ 100%"
-	reset_scale_btn.tooltip_text = "Сбросить масштаб интерфейса к 100%"
-	reset_scale_btn.custom_minimum_size = Vector2(72, 34)
+	reset_scale_btn.text = "↺"
+	reset_scale_btn.tooltip_text = "Сбросить масштаб текущей вёрстки к 100%"
+	reset_scale_btn.custom_minimum_size = Vector2(34, 34)
 	reset_scale_btn.add_theme_font_size_override("font_size", small_f)
-	CommonStyle.apply_accent_button_style(reset_scale_btn, false, 8, 8, 4)
+	CommonStyle.apply_accent_button_style(reset_scale_btn, false, 8, 4, 4)
 	reset_scale_btn.pressed.connect(func():
-		ThemeManager.reset_ui_scales()
+		ThemeManager.reset_ui_scale_for_orientation(_is_current_portrait())
 		refresh_dynamic_labels()
 		ui_scale_changed.emit()
 	)
-	inset_row.add_child(reset_scale_btn)
+	scale_row.add_child(reset_scale_btn)
+	sec_scale.add_child(scale_row)
+
+	# Строка 2: Минимальная высота поля ввода (1–9 строк) для текущей вёрстки
+	var lines_row: HBoxContainer = HBoxContainer.new()
+	lines_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lines_row.add_theme_constant_override("separation", 6)
+	var lines_lbl: Label = Label.new()
+	lines_lbl.text = "Строк поля ввода (мин.)"
+	lines_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lines_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lines_lbl.add_theme_font_size_override("font_size", small_f)
+	lines_lbl.add_theme_color_override("font_color", pal["text"])
+	lines_row.add_child(lines_lbl)
+	var lines_minus: Button = Button.new()
+	lines_minus.text = "−"
+	lines_minus.custom_minimum_size = Vector2(34, 34)
+	_input_lines_minus_btn = lines_minus
+	lines_minus.pressed.connect(func():
+		var port_now: bool = _is_current_portrait()
+		var cur_l: int = ThemeManager.get_input_min_lines(port_now)
+		if port_now:
+			ThemeManager.set_input_min_lines_portrait(cur_l - 1)
+		else:
+			ThemeManager.set_input_min_lines_landscape(cur_l - 1)
+		refresh_dynamic_labels()
+		input_min_lines_changed.emit()
+	)
+	lines_row.add_child(lines_minus)
+	var lines_val: Label = Label.new()
+	var cur_lines: int = ThemeManager.get_input_min_lines(is_port)
+	lines_val.text = str(cur_lines)
+	lines_val.custom_minimum_size = Vector2(48, 34)
+	lines_val.add_theme_font_size_override("font_size", small_f)
+	lines_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lines_val.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_input_lines_val_lbl = lines_val
+	lines_row.add_child(lines_val)
+	var lines_plus: Button = Button.new()
+	lines_plus.text = "+"
+	lines_plus.custom_minimum_size = Vector2(34, 34)
+	_input_lines_plus_btn = lines_plus
+	lines_plus.pressed.connect(func():
+		var port_now: bool = _is_current_portrait()
+		var cur_l: int = ThemeManager.get_input_min_lines(port_now)
+		if port_now:
+			ThemeManager.set_input_min_lines_portrait(cur_l + 1)
+		else:
+			ThemeManager.set_input_min_lines_landscape(cur_l + 1)
+		refresh_dynamic_labels()
+		input_min_lines_changed.emit()
+	)
+	lines_row.add_child(lines_plus)
+	lines_minus.disabled = (cur_lines <= ThemeManager.INPUT_MIN_LINES_MIN)
+	lines_plus.disabled = (cur_lines >= ThemeManager.INPUT_MIN_LINES_MAX)
+	sec_scale.add_child(lines_row)
+
+	# Строка 3: Верхний отступ / статус-бар для текущей вёрстки
+	var cur_inset: bool = ThemeManager.top_inset_portrait if is_port else ThemeManager.top_inset_landscape
+	var inset_cur_btn: Button = Button.new()
+	inset_cur_btn.text = ("📱 Верхний отступ (шторка): " if is_port else "🖥️ Верхний отступ (статус-бар): ") + ("Вкл" if cur_inset else "Выкл")
+	inset_cur_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inset_cur_btn.custom_minimum_size = Vector2(0, 34)
+	inset_cur_btn.clip_text = true
+	inset_cur_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	inset_cur_btn.add_theme_font_size_override("font_size", small_f)
+	CommonStyle.apply_accent_button_style(inset_cur_btn, cur_inset, 8, 8, 4)
+	_inset_cur_btn = inset_cur_btn
+	inset_cur_btn.pressed.connect(func():
+		var port_now: bool = _is_current_portrait()
+		if port_now:
+			ThemeManager.set_top_inset_portrait(not ThemeManager.top_inset_portrait)
+		else:
+			ThemeManager.set_top_inset_landscape(not ThemeManager.top_inset_landscape)
+		refresh_dynamic_labels()
+		top_inset_changed.emit()
+	)
+	sec_scale.add_child(inset_cur_btn)
 
 	# ===== 4. СЕССИЯ И ПЕСОЧНИЦА =====
 	var sec_sess: VBoxContainer = _make_section_card(root_vbox, "💾 Сессия и песочница")
@@ -712,16 +727,21 @@ func build_ui() -> void:
 	sec_upd.add_child(auto_upd_cb)
 
 func refresh_dynamic_labels() -> void:
-	if _land_val_lbl != null and is_instance_valid(_land_val_lbl):
-		_land_val_lbl.text = "%d%%" % int(round(ThemeManager.ui_scale_landscape * 100.0))
-	if _port_val_lbl != null and is_instance_valid(_port_val_lbl):
-		_port_val_lbl.text = "%d%%" % int(round(ThemeManager.ui_scale_portrait * 100.0))
-	if _inset_p_btn != null and is_instance_valid(_inset_p_btn):
-		_inset_p_btn.text = "📱 Отступ верт.: " + ("Да" if ThemeManager.top_inset_portrait else "Нет")
-		CommonStyle.apply_accent_button_style(_inset_p_btn, ThemeManager.top_inset_portrait, 8, 8, 4)
-	if _inset_l_btn != null and is_instance_valid(_inset_l_btn):
-		_inset_l_btn.text = "🖥️ Отступ гориз.: " + ("Да" if ThemeManager.top_inset_landscape else "Нет")
-		CommonStyle.apply_accent_button_style(_inset_l_btn, ThemeManager.top_inset_landscape, 8, 8, 4)
+	var is_port: bool = _is_current_portrait()
+	if _scale_val_lbl != null and is_instance_valid(_scale_val_lbl):
+		var cur_scale: float = ThemeManager.ui_scale_portrait if is_port else ThemeManager.ui_scale_landscape
+		_scale_val_lbl.text = "%d%%" % int(round(cur_scale * 100.0))
+	var cur_lines: int = ThemeManager.get_input_min_lines(is_port)
+	if _input_lines_val_lbl != null and is_instance_valid(_input_lines_val_lbl):
+		_input_lines_val_lbl.text = str(cur_lines)
+	if _input_lines_minus_btn != null and is_instance_valid(_input_lines_minus_btn):
+		_input_lines_minus_btn.disabled = (cur_lines <= ThemeManager.INPUT_MIN_LINES_MIN)
+	if _input_lines_plus_btn != null and is_instance_valid(_input_lines_plus_btn):
+		_input_lines_plus_btn.disabled = (cur_lines >= ThemeManager.INPUT_MIN_LINES_MAX)
+	if _inset_cur_btn != null and is_instance_valid(_inset_cur_btn):
+		var cur_inset: bool = ThemeManager.top_inset_portrait if is_port else ThemeManager.top_inset_landscape
+		_inset_cur_btn.text = ("📱 Верхний отступ (шторка): " if is_port else "🖥️ Верхний отступ (статус-бар): ") + ("Вкл" if cur_inset else "Выкл")
+		CommonStyle.apply_accent_button_style(_inset_cur_btn, cur_inset, 8, 8, 4)
 	if _info_lbl != null and is_instance_valid(_info_lbl) and vendor_manager != null and api != null:
 		var av: Dictionary = vendor_manager.find_vendor_by_url(api.base_url)
 		var aname: String = str(av.get("name", api.base_url)) if not av.is_empty() else api.base_url
@@ -746,7 +766,8 @@ func toggle_below(anchor: Control, btn: Control) -> void:
 	if is_open:
 		close()
 	else:
-		if _dirty_rebuild or get_child_count() == 0 or _compute_update_ui_sig() != _last_built_update_sig:
+		var cur_orient_key: int = 1 if _is_current_portrait() else 0
+		if _dirty_rebuild or get_child_count() == 0 or _compute_update_ui_sig() != _last_built_update_sig or cur_orient_key != _last_built_is_portrait:
 			build_ui()
 		else:
 			refresh_dynamic_labels()

@@ -7,11 +7,16 @@ const PREFS_PATH := "user://theme_prefs.cfg"
 const UI_SCALE_MIN: float = 0.65
 const UI_SCALE_MAX: float = 1.60
 const UI_SCALE_STEP: float = 0.05
+const INPUT_MIN_LINES_MIN: int = 1
+const INPUT_MIN_LINES_MAX: int = 9
+const INPUT_MIN_LINES_DEFAULT: int = 3
 const BG_PATTERNS: Array[String] = ["hex", "tg_space", "tg_nature", "tg_fantasy", "tg_random", "topo", "dots", "waves", "diamonds", "none"]
 
 static var current_mode: int = ThemeMode.SYSTEM
 static var ui_scale_landscape: float = 1.0
 static var ui_scale_portrait: float = 1.0
+static var input_min_lines_portrait: int = INPUT_MIN_LINES_DEFAULT
+static var input_min_lines_landscape: int = INPUT_MIN_LINES_DEFAULT
 static var top_inset_portrait: bool = false
 static var top_inset_landscape: bool = false
 static var last_font_size: int = 16
@@ -71,6 +76,8 @@ static func load_prefs() -> void:
 			current_mode = saved
 		ui_scale_landscape = clampf(float(cfg.get_value("ui", "scale_landscape", 1.0)), UI_SCALE_MIN, UI_SCALE_MAX)
 		ui_scale_portrait = clampf(float(cfg.get_value("ui", "scale_portrait", 1.0)), UI_SCALE_MIN, UI_SCALE_MAX)
+		input_min_lines_portrait = clampi(int(cfg.get_value("ui", "input_min_lines_portrait", INPUT_MIN_LINES_DEFAULT)), INPUT_MIN_LINES_MIN, INPUT_MIN_LINES_MAX)
+		input_min_lines_landscape = clampi(int(cfg.get_value("ui", "input_min_lines_landscape", INPUT_MIN_LINES_DEFAULT)), INPUT_MIN_LINES_MIN, INPUT_MIN_LINES_MAX)
 		top_inset_portrait = bool(cfg.get_value("ui", "top_inset_portrait", false))
 		top_inset_landscape = bool(cfg.get_value("ui", "top_inset_landscape", false))
 		var saved_pat: String = str(cfg.get_value("ui", "bg_pattern_v2", "hex"))
@@ -84,11 +91,24 @@ static func save_prefs() -> void:
 	cfg.set_value("theme", "mode", current_mode)
 	cfg.set_value("ui", "scale_landscape", snappedf(ui_scale_landscape, 0.01))
 	cfg.set_value("ui", "scale_portrait", snappedf(ui_scale_portrait, 0.01))
+	cfg.set_value("ui", "input_min_lines_portrait", input_min_lines_portrait)
+	cfg.set_value("ui", "input_min_lines_landscape", input_min_lines_landscape)
 	cfg.set_value("ui", "top_inset_portrait", top_inset_portrait)
 	cfg.set_value("ui", "top_inset_landscape", top_inset_landscape)
 	cfg.set_value("ui", "bg_pattern_v2", bg_pattern)
 	cfg.set_value("ui", "bg_random_seed", bg_random_seed)
 	cfg.save(PREFS_PATH)
+
+static func get_input_min_lines(is_portrait: bool) -> int:
+	return input_min_lines_portrait if is_portrait else input_min_lines_landscape
+
+static func set_input_min_lines_portrait(lines: int) -> void:
+	input_min_lines_portrait = clampi(lines, INPUT_MIN_LINES_MIN, INPUT_MIN_LINES_MAX)
+	save_prefs()
+
+static func set_input_min_lines_landscape(lines: int) -> void:
+	input_min_lines_landscape = clampi(lines, INPUT_MIN_LINES_MIN, INPUT_MIN_LINES_MAX)
+	save_prefs()
 
 static func set_top_inset_portrait(enabled: bool) -> void:
 	top_inset_portrait = enabled
@@ -143,6 +163,13 @@ static func set_ui_scale_portrait(val: float) -> void:
 static func reset_ui_scales() -> void:
 	ui_scale_landscape = 1.0
 	ui_scale_portrait = 1.0
+	save_prefs()
+
+static func reset_ui_scale_for_orientation(is_portrait: bool) -> void:
+	if is_portrait:
+		ui_scale_portrait = 1.0
+	else:
+		ui_scale_landscape = 1.0
 	save_prefs()
 
 static func set_mode(mode: int) -> void:
