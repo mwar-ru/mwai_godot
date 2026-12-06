@@ -979,9 +979,10 @@ uniform sampler2D screen_tex : hint_screen_texture, repeat_disable, filter_linea
 uniform vec4 tint_color : source_color = vec4(0.03, 0.05, 0.09, 0.84);
 uniform float max_blur_px = 7.5;
 uniform float from_top = 1.0;
+uniform float uniform_fill = 0.0;
 
 void fragment() {
-	float t = mix(UV.y, 1.0 - UV.y, from_top);
+	float t = mix(mix(UV.y, 1.0 - UV.y, from_top), 1.0, uniform_fill);
 	float blur_w = smoothstep(0.0, 1.0, t);
 	float tint_w = pow(blur_w, 1.15);
 	float r = max_blur_px * blur_w;
@@ -1021,12 +1022,13 @@ void fragment() {
 	_blur_fade_shader = sh
 	return _blur_fade_shader
 
-static func create_progressive_blur_fade_material(tint: Color, blur_px: float, from_top: bool) -> ShaderMaterial:
+static func create_progressive_blur_fade_material(tint: Color, blur_px: float, from_top: bool, uniform_fill: bool = false) -> ShaderMaterial:
 	var mat: ShaderMaterial = ShaderMaterial.new()
 	mat.shader = _get_progressive_blur_fade_shader()
 	mat.set_shader_parameter("tint_color", tint)
 	mat.set_shader_parameter("max_blur_px", maxf(0.0, blur_px))
 	mat.set_shader_parameter("from_top", 1.0 if from_top else 0.0)
+	mat.set_shader_parameter("uniform_fill", 1.0 if uniform_fill else 0.0)
 	return mat
 
 static func bind_option_popup_width(opt: OptionButton) -> void:

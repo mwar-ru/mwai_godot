@@ -2,6 +2,11 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.5.26]
+### Fixed
+- Extended the translucent blurred status-bar backdrop across the full window width in landscape layout with a seamless transition into the feed fade.
+- Aligned the right Game HUD column (minimap and character status) flush with the top navigation bar below the status bar in landscape layout, eliminating empty vertical space above the map.
+
 ## [0.5.25]
 ### Fixed
 - Locked `ModelSwitcherPopup` and all `OptionButton` dropdown popups strictly to the width of their trigger buttons.

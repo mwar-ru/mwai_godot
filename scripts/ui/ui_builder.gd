@@ -17,52 +17,6 @@ static func build(target: Control) -> Dictionary:
 	target.add_child(relief_bg)
 	r["relief_bg"] = relief_bg
 
-	# Имитация системного статус-бара в зоне верхнего выреза с полупрозрачным затенением поверх ленты чата
-	var cutout_bar: PanelContainer = PanelContainer.new()
-	cutout_bar.visible = false
-	cutout_bar.z_index = 45
-	cutout_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cutout_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	cutout_bar.offset_left = 0
-	cutout_bar.offset_right = 0
-	cutout_bar.offset_top = 0
-	cutout_bar.offset_bottom = 30
-	var cutout_margin: MarginContainer = MarginContainer.new()
-	cutout_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cutout_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cutout_margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	cutout_margin.add_theme_constant_override("margin_left", 14)
-	cutout_margin.add_theme_constant_override("margin_right", 14)
-	cutout_margin.add_theme_constant_override("margin_top", 2)
-	cutout_margin.add_theme_constant_override("margin_bottom", 2)
-	cutout_bar.add_child(cutout_margin)
-	var cutout_row: HBoxContainer = HBoxContainer.new()
-	cutout_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cutout_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cutout_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	cutout_row.add_theme_constant_override("separation", 8)
-	var cutout_time_lbl: Label = Label.new()
-	cutout_time_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cutout_time_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	cutout_time_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	cutout_time_lbl.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	cutout_row.add_child(cutout_time_lbl)
-	var cutout_right_lbl: Label = Label.new()
-	cutout_right_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cutout_right_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	cutout_right_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	cutout_right_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cutout_right_lbl.clip_text = true
-	cutout_right_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	cutout_row.add_child(cutout_right_lbl)
-	cutout_margin.add_child(cutout_row)
-	target.add_child(cutout_bar)
-	r["cutout_status_bar"] = cutout_bar
-	r["cutout_bg_panel"] = cutout_bar
-	r["cutout_margin"] = cutout_margin
-	r["cutout_time_lbl"] = cutout_time_lbl
-	r["cutout_right_lbl"] = cutout_right_lbl
-
 	var root_margin: MarginContainer = MarginContainer.new()
 	root_margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root_margin.add_theme_constant_override("margin_left", 10)
@@ -125,11 +79,11 @@ static func build(target: Control) -> Dictionary:
 	InputStatusBuilder.build(left_vbox, r)
 	RightPanelBuilder.build(desktop_split, r)
 
-	# На ПК/горизонтальной вёрстке правая панель (миникарта + персонаж) тоже начинается ниже уровня верхней строки
+	# На ПК/горизонтальной вёрстке правая панель (миникарта + персонаж) начинается сразу под статус-баром на одном уровне с верхней строкой
 	if r.has("desktop_right_vbox") and r["desktop_right_vbox"] is VBoxContainer:
 		var dr_vbox: VBoxContainer = r["desktop_right_vbox"] as VBoxContainer
 		var dr_top_sp: Control = Control.new()
-		dr_top_sp.custom_minimum_size = Vector2(0, 44)
+		dr_top_sp.custom_minimum_size = Vector2(0, 6)
 		dr_top_sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		dr_vbox.add_child(dr_top_sp)
 		dr_vbox.move_child(dr_top_sp, 0)
@@ -369,6 +323,72 @@ static func build(target: Control) -> Dictionary:
 				send_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
 				send_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 				inp_row.add_child(send_btn)
+
+	# Полноширинная полупрозрачная подложка с блюром + статус-бар поверх всего окна (вкл. правую колонку в горизонтальной вёрстке)
+	var status_bar_blur_copy: BackBufferCopy = BackBufferCopy.new()
+	status_bar_blur_copy.copy_mode = BackBufferCopy.COPY_MODE_VIEWPORT
+	status_bar_blur_copy.z_index = 43
+	status_bar_blur_copy.visible = false
+	target.add_child(status_bar_blur_copy)
+	r["status_bar_blur_copy"] = status_bar_blur_copy
+
+	var cutout_status_blur_bg: ColorRect = ColorRect.new()
+	cutout_status_blur_bg.visible = false
+	cutout_status_blur_bg.z_index = 44
+	cutout_status_blur_bg.color = Color.WHITE
+	cutout_status_blur_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cutout_status_blur_bg.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	cutout_status_blur_bg.offset_left = 0.0
+	cutout_status_blur_bg.offset_right = 0.0
+	cutout_status_blur_bg.offset_top = 0.0
+	cutout_status_blur_bg.offset_bottom = 30.0
+	target.add_child(cutout_status_blur_bg)
+	r["cutout_status_blur_bg"] = cutout_status_blur_bg
+
+	var cutout_bar: PanelContainer = PanelContainer.new()
+	cutout_bar.visible = false
+	cutout_bar.z_index = 45
+	cutout_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cutout_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	cutout_bar.offset_left = 0
+	cutout_bar.offset_right = 0
+	cutout_bar.offset_top = 0
+	cutout_bar.offset_bottom = 30
+	var cutout_margin: MarginContainer = MarginContainer.new()
+	cutout_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cutout_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cutout_margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	cutout_margin.add_theme_constant_override("margin_left", 14)
+	cutout_margin.add_theme_constant_override("margin_right", 14)
+	cutout_margin.add_theme_constant_override("margin_top", 2)
+	cutout_margin.add_theme_constant_override("margin_bottom", 2)
+	cutout_bar.add_child(cutout_margin)
+	var cutout_row: HBoxContainer = HBoxContainer.new()
+	cutout_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cutout_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cutout_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	cutout_row.add_theme_constant_override("separation", 8)
+	var cutout_time_lbl: Label = Label.new()
+	cutout_time_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cutout_time_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	cutout_time_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	cutout_time_lbl.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	cutout_row.add_child(cutout_time_lbl)
+	var cutout_right_lbl: Label = Label.new()
+	cutout_right_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cutout_right_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	cutout_right_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	cutout_right_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cutout_right_lbl.clip_text = true
+	cutout_right_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	cutout_row.add_child(cutout_right_lbl)
+	cutout_margin.add_child(cutout_row)
+	target.add_child(cutout_bar)
+	r["cutout_status_bar"] = cutout_bar
+	r["cutout_bg_panel"] = cutout_bar
+	r["cutout_margin"] = cutout_margin
+	r["cutout_time_lbl"] = cutout_time_lbl
+	r["cutout_right_lbl"] = cutout_right_lbl
 
 	if r.has("messages_scroll"):
 		CommonStyle.enable_touch_scroll(r["messages_scroll"])

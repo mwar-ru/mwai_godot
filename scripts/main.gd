@@ -1744,18 +1744,31 @@ func _format_tokens_summary(mode_tok: int, ctx_tok: int) -> String:
 	return "🔢 %s tok · ctx %s/%s" % [_format_compact_num(mode_tok), _format_compact_num(ctx_tok), lim_str]
 
 func _update_cutout_fade_texture(dark: bool) -> void:
-	if not ui.has("cutout_fade_bg") or not (ui["cutout_fade_bg"] is CanvasItem):
+	var fade_item: CanvasItem = ui.get("cutout_fade_bg", null) as CanvasItem
+	var status_blur_item: CanvasItem = ui.get("cutout_status_blur_bg", null) as CanvasItem
+	if fade_item == null and status_blur_item == null:
 		return
 	var dark_key: int = 1 if dark else 0
-	var fade_item: CanvasItem = ui["cutout_fade_bg"] as CanvasItem
-	if _cutout_fade_dark_cache == dark_key and fade_item.material != null:
+	var need_fade: bool = fade_item != null and (_cutout_fade_dark_cache != dark_key or fade_item.material == null)
+	var need_status: bool = status_blur_item != null and (_cutout_fade_dark_cache != dark_key or status_blur_item.material == null)
+	if not need_fade and not need_status:
 		return
 	_cutout_fade_dark_cache = dark_key
-	fade_item.material = CommonStyle.create_progressive_blur_fade_material(
-		LayoutStyle.get_top_fade_tint(dark),
-		LayoutStyle.TOP_FADE_BLUR_PX,
-		true
-	)
+	var top_tint: Color = LayoutStyle.get_top_fade_tint(dark)
+	if fade_item != null:
+		fade_item.material = CommonStyle.create_progressive_blur_fade_material(
+			top_tint,
+			LayoutStyle.TOP_FADE_BLUR_PX,
+			true,
+			false
+		)
+	if status_blur_item != null:
+		status_blur_item.material = CommonStyle.create_progressive_blur_fade_material(
+			top_tint,
+			LayoutStyle.TOP_FADE_BLUR_PX,
+			true,
+			true
+		)
 
 func _update_bottom_fade_texture(dark: bool) -> void:
 	if not ui.has("bottom_fade_bg") or not (ui["bottom_fade_bg"] is CanvasItem):
@@ -1929,9 +1942,18 @@ func _update_root_margins() -> void:
 	if ui.has("cutout_status_bar"):
 		var bar: Control = ui["cutout_status_bar"]
 		bar.visible = want_top_inset
+		var bar_h: int = maxi(26, top_m)
 		if want_top_inset:
-			bar.offset_bottom = maxi(26, top_m)
+			bar.offset_bottom = bar_h
 			_update_cutout_status_bar()
+		if ui.has("status_bar_blur_copy") and ui["status_bar_blur_copy"] is CanvasItem:
+			(ui["status_bar_blur_copy"] as CanvasItem).visible = want_top_inset
+		if ui.has("cutout_status_blur_bg") and ui["cutout_status_blur_bg"] is Control:
+			var sb_blur: Control = ui["cutout_status_blur_bg"] as Control
+			sb_blur.visible = want_top_inset
+			if want_top_inset:
+				sb_blur.offset_top = 0.0
+				sb_blur.offset_bottom = float(bar_h)
 	if ui.has("sb_tokens_label"):
 		ui["sb_tokens_label"].visible = false
 	call_deferred("_sync_feed_spacers")
@@ -1993,34 +2015,49 @@ func _sync_feed_spacers() -> void:
 	var lv_sep: float = float(lv_b.get_theme_constant("separation")) if lv_b != null else 4.0
 	var top_open_y: float = 0.0
 	var sb_vis: bool = ui.has("smart_bar_panel") and ui["smart_bar_panel"] is Control and (ui["smart_bar_panel"] as Control).visible
-	var top_bar_end_y: float = 0.0
+	var top_sp_h: float = 0.0
+	if ui.has("top_safe_spacer") and ui["top_safe_spacer"] is Control and (ui["top_safe_spacer"] as Control).visible:
+		var ts_ctrl: Control = ui["top_safe_spacer"] as Control
+		top_sp_h = maxf(ts_ctrl.size.y, ts_ctrl.custom_minimum_size.y)
 	if sb_vis:
 		var sb_c: Control = ui["smart_bar_panel"] as Control
-		var top_sp_h: float = 0.0
-		if ui.has("top_safe_spacer") and ui["top_safe_spacer"] is Control and (ui["top_safe_spacer"] as Control).visible:
-			var ts_ctrl: Control = ui["top_safe_spacer"] as Control
-			top_sp_h = maxf(ts_ctrl.size.y, ts_ctrl.custom_minimum_size.y)
 		var sb_h: float = maxf(sb_c.size.y, sb_c.get_combined_minimum_size().y)
-		top_bar_end_y = top_sp_h + sb_h + (lv_sep if top_sp_h > 0.5 else 0.0)
-		top_open_y = top_bar_end_y
+		top_open_y = top_sp_h + sb_h + (lv_sep if top_sp_h > 0.5 else 0.0)
 	if ui.has("mobile_top_row") and ui["mobile_top_row"] is Control and (ui["mobile_top_row"] as Control).visible:
 		var mtr_c: Control = ui["mobile_top_row"] as Control
 		var mtr_h: float = maxf(mtr_c.size.y, mtr_c.custom_minimum_size.y)
 		if mtr_h > 1.0:
 			top_open_y += lv_sep + mtr_h
+	# В горизонтальной вёрстке правая колонка (карта + статус) выравнивается вровень с верхней строкой сразу под статус-баром без пустого зазора
 	if ui.has("desktop_right_top_spacer") and ui["desktop_right_top_spacer"] is Control:
-		(ui["desktop_right_top_spacer"] as Control).custom_minimum_size.y = roundf(top_bar_end_y)
+		var dr_vbox_c: Control = ui.get("desktop_right_vbox", null) as Control
+		var dr_sep: float = float(dr_vbox_c.get_theme_constant("separation")) if dr_vbox_c != null else 4.0
+		var right_top_h: float = maxf(0.0, top_sp_h + (lv_sep if top_sp_h > 0.5 else 0.0) - dr_sep)
+		(ui["desktop_right_top_spacer"] as Control).custom_minimum_size.y = roundf(right_top_h)
 	if ui.has("feed_top_spacer") and ui["feed_top_spacer"] is Control:
 		(ui["feed_top_spacer"] as Control).custom_minimum_size.y = roundf(top_open_y + 10.0)
 
-	# Верхняя подложка с прогрессивным градиентом и блюром всегда плавно скрывает ленту под верхней панелью (и на ПК, и на Android)
+	# Верхняя подложка с прогрессивным градиентом и блюром: полосу статус-бара покрывает полноширинный cutout_status_blur_bg,
+	# а cutout_fade_bg в left_stage бесшовно продолжает градиент вниз под верхней панелью без двойного затемнения
+	_update_cutout_fade_texture(ThemeManager.is_dark())
+	var status_bar_h: float = 0.0
+	if ui.has("cutout_status_bar") and ui["cutout_status_bar"] is Control and (ui["cutout_status_bar"] as Control).visible:
+		status_bar_h = maxf(0.0, (ui["cutout_status_bar"] as Control).offset_bottom)
+	if ui.has("cutout_status_blur_bg") and ui["cutout_status_blur_bg"] is Control:
+		var sb_blur_c: Control = ui["cutout_status_blur_bg"] as Control
+		sb_blur_c.visible = status_bar_h > 0.5
+		if sb_blur_c.visible:
+			sb_blur_c.offset_top = 0.0
+			sb_blur_c.offset_bottom = roundf(status_bar_h)
+	if ui.has("status_bar_blur_copy") and ui["status_bar_blur_copy"] is CanvasItem:
+		(ui["status_bar_blur_copy"] as CanvasItem).visible = status_bar_h > 0.5
 	if ui.has("cutout_fade_bg") and ui["cutout_fade_bg"] is Control:
-		_update_cutout_fade_texture(ThemeManager.is_dark())
 		var fade_bg: Control = ui["cutout_fade_bg"] as Control
-		fade_bg.visible = sb_vis and top_open_y > 8.0
+		var fade_end_y: float = roundf(top_open_y + LayoutStyle.TOP_FADE_FEATHER_PX)
+		fade_bg.visible = sb_vis and fade_end_y > status_bar_h + 2.0
 		if fade_bg.visible:
-			fade_bg.offset_top = 0.0
-			fade_bg.offset_bottom = roundf(top_open_y + LayoutStyle.TOP_FADE_FEATHER_PX)
+			fade_bg.offset_top = roundf(status_bar_h)
+			fade_bg.offset_bottom = fade_end_y
 
 	# Детерминированно суммируем высоты видимых нижних панелей внутри left_vbox (НИКОГДА не используем запаздывающий global_position.y,
 	# который после скрытия клавиатуры Android временно застревал на высоте клавиатуры и растягивал подложку на пол-экрана!)
