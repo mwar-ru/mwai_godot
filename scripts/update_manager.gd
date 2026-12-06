@@ -23,6 +23,7 @@ var download_completed_100: bool = false
 var last_direct_download_url: String = ""
 var last_auto_check_unix: int = 0
 var rate_limit_until_unix: int = 0
+var last_announced_release_tag: String = ""
 
 var _api_http: HTTPRequest
 var _dl_http: HTTPRequest
@@ -99,7 +100,7 @@ func _process(_delta: float) -> void:
 		emit_signal("download_progress", _dl_http.get_downloaded_bytes(), _dl_http.get_body_size())
 
 func get_current_version() -> String:
-	return str(ProjectSettings.get_setting("application/config/version", "0.5.22")).strip_edges().trim_prefix("v")
+	return str(ProjectSettings.get_setting("application/config/version", "0.5.23")).strip_edges().trim_prefix("v")
 
 static func compare_semver(a: String, b: String) -> int:
 	var pa: Array[int] = _parse_semver(a)
@@ -133,6 +134,17 @@ func set_auto_check(enabled: bool) -> void:
 
 func skip_version(version_str: String) -> void:
 	skipped_version = version_str.strip_edges().trim_prefix("v")
+	_save_prefs()
+
+func has_announced_release(tag_str: String) -> bool:
+	var norm: String = tag_str.strip_edges().to_lower()
+	return norm != "" and last_announced_release_tag.strip_edges().to_lower() == norm
+
+func mark_release_announced(tag_str: String) -> void:
+	var norm: String = tag_str.strip_edges()
+	if norm == "":
+		return
+	last_announced_release_tag = norm
 	_save_prefs()
 
 func _request_github_api(url: String, is_web_or_manifest: bool = false) -> void:
@@ -871,6 +883,7 @@ func _load_prefs() -> void:
 		skipped_version = str(cfg.get_value("updater", "skipped_version", ""))
 		last_auto_check_unix = int(cfg.get_value("updater", "last_auto_check_unix", 0))
 		rate_limit_until_unix = int(cfg.get_value("updater", "rate_limit_until_unix", 0))
+		last_announced_release_tag = str(cfg.get_value("updater", "last_announced_release_tag", ""))
 
 func _save_prefs() -> void:
 	var cfg: ConfigFile = ConfigFile.new()
@@ -878,4 +891,5 @@ func _save_prefs() -> void:
 	cfg.set_value("updater", "skipped_version", skipped_version)
 	cfg.set_value("updater", "last_auto_check_unix", last_auto_check_unix)
 	cfg.set_value("updater", "rate_limit_until_unix", rate_limit_until_unix)
+	cfg.set_value("updater", "last_announced_release_tag", last_announced_release_tag)
 	cfg.save(SETTINGS_PATH)

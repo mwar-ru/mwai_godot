@@ -108,15 +108,15 @@ func _make_section_card(parent: VBoxContainer, title_text: String) -> VBoxContai
 	var pal: Dictionary = ThemeManager.get_palette()
 	var card: PanelContainer = PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	card.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_canvas"], pal["border"], 1, 9, 10, 7))
+	card.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_canvas"], pal["border"], 1, 10, 12, 10))
 	var box: VBoxContainer = VBoxContainer.new()
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	box.add_theme_constant_override("separation", 6)
+	box.add_theme_constant_override("separation", 8)
 	var lbl: Label = Label.new()
 	lbl.text = title_text
 	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
-	lbl.add_theme_color_override("font_color", pal["text_muted"])
+	lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-1, 13))
+	lbl.add_theme_color_override("font_color", pal["text"])
 	box.add_child(lbl)
 	card.add_child(box)
 	parent.add_child(card)
@@ -151,6 +151,22 @@ func _compute_update_ui_sig() -> String:
 	var ready_apk: String = "1" if (upd_n.has_method("has_ready_android_apk") and bool(upd_n.call("has_ready_android_apk"))) else "0"
 	return "%s|%s|%s" % [tag_s, dl_ok, ready_apk]
 
+func _make_compact_notes_preview(raw_notes: String) -> String:
+	var lines_out: Array[String] = []
+	for ln in raw_notes.replace("\r\n", "\n").split("\n"):
+		var s: String = ln.strip_edges()
+		if s == "" or s.begins_with("#") or s.begins_with("==="):
+			continue
+		if s.begins_with("- ") or s.begins_with("* "):
+			s = "• " + s.substr(2).strip_edges()
+		lines_out.append(s)
+		if lines_out.size() >= 2:
+			break
+	var joined: String = "\n".join(lines_out)
+	if joined.length() > 170:
+		joined = joined.substr(0, 167) + "…"
+	return joined
+
 func build_ui() -> void:
 	_dirty_rebuild = false
 	_last_built_update_sig = _compute_update_ui_sig()
@@ -160,7 +176,51 @@ func build_ui() -> void:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
 	var small_f: int = CommonStyle.caption_font_size()
-	add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 11, 10, 10, 12, 0.30 if dark else 0.14))
+	var is_port: bool = _is_current_portrait()
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.23"))
+	add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 14, 12, 10, 14, 0.34 if dark else 0.16))
+
+	var outer_vbox: VBoxContainer = VBoxContainer.new()
+	outer_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	outer_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer_vbox.add_theme_constant_override("separation", 8)
+	add_child(outer_vbox)
+
+	# Шапка панели настроек
+	var hdr_row: HBoxContainer = HBoxContainer.new()
+	hdr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr_row.add_theme_constant_override("separation", 8)
+	outer_vbox.add_child(hdr_row)
+
+	var hdr_title: Label = Label.new()
+	hdr_title.text = "⚙️ Настройки"
+	hdr_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr_title.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(1, 15))
+	hdr_title.add_theme_color_override("font_color", pal["text"])
+	hdr_row.add_child(hdr_title)
+
+	var ver_badge: PanelContainer = PanelContainer.new()
+	ver_badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	ver_badge.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 7, 8, 2))
+	var ver_badge_lbl: Label = Label.new()
+	ver_badge_lbl.text = "v" + ver_str
+	ver_badge_lbl.add_theme_font_size_override("font_size", small_f)
+	ver_badge_lbl.add_theme_color_override("font_color", pal["text_muted"])
+	ver_badge.add_child(ver_badge_lbl)
+	hdr_row.add_child(ver_badge)
+
+	var close_btn: Button = Button.new()
+	close_btn.text = "✕"
+	close_btn.tooltip_text = "Закрыть настройки"
+	close_btn.custom_minimum_size = Vector2(32, 32)
+	var cl_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 8, 4, 2)
+	close_btn.add_theme_stylebox_override("normal", cl_sb)
+	var cl_hv: StyleBoxFlat = cl_sb.duplicate()
+	cl_hv.bg_color = pal["bg_hover"]
+	close_btn.add_theme_stylebox_override("hover", cl_hv)
+	close_btn.add_theme_color_override("font_color", pal["text"])
+	close_btn.pressed.connect(close)
+	hdr_row.add_child(close_btn)
 
 	_drawer_scroll = ScrollContainer.new()
 	_drawer_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -169,36 +229,49 @@ func build_ui() -> void:
 	_drawer_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	_drawer_scroll.clip_contents = true
 	CommonStyle.enable_touch_scroll(_drawer_scroll)
-	add_child(_drawer_scroll)
+	outer_vbox.add_child(_drawer_scroll)
 
 	var root_vbox: VBoxContainer = VBoxContainer.new()
 	root_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	root_vbox.add_theme_constant_override("separation", 8)
+	root_vbox.add_theme_constant_override("separation", 10)
 	_drawer_scroll.add_child(root_vbox)
 	_drawer_content = root_vbox
 
-	# ===== 1. МОДЕЛЬ И ИНСТРУМЕНТЫ =====
-	var sec_ai: VBoxContainer = _make_section_card(root_vbox, "🤖 Модель и инструменты")
+	# ===== 1. ИИ И ИНСТРУМЕНТЫ =====
+	var sec_ai: VBoxContainer = _make_section_card(root_vbox, "🤖 ИИ и инструменты")
 	var active_v: Dictionary = vendor_manager.find_vendor_by_url(api.base_url)
 	var active_name: String = str(active_v.get("name", api.base_url)) if not active_v.is_empty() else api.base_url
+	var info_box: PanelContainer = PanelContainer.new()
+	info_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info_box.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 8, 10, 6))
 	var info_lbl: Label = Label.new()
-	info_lbl.text = "Провайдер: %s · %s" % [active_name, api.model_name]
+	info_lbl.text = "%s · %s" % [active_name, api.model_name]
 	info_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	info_lbl.add_theme_font_size_override("font_size", small_f)
 	info_lbl.add_theme_color_override("font_color", pal["text"])
-	sec_ai.add_child(info_lbl)
+	info_box.add_child(info_lbl)
+	sec_ai.add_child(info_box)
 	_info_lbl = info_lbl
 
-	var ai_flow: HFlowContainer = _make_flow(sec_ai, 6, 6)
+	var ai_grid: GridContainer = GridContainer.new()
+	ai_grid.columns = 2 if is_port else 3
+	ai_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ai_grid.add_theme_constant_override("h_separation", 8)
+	ai_grid.add_theme_constant_override("v_separation", 8)
+	sec_ai.add_child(ai_grid)
 
 	var vendors_open_btn: Button = Button.new()
 	vendors_open_btn.text = "🔌 Провайдеры"
-	vendors_open_btn.custom_minimum_size = Vector2(0, 32)
+	vendors_open_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vendors_open_btn.custom_minimum_size = Vector2(0, 36)
+	vendors_open_btn.clip_text = true
+	vendors_open_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	CommonStyle.apply_accent_button_style(vendors_open_btn, false, 8, 10, 4)
 	vendors_open_btn.pressed.connect(func():
 		close()
 		open_vendors_requested.emit()
 	)
-	ai_flow.add_child(vendors_open_btn)
+	ai_grid.add_child(vendors_open_btn)
 
 	var mcp_counts: Dictionary = _get_mcp_status_counts()
 	var mcp_conf: int = int(mcp_counts["configured"])
@@ -210,17 +283,24 @@ func build_ui() -> void:
 		mcp_open_btn.text = "🔴 MCP (0/%d)" % mcp_conf
 	else:
 		mcp_open_btn.text = "🧩 MCP"
-	mcp_open_btn.custom_minimum_size = Vector2(0, 32)
+	mcp_open_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mcp_open_btn.custom_minimum_size = Vector2(0, 36)
+	mcp_open_btn.clip_text = true
+	mcp_open_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	mcp_open_btn.tooltip_text = "Подключение MCP-сервисов, Custom REST API и инструкций для ИИ"
+	CommonStyle.apply_accent_button_style(mcp_open_btn, mcp_conn > 0, 8, 10, 4)
 	mcp_open_btn.pressed.connect(func():
 		close()
 		open_mcp_requested.emit()
 	)
-	ai_flow.add_child(mcp_open_btn)
+	ai_grid.add_child(mcp_open_btn)
 
 	var compress_btn: Button = Button.new()
 	compress_btn.text = "🗜️ Сжать контекст"
-	compress_btn.custom_minimum_size = Vector2(0, 32)
+	compress_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	compress_btn.custom_minimum_size = Vector2(0, 36)
+	compress_btn.clip_text = true
+	compress_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	compress_btn.disabled = not compress_context_available
 	compress_btn.tooltip_text = compress_context_tooltip
 	CommonStyle.apply_accent_button_style(compress_btn, compress_context_available, 8, 10, 4)
@@ -229,21 +309,24 @@ func build_ui() -> void:
 		compress_context_requested.emit()
 	)
 	_compress_btn = compress_btn
-	ai_flow.add_child(compress_btn)
+	ai_grid.add_child(compress_btn)
 
-	var timeout_wrap: HBoxContainer = HBoxContainer.new()
-	timeout_wrap.add_theme_constant_override("separation", 5)
+	var timeout_row: HBoxContainer = HBoxContainer.new()
+	timeout_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	timeout_row.add_theme_constant_override("separation", 8)
 	var timeout_lbl: Label = Label.new()
-	timeout_lbl.text = "⏱️ Таймаут (с):"
+	timeout_lbl.text = "⏱️ Таймаут ответа модели (сек):"
+	timeout_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	timeout_lbl.add_theme_font_size_override("font_size", small_f)
+	timeout_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	timeout_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	timeout_wrap.add_child(timeout_lbl)
+	timeout_row.add_child(timeout_lbl)
 	timeout_spin = SpinBox.new()
 	timeout_spin.min_value = 15
 	timeout_spin.max_value = 1800
 	timeout_spin.step = 15
 	timeout_spin.rounded = true
-	timeout_spin.custom_minimum_size = Vector2(78, 30)
+	timeout_spin.custom_minimum_size = Vector2(92, 34)
 	timeout_spin.value = api.get_effective_request_timeout()
 	timeout_spin.value_changed.connect(func(val: float):
 		var clamped_t: int = clampi(int(val), 15, 1800)
@@ -253,12 +336,15 @@ func build_ui() -> void:
 			vendor_manager.update_vendor(str(mv.get("id", "")), {"timeout_sec": clamped_t})
 		save_settings()
 	)
-	timeout_wrap.add_child(timeout_spin)
-	ai_flow.add_child(timeout_wrap)
+	timeout_row.add_child(timeout_spin)
+	sec_ai.add_child(timeout_row)
 
 	# ===== 2. ОФОРМЛЕНИЕ И ОБОИ =====
 	var sec_look: VBoxContainer = _make_section_card(root_vbox, "🎨 Тема и фоновый узор")
-	var theme_flow: HFlowContainer = _make_flow(sec_look, 6, 5)
+	var theme_row: HBoxContainer = HBoxContainer.new()
+	theme_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	theme_row.add_theme_constant_override("separation", 6)
+	sec_look.add_child(theme_row)
 	for t_item in [
 		{"mode": ThemeManager.ThemeMode.SYSTEM, "label": "🌓 Авто"},
 		{"mode": ThemeManager.ThemeMode.LIGHT, "label": "☀️ Светлая"},
@@ -267,21 +353,22 @@ func build_ui() -> void:
 		var tm_val: int = int(t_item["mode"])
 		var t_btn: Button = Button.new()
 		t_btn.text = str(t_item["label"])
-		t_btn.custom_minimum_size = Vector2(0, 30)
+		t_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		t_btn.custom_minimum_size = Vector2(0, 36)
 		t_btn.add_theme_font_size_override("font_size", small_f)
-		CommonStyle.apply_accent_button_style(t_btn, ThemeManager.current_mode == tm_val, 8, 9, 4)
+		CommonStyle.apply_accent_button_style(t_btn, ThemeManager.current_mode == tm_val, 8, 8, 4)
 		t_btn.pressed.connect(func():
 			theme_mode_changed.emit(tm_val)
 		)
-		theme_flow.add_child(t_btn)
+		theme_row.add_child(t_btn)
 
-	var pat_flow: HFlowContainer = _make_flow(sec_look, 5, 5)
+	var pat_flow: HFlowContainer = _make_flow(sec_look, 6, 6)
 	for pat_id in ThemeManager.BG_PATTERNS:
 		var p_btn: Button = Button.new()
 		p_btn.text = ThemeManager.get_bg_pattern_label(pat_id)
-		p_btn.custom_minimum_size = Vector2(0, 28)
+		p_btn.custom_minimum_size = Vector2(0, 32)
 		p_btn.add_theme_font_size_override("font_size", small_f)
-		CommonStyle.apply_accent_button_style(p_btn, ThemeManager.bg_pattern == pat_id, 8, 8, 3)
+		CommonStyle.apply_accent_button_style(p_btn, ThemeManager.bg_pattern == pat_id, 8, 10, 4)
 		var chosen_pat: String = pat_id
 		p_btn.pressed.connect(func():
 			ThemeManager.set_bg_pattern(chosen_pat)
@@ -292,8 +379,9 @@ func build_ui() -> void:
 	if ThemeManager.bg_pattern == "tg_random":
 		var rnd_btn: Button = Button.new()
 		rnd_btn.text = "🎲 Новый узор"
-		rnd_btn.custom_minimum_size = Vector2(0, 28)
+		rnd_btn.custom_minimum_size = Vector2(0, 32)
 		rnd_btn.add_theme_font_size_override("font_size", small_f)
+		CommonStyle.apply_accent_button_style(rnd_btn, false, 8, 10, 4)
 		rnd_btn.add_theme_color_override("font_color", pal["accent"])
 		rnd_btn.pressed.connect(func():
 			ThemeManager.reshuffle_bg_pattern()
@@ -302,182 +390,231 @@ func build_ui() -> void:
 		pat_flow.add_child(rnd_btn)
 
 	# ===== 3. МАСШТАБ И ВЕРХНИЙ ОТСТУП =====
-	var is_port: bool = _is_current_portrait()
-	var sec_scale: VBoxContainer = _make_section_card(root_vbox, "📐 Масштаб и верхний отступ (сейчас: %s)" % ("Вертикальная" if is_port else "Горизонтальная"))
-	var scale_flow: HFlowContainer = _make_flow(sec_scale, 10, 6)
+	var sec_scale: VBoxContainer = _make_section_card(root_vbox, "📐 Масштаб и экран (сейчас: %s)" % ("Вертикальная" if is_port else "Горизонтальная"))
 
-	# Горизонтальная масштаб
-	var land_box: HBoxContainer = HBoxContainer.new()
-	land_box.add_theme_constant_override("separation", 4)
+	var land_row: HBoxContainer = HBoxContainer.new()
+	land_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	land_row.add_theme_constant_override("separation", 6)
 	var land_lbl: Label = Label.new()
-	land_lbl.text = ("● " if not is_port else "") + "Гориз.:"
+	land_lbl.text = ("● " if not is_port else "") + "Горизонтальный масштаб"
+	land_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	land_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	land_lbl.add_theme_font_size_override("font_size", small_f)
-	if not is_port:
-		land_lbl.add_theme_color_override("font_color", pal["accent"])
-	land_box.add_child(land_lbl)
-	var land_val: Label = Label.new()
-	land_val.text = "%d%%" % int(round(ThemeManager.ui_scale_landscape * 100.0))
-	land_val.custom_minimum_size = Vector2(44, 28)
-	land_val.add_theme_font_size_override("font_size", small_f)
-	land_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	land_val.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_land_val_lbl = land_val
+	land_lbl.add_theme_color_override("font_color", pal["accent"] if not is_port else pal["text_muted"])
+	land_row.add_child(land_lbl)
 	var land_minus: Button = Button.new()
 	land_minus.text = "−"
-	land_minus.custom_minimum_size = Vector2(30, 30)
+	land_minus.custom_minimum_size = Vector2(34, 34)
 	land_minus.pressed.connect(func():
 		ThemeManager.set_ui_scale_landscape(ThemeManager.ui_scale_landscape - ThemeManager.UI_SCALE_STEP)
 		refresh_dynamic_labels()
 		ui_scale_changed.emit()
 	)
-	land_box.add_child(land_minus)
-	land_box.add_child(land_val)
+	land_row.add_child(land_minus)
+	var land_val: Label = Label.new()
+	land_val.text = "%d%%" % int(round(ThemeManager.ui_scale_landscape * 100.0))
+	land_val.custom_minimum_size = Vector2(48, 34)
+	land_val.add_theme_font_size_override("font_size", small_f)
+	land_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	land_val.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_land_val_lbl = land_val
+	land_row.add_child(land_val)
 	var land_plus: Button = Button.new()
 	land_plus.text = "+"
-	land_plus.custom_minimum_size = Vector2(30, 30)
+	land_plus.custom_minimum_size = Vector2(34, 34)
 	land_plus.pressed.connect(func():
 		ThemeManager.set_ui_scale_landscape(ThemeManager.ui_scale_landscape + ThemeManager.UI_SCALE_STEP)
 		refresh_dynamic_labels()
 		ui_scale_changed.emit()
 	)
-	land_box.add_child(land_plus)
-	scale_flow.add_child(land_box)
+	land_row.add_child(land_plus)
+	sec_scale.add_child(land_row)
 
-	# Вертикальная масштаб
-	var port_box: HBoxContainer = HBoxContainer.new()
-	port_box.add_theme_constant_override("separation", 4)
+	var port_row: HBoxContainer = HBoxContainer.new()
+	port_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	port_row.add_theme_constant_override("separation", 6)
 	var port_lbl: Label = Label.new()
-	port_lbl.text = ("● " if is_port else "") + "Верт.:"
+	port_lbl.text = ("● " if is_port else "") + "Вертикальный масштаб"
+	port_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	port_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	port_lbl.add_theme_font_size_override("font_size", small_f)
-	if is_port:
-		port_lbl.add_theme_color_override("font_color", pal["accent"])
-	port_box.add_child(port_lbl)
-	var port_val: Label = Label.new()
-	port_val.text = "%d%%" % int(round(ThemeManager.ui_scale_portrait * 100.0))
-	port_val.custom_minimum_size = Vector2(44, 28)
-	port_val.add_theme_font_size_override("font_size", small_f)
-	port_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	port_val.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_port_val_lbl = port_val
+	port_lbl.add_theme_color_override("font_color", pal["accent"] if is_port else pal["text_muted"])
+	port_row.add_child(port_lbl)
 	var port_minus: Button = Button.new()
 	port_minus.text = "−"
-	port_minus.custom_minimum_size = Vector2(30, 30)
+	port_minus.custom_minimum_size = Vector2(34, 34)
 	port_minus.pressed.connect(func():
 		ThemeManager.set_ui_scale_portrait(ThemeManager.ui_scale_portrait - ThemeManager.UI_SCALE_STEP)
 		refresh_dynamic_labels()
 		ui_scale_changed.emit()
 	)
-	port_box.add_child(port_minus)
-	port_box.add_child(port_val)
+	port_row.add_child(port_minus)
+	var port_val: Label = Label.new()
+	port_val.text = "%d%%" % int(round(ThemeManager.ui_scale_portrait * 100.0))
+	port_val.custom_minimum_size = Vector2(48, 34)
+	port_val.add_theme_font_size_override("font_size", small_f)
+	port_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	port_val.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_port_val_lbl = port_val
+	port_row.add_child(port_val)
 	var port_plus: Button = Button.new()
 	port_plus.text = "+"
-	port_plus.custom_minimum_size = Vector2(30, 30)
+	port_plus.custom_minimum_size = Vector2(34, 34)
 	port_plus.pressed.connect(func():
 		ThemeManager.set_ui_scale_portrait(ThemeManager.ui_scale_portrait + ThemeManager.UI_SCALE_STEP)
 		refresh_dynamic_labels()
 		ui_scale_changed.emit()
 	)
-	port_box.add_child(port_plus)
-	scale_flow.add_child(port_box)
+	port_row.add_child(port_plus)
+	sec_scale.add_child(port_row)
 
-	var reset_scale_btn: Button = Button.new()
-	reset_scale_btn.text = "↺ 100%"
-	reset_scale_btn.custom_minimum_size = Vector2(0, 30)
-	reset_scale_btn.add_theme_font_size_override("font_size", small_f)
-	reset_scale_btn.pressed.connect(func():
-		ThemeManager.reset_ui_scales()
-		refresh_dynamic_labels()
-		ui_scale_changed.emit()
-	)
-	scale_flow.add_child(reset_scale_btn)
-
-	# Верхний отступ под шторку / вырез (раздельно для вертикали и горизонтали)
-	var inset_flow: HFlowContainer = _make_flow(sec_scale, 8, 5)
-	var inset_lbl: Label = Label.new()
-	inset_lbl.text = "Отступ сверху (шторка):"
-	inset_lbl.add_theme_font_size_override("font_size", small_f)
-	inset_lbl.add_theme_color_override("font_color", pal["text_muted"])
-	inset_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	inset_flow.add_child(inset_lbl)
+	var inset_row: HBoxContainer = HBoxContainer.new()
+	inset_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inset_row.add_theme_constant_override("separation", 6)
+	sec_scale.add_child(inset_row)
 
 	var inset_p_btn: Button = Button.new()
-	inset_p_btn.text = "📱 Верт.: " + ("Небольшой" if ThemeManager.top_inset_portrait else "Нет")
-	inset_p_btn.custom_minimum_size = Vector2(0, 30)
+	inset_p_btn.text = "📱 Отступ верт.: " + ("Да" if ThemeManager.top_inset_portrait else "Нет")
+	inset_p_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inset_p_btn.custom_minimum_size = Vector2(0, 34)
+	inset_p_btn.clip_text = true
+	inset_p_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	inset_p_btn.add_theme_font_size_override("font_size", small_f)
-	CommonStyle.apply_accent_button_style(inset_p_btn, ThemeManager.top_inset_portrait, 8, 8, 3)
+	CommonStyle.apply_accent_button_style(inset_p_btn, ThemeManager.top_inset_portrait, 8, 8, 4)
 	_inset_p_btn = inset_p_btn
 	inset_p_btn.pressed.connect(func():
 		ThemeManager.set_top_inset_portrait(not ThemeManager.top_inset_portrait)
 		refresh_dynamic_labels()
 		top_inset_changed.emit()
 	)
-	inset_flow.add_child(inset_p_btn)
+	inset_row.add_child(inset_p_btn)
 
 	var inset_l_btn: Button = Button.new()
-	inset_l_btn.text = "🖥️ Гориз.: " + ("Небольшой" if ThemeManager.top_inset_landscape else "Нет")
-	inset_l_btn.custom_minimum_size = Vector2(0, 30)
+	inset_l_btn.text = "🖥️ Отступ гориз.: " + ("Да" if ThemeManager.top_inset_landscape else "Нет")
+	inset_l_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inset_l_btn.custom_minimum_size = Vector2(0, 34)
+	inset_l_btn.clip_text = true
+	inset_l_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	inset_l_btn.add_theme_font_size_override("font_size", small_f)
-	CommonStyle.apply_accent_button_style(inset_l_btn, ThemeManager.top_inset_landscape, 8, 8, 3)
+	CommonStyle.apply_accent_button_style(inset_l_btn, ThemeManager.top_inset_landscape, 8, 8, 4)
 	_inset_l_btn = inset_l_btn
 	inset_l_btn.pressed.connect(func():
 		ThemeManager.set_top_inset_landscape(not ThemeManager.top_inset_landscape)
 		refresh_dynamic_labels()
 		top_inset_changed.emit()
 	)
-	inset_flow.add_child(inset_l_btn)
+	inset_row.add_child(inset_l_btn)
 
-	# ===== 4. СЕССИЯ И ОБНОВЛЕНИЯ =====
-	var sec_sess: VBoxContainer = _make_section_card(root_vbox, "💾 Сессия и обновления")
-	var drawer_flow: HFlowContainer = _make_flow(sec_sess, 6, 6)
+	var reset_scale_btn: Button = Button.new()
+	reset_scale_btn.text = "↺ 100%"
+	reset_scale_btn.tooltip_text = "Сбросить масштаб интерфейса к 100%"
+	reset_scale_btn.custom_minimum_size = Vector2(72, 34)
+	reset_scale_btn.add_theme_font_size_override("font_size", small_f)
+	CommonStyle.apply_accent_button_style(reset_scale_btn, false, 8, 8, 4)
+	reset_scale_btn.pressed.connect(func():
+		ThemeManager.reset_ui_scales()
+		refresh_dynamic_labels()
+		ui_scale_changed.emit()
+	)
+	inset_row.add_child(reset_scale_btn)
+
+	# ===== 4. СЕССИЯ И ПЕСОЧНИЦА =====
+	var sec_sess: VBoxContainer = _make_section_card(root_vbox, "💾 Сессия и песочница")
+	var sess_row: HBoxContainer = HBoxContainer.new()
+	sess_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sess_row.add_theme_constant_override("separation", 8)
+	sec_sess.add_child(sess_row)
 
 	var export_btn: Button = Button.new()
 	export_btn.text = "💾 Сохранить"
-	export_btn.custom_minimum_size = Vector2(0, 32)
+	export_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	export_btn.custom_minimum_size = Vector2(0, 36)
+	export_btn.clip_text = true
+	export_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	CommonStyle.apply_accent_button_style(export_btn, false, 8, 8, 4)
 	export_btn.pressed.connect(func():
 		close()
 		export_session_requested.emit()
 	)
-	drawer_flow.add_child(export_btn)
+	sess_row.add_child(export_btn)
 
 	var import_btn: Button = Button.new()
 	import_btn.text = "📂 Загрузить"
-	import_btn.custom_minimum_size = Vector2(0, 32)
+	import_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	import_btn.custom_minimum_size = Vector2(0, 36)
+	import_btn.clip_text = true
+	import_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	CommonStyle.apply_accent_button_style(import_btn, false, 8, 8, 4)
 	import_btn.pressed.connect(func():
 		close()
 		import_session_requested.emit()
 	)
-	drawer_flow.add_child(import_btn)
+	sess_row.add_child(import_btn)
 
 	var clear_btn: Button = Button.new()
-	clear_btn.text = "❌ Сбросить"
-	clear_btn.add_theme_color_override("font_color", Color("#f87171") if dark else Color("#dc2626"))
-	clear_btn.custom_minimum_size = Vector2(0, 32)
+	clear_btn.text = "🗑 Сбросить"
+	clear_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	clear_btn.custom_minimum_size = Vector2(0, 36)
+	clear_btn.clip_text = true
+	clear_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	var danger_col: Color = Color("#f87171") if dark else Color("#dc2626")
+	var clr_sb: StyleBoxFlat = StyleBoxFlat.new()
+	clr_sb.bg_color = Color(danger_col.r, danger_col.g, danger_col.b, 0.12)
+	clr_sb.border_color = Color(danger_col.r, danger_col.g, danger_col.b, 0.50)
+	clr_sb.set_border_width_all(1)
+	clr_sb.set_corner_radius_all(8)
+	clr_sb.content_margin_left = 8
+	clr_sb.content_margin_right = 8
+	clr_sb.content_margin_top = 4
+	clr_sb.content_margin_bottom = 4
+	clear_btn.add_theme_stylebox_override("normal", clr_sb)
+	var clr_hv: StyleBoxFlat = clr_sb.duplicate()
+	clr_hv.bg_color = Color(danger_col.r, danger_col.g, danger_col.b, 0.22)
+	clear_btn.add_theme_stylebox_override("hover", clr_hv)
+	clear_btn.add_theme_color_override("font_color", danger_col)
 	clear_btn.pressed.connect(func():
 		close()
 		clear_requested.emit()
 	)
-	drawer_flow.add_child(clear_btn)
+	sess_row.add_child(clear_btn)
 
 	if has_last_sandbox_state:
 		var sb_btn: Button = Button.new()
 		var sb_title: String = last_sandbox_title.strip_edges()
-		if sb_title.length() > 24:
-			sb_title = sb_title.substr(0, 22) + "…"
-		sb_btn.text = ("🕹️ Песочница: " + sb_title) if sb_title != "" else "🕹️ Вернуться в песочницу"
-		sb_btn.custom_minimum_size = Vector2(0, 32)
+		if sb_title.length() > 30:
+			sb_title = sb_title.substr(0, 28) + "…"
+		sb_btn.text = ("🕹️ Вернуться в песочницу: " + sb_title) if sb_title != "" else "🕹️ Вернуться в песочницу"
+		sb_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sb_btn.custom_minimum_size = Vector2(0, 36)
+		sb_btn.clip_text = true
+		sb_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		CommonStyle.apply_accent_button_style(sb_btn, true, 8, 10, 4)
 		sb_btn.pressed.connect(func():
 			close()
 			open_last_sandbox_requested.emit()
 		)
-		drawer_flow.add_child(sb_btn)
+		sec_sess.add_child(sb_btn)
 
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.6"))
+	# ===== 5. ОБНОВЛЕНИЯ ПРИЛОЖЕНИЯ =====
+	var sec_upd: VBoxContainer = _make_section_card(root_vbox, "🚀 Обновления приложения")
+	var upd_top_row: HBoxContainer = HBoxContainer.new()
+	upd_top_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	upd_top_row.add_theme_constant_override("separation", 8)
+	sec_upd.add_child(upd_top_row)
+
+	var upd_ver_lbl: Label = Label.new()
+	upd_ver_lbl.text = "Установлена версия v%s" % ver_str
+	upd_ver_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	upd_ver_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	upd_ver_lbl.add_theme_font_size_override("font_size", small_f)
+	upd_ver_lbl.add_theme_color_override("font_color", pal["text_muted"])
+	upd_top_row.add_child(upd_ver_lbl)
+
 	var check_upd_btn: Button = Button.new()
-	check_upd_btn.text = "🔄 Обновления (v%s)" % ver_str
-	check_upd_btn.custom_minimum_size = Vector2(0, 32)
+	check_upd_btn.text = "🔄 Проверить"
+	check_upd_btn.custom_minimum_size = Vector2(128, 34)
+	check_upd_btn.add_theme_font_size_override("font_size", small_f)
+	CommonStyle.apply_accent_button_style(check_upd_btn, false, 8, 10, 4)
 	check_upd_btn.pressed.connect(func():
 		var upd: Node = get_node_or_null("/root/UpdateManager")
 		if upd != null and upd.has_method("check_for_updates"):
@@ -485,7 +622,7 @@ func build_ui() -> void:
 			check_upd_btn.disabled = true
 			upd.call("check_for_updates", true)
 	)
-	drawer_flow.add_child(check_upd_btn)
+	upd_top_row.add_child(check_upd_btn)
 
 	var upd_node: Node = get_node_or_null("/root/UpdateManager")
 	var cached_rel_var: Variant = upd_node.get("last_release_info") if upd_node != null else {}
@@ -494,40 +631,80 @@ func build_ui() -> void:
 		var new_tag: String = str(rel_d.get("tag", rel_d.get("version", "")))
 		var is_dl_100: bool = bool(upd_node.get("download_completed_100"))
 		var has_ready_apk: bool = upd_node != null and upd_node.has_method("has_ready_android_apk") and bool(upd_node.call("has_ready_android_apk"))
+
+		var rel_card: PanelContainer = PanelContainer.new()
+		rel_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var rel_sb: StyleBoxFlat = StyleBoxFlat.new()
+		rel_sb.bg_color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.14 if dark else 0.10)
+		rel_sb.border_color = pal["accent"]
+		rel_sb.set_border_width_all(1)
+		rel_sb.set_corner_radius_all(9)
+		rel_sb.content_margin_left = 10
+		rel_sb.content_margin_right = 10
+		rel_sb.content_margin_top = 8
+		rel_sb.content_margin_bottom = 8
+		rel_card.add_theme_stylebox_override("panel", rel_sb)
+		sec_upd.add_child(rel_card)
+
+		var rel_box: VBoxContainer = VBoxContainer.new()
+		rel_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rel_box.add_theme_constant_override("separation", 6)
+		rel_card.add_child(rel_box)
+
+		var rel_hdr: Label = Label.new()
+		rel_hdr.text = "✨ Доступно обновление %s" % new_tag
+		rel_hdr.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-1, 13))
+		rel_hdr.add_theme_color_override("font_color", pal["text"])
+		rel_box.add_child(rel_hdr)
+
+		var raw_notes: String = str(rel_d.get("notes", "")).strip_edges()
+		var preview_notes: String = _make_compact_notes_preview(raw_notes)
+		if preview_notes != "":
+			var notes_lbl: Label = Label.new()
+			notes_lbl.text = preview_notes
+			notes_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			notes_lbl.add_theme_font_size_override("font_size", maxi(11, small_f - 1))
+			notes_lbl.add_theme_color_override("font_color", pal["text_muted"])
+			rel_box.add_child(notes_lbl)
+
 		var install_upd_btn: Button = Button.new()
 		if has_ready_apk:
 			install_upd_btn.text = "📦 Установить скачанный APK (%s)" % new_tag
 		else:
-			install_upd_btn.text = ("📦 Запустить установщик %s" % new_tag) if is_dl_100 else ("⬇️ Установить %s" % new_tag)
-		install_upd_btn.custom_minimum_size = Vector2(0, 32)
-		CommonStyle.apply_accent_button_style(install_upd_btn, true, 8, 10, 4)
+			install_upd_btn.text = ("📦 Запустить установщик %s" % new_tag) if is_dl_100 else ("⬆️ Обновить до %s" % new_tag)
+		install_upd_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		install_upd_btn.custom_minimum_size = Vector2(0, 38)
+		CommonStyle.apply_accent_button_style(install_upd_btn, true, 8, 10, 6)
 		install_upd_btn.pressed.connect(func():
 			install_update_requested.emit()
 		)
-		drawer_flow.add_child(install_upd_btn)
+		rel_box.add_child(install_upd_btn)
+
 		if is_dl_100:
 			var manual_gh_btn: Button = Button.new()
 			manual_gh_btn.text = "🌐 Скачать с GitHub вручную"
 			manual_gh_btn.tooltip_text = "Открыть страницу релиза или прямое скачивание APK/ZIP в браузере (резервный способ)"
-			manual_gh_btn.custom_minimum_size = Vector2(0, 32)
+			manual_gh_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			manual_gh_btn.custom_minimum_size = Vector2(0, 34)
 			CommonStyle.apply_accent_button_style(manual_gh_btn, false, 8, 10, 4)
 			manual_gh_btn.pressed.connect(func():
 				var upd_m: Node = get_node_or_null("/root/UpdateManager")
 				if upd_m != null and upd_m.has_method("open_github_release_fallback"):
 					upd_m.call("open_github_release_fallback")
 			)
-			drawer_flow.add_child(manual_gh_btn)
+			rel_box.add_child(manual_gh_btn)
 
 	var auto_upd_cb: CheckBox = CheckBox.new()
-	auto_upd_cb.text = "Автопроверка обновлений"
+	auto_upd_cb.text = "Автопроверка обновлений при запуске"
 	auto_upd_cb.add_theme_font_size_override("font_size", small_f)
+	auto_upd_cb.add_theme_color_override("font_color", pal["text"])
 	auto_upd_cb.button_pressed = bool(upd_node.get("auto_check_updates")) if upd_node != null else true
 	auto_upd_cb.toggled.connect(func(pressed: bool):
 		var upd: Node = get_node_or_null("/root/UpdateManager")
 		if upd != null and upd.has_method("set_auto_check"):
 			upd.call("set_auto_check", pressed)
 	)
-	drawer_flow.add_child(auto_upd_cb)
+	sec_upd.add_child(auto_upd_cb)
 
 func refresh_dynamic_labels() -> void:
 	if _land_val_lbl != null and is_instance_valid(_land_val_lbl):
@@ -535,15 +712,15 @@ func refresh_dynamic_labels() -> void:
 	if _port_val_lbl != null and is_instance_valid(_port_val_lbl):
 		_port_val_lbl.text = "%d%%" % int(round(ThemeManager.ui_scale_portrait * 100.0))
 	if _inset_p_btn != null and is_instance_valid(_inset_p_btn):
-		_inset_p_btn.text = "📱 Верт.: " + ("Небольшой" if ThemeManager.top_inset_portrait else "Нет")
-		CommonStyle.apply_accent_button_style(_inset_p_btn, ThemeManager.top_inset_portrait, 8, 8, 3)
+		_inset_p_btn.text = "📱 Отступ верт.: " + ("Да" if ThemeManager.top_inset_portrait else "Нет")
+		CommonStyle.apply_accent_button_style(_inset_p_btn, ThemeManager.top_inset_portrait, 8, 8, 4)
 	if _inset_l_btn != null and is_instance_valid(_inset_l_btn):
-		_inset_l_btn.text = "🖥️ Гориз.: " + ("Небольшой" if ThemeManager.top_inset_landscape else "Нет")
-		CommonStyle.apply_accent_button_style(_inset_l_btn, ThemeManager.top_inset_landscape, 8, 8, 3)
+		_inset_l_btn.text = "🖥️ Отступ гориз.: " + ("Да" if ThemeManager.top_inset_landscape else "Нет")
+		CommonStyle.apply_accent_button_style(_inset_l_btn, ThemeManager.top_inset_landscape, 8, 8, 4)
 	if _info_lbl != null and is_instance_valid(_info_lbl) and vendor_manager != null and api != null:
 		var av: Dictionary = vendor_manager.find_vendor_by_url(api.base_url)
 		var aname: String = str(av.get("name", api.base_url)) if not av.is_empty() else api.base_url
-		_info_lbl.text = "Провайдер: %s · %s" % [aname, api.model_name]
+		_info_lbl.text = "%s · %s" % [aname, api.model_name]
 
 func schedule_rebuild() -> void:
 	if not is_open or _rebuild_scheduled:
@@ -582,15 +759,15 @@ func _compute_drawer_frame() -> Dictionary:
 	if current_anchor != null and is_instance_valid(current_anchor):
 		var ar: Rect2 = current_anchor.get_global_rect()
 		top_y = maxf(top_safe + 4.0, ar.position.y + ar.size.y + 6.0)
-	var drawer_w: float = minf(maxf(200.0, vp.x - 16.0), 740.0)
+	var drawer_w: float = minf(maxf(260.0, vp.x - 16.0), 660.0)
 	var left_x: float = clampf((vp.x - drawer_w) * 0.5, 8.0, maxf(8.0, vp.x - drawer_w - 8.0))
-	var avail_h: float = maxf(140.0, vp.y - kb_h - top_y - 10.0)
+	var avail_h: float = maxf(160.0, vp.y - kb_h - top_y - 10.0)
 	return {"left_x": left_x, "top_y": top_y, "w": drawer_w, "avail_h": avail_h}
 
 func _apply_drawer_width_and_pos() -> void:
 	var f: Dictionary = _compute_drawer_frame()
 	global_position = Vector2(float(f["left_x"]), float(f["top_y"]))
-	size = Vector2(float(f["w"]), minf(float(f["avail_h"]), 360.0))
+	size = Vector2(float(f["w"]), minf(float(f["avail_h"]), 420.0))
 
 func _finish_open_after_layout() -> void:
 	await get_tree().process_frame
@@ -608,8 +785,8 @@ func _position_drawer(animate: bool = false) -> void:
 	var target_h: float = avail_h
 	if _drawer_content != null and is_instance_valid(_drawer_content):
 		_drawer_content.reset_size()
-		var content_h: float = _drawer_content.get_combined_minimum_size().y + 22.0
-		if content_h > 80.0:
+		var content_h: float = _drawer_content.get_combined_minimum_size().y + 72.0
+		if content_h > 100.0:
 			target_h = minf(avail_h, content_h)
 	size = Vector2(drawer_w, target_h)
 	if animate:

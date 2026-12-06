@@ -825,7 +825,7 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			u_actions.add_child(u_ctx_b)
 			u_actions.add_child(u_tmp_b)
 		u_actions.add_child(_create_copy_icon_button(action_text, on_copy_text))
-		if on_delete_message.is_valid():
+		if current_mode == "chat" and on_delete_message.is_valid():
 			u_actions.add_child(_create_delete_icon_button(idx_box, true, current_font_size, on_delete_message))
 		u_vbox.add_child(u_actions)
 
@@ -907,8 +907,6 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			g_hdr.add_child(g_sp)
 			g_hdr.add_child(_create_copy_context_button(e, current_font_size, on_copy_text, false))
 			g_hdr.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
-			if on_delete_message.is_valid():
-				g_hdr.add_child(_create_delete_icon_button(idx_box, false, current_font_size, on_delete_message))
 			a_vbox.add_child(g_hdr)
 			var formatted_narrative: String = CommonStyle.format_bbcode(raw_narrative)
 			var a_rtl: RichTextLabel = _make_rich_label(formatted_narrative, current_font_size)

@@ -139,6 +139,8 @@ func _setup_banner() -> void:
 		insert_idx = ui["bottom_dock_panel"].get_index()
 	elif ui.has("input_container") and ui["input_container"].get_parent() == left_vbox:
 		insert_idx = ui["input_container"].get_index()
+	elif ui.has("status_update_row") and ui["status_update_row"].get_parent() == left_vbox:
+		insert_idx = ui["status_update_row"].get_index()
 	elif ui.has("live_status_label") and ui["live_status_label"].get_parent() == left_vbox:
 		insert_idx = ui["live_status_label"].get_index()
 	left_vbox.add_child(_banner)

@@ -1,6 +1,72 @@
 class_name NarrativeWelcomeBuilder
 extends RefCounted
 
+static func apply_theme(r: Dictionary) -> void:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	if r.has("welcome_title_lbl") and is_instance_valid(r["welcome_title_lbl"]):
+		(r["welcome_title_lbl"] as Label).add_theme_color_override("font_color", pal["accent"])
+	if r.has("welcome_params_panel") and is_instance_valid(r["welcome_params_panel"]):
+		var p_bg: Color = Color(pal["bg_panel"].r, pal["bg_panel"].g, pal["bg_panel"].b, 0.96 if dark else 0.98)
+		var p_brd: Color = Color("#475569") if dark else Color("#cbd5e1")
+		var psb: StyleBoxFlat = CommonStyle.make_flat_stylebox(p_bg, p_brd, 1, 12, 14, 12, 6, 0.22 if dark else 0.08)
+		(r["welcome_params_panel"] as PanelContainer).add_theme_stylebox_override("panel", psb)
+	for lbl_key in ["welcome_diff_lbl", "welcome_acts_lbl", "welcome_loc_lbl"]:
+		if r.has(lbl_key) and is_instance_valid(r[lbl_key]):
+			(r[lbl_key] as Label).add_theme_color_override("font_color", pal["text"])
+	var track_col: Color = Color("#64748b") if dark else Color("#94a3b8")
+	var track_brd: Color = Color("#94a3b8") if dark else Color("#64748b")
+	for sl_key in ["param_acts_slider", "param_loc_slider"]:
+		if r.has(sl_key) and is_instance_valid(r[sl_key]):
+			var sl: HSlider = r[sl_key] as HSlider
+			var track_sb: StyleBoxFlat = StyleBoxFlat.new()
+			track_sb.bg_color = track_col
+			track_sb.border_color = track_brd
+			track_sb.set_border_width_all(1)
+			track_sb.set_corner_radius_all(4)
+			track_sb.content_margin_top = 4
+			track_sb.content_margin_bottom = 4
+			sl.add_theme_stylebox_override("slider", track_sb)
+			var fill_sb: StyleBoxFlat = StyleBoxFlat.new()
+			fill_sb.bg_color = pal["accent"]
+			fill_sb.set_corner_radius_all(4)
+			fill_sb.content_margin_top = 4
+			fill_sb.content_margin_bottom = 4
+			sl.add_theme_stylebox_override("grabber_area", fill_sb)
+			var fill_hi: StyleBoxFlat = fill_sb.duplicate()
+			fill_hi.bg_color = pal["accent"].lightened(0.12)
+			sl.add_theme_stylebox_override("grabber_area_highlight", fill_hi)
+	var field_bg: Color = pal["bg_canvas"] if dark else Color("#ffffff")
+	var field_brd: Color = Color("#64748b") if dark else Color("#94a3b8")
+	if r.has("param_diff_opt") and is_instance_valid(r["param_diff_opt"]):
+		var opt: OptionButton = r["param_diff_opt"] as OptionButton
+		var opt_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(field_bg, field_brd, 1, 8, 10, 6)
+		opt.add_theme_stylebox_override("normal", opt_sb)
+		var opt_hv: StyleBoxFlat = opt_sb.duplicate()
+		opt_hv.border_color = pal["accent"]
+		opt.add_theme_stylebox_override("hover", opt_hv)
+		opt.add_theme_stylebox_override("pressed", opt_hv)
+		opt.add_theme_color_override("font_color", pal["text"])
+		opt.add_theme_color_override("font_hover_color", pal["text"])
+		opt.add_theme_color_override("font_pressed_color", pal["text"])
+	for inp_key in ["param_acts_input", "param_loc_input"]:
+		if r.has(inp_key) and is_instance_valid(r[inp_key]):
+			var le: LineEdit = r[inp_key] as LineEdit
+			var le_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(field_bg, field_brd, 1, 8, 8, 5)
+			le.add_theme_stylebox_override("normal", le_sb)
+			var le_f: StyleBoxFlat = le_sb.duplicate()
+			le_f.border_color = pal["accent"]
+			le_f.set_border_width_all(2)
+			le.add_theme_stylebox_override("focus", le_f)
+			le.add_theme_color_override("font_color", pal["text"])
+	if r.has("param_permadeath_check") and is_instance_valid(r["param_permadeath_check"]):
+		var cb: CheckBox = r["param_permadeath_check"] as CheckBox
+		cb.add_theme_color_override("font_color", pal["text"])
+		cb.add_theme_color_override("font_hover_color", pal["text"])
+		cb.add_theme_color_override("font_pressed_color", pal["text"])
+		cb.add_theme_color_override("font_hover_pressed_color", pal["text"])
+		cb.add_theme_color_override("font_focus_color", pal["text"])
+
 static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	var welcome_scroll: ScrollContainer = ScrollContainer.new()
 	welcome_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -45,19 +111,19 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 
 	var params_panel: PanelContainer = PanelContainer.new()
 	params_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	params_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	var params_vbox: VBoxContainer = VBoxContainer.new()
 	params_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	params_vbox.add_theme_constant_override("separation", 8)
+	params_vbox.add_theme_constant_override("separation", 10)
 	params_panel.add_child(params_vbox)
 	welcome_panel.add_child(params_panel)
+	r["welcome_params_panel"] = params_panel
 
 	var diff_row: HBoxContainer = HBoxContainer.new()
 	diff_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	diff_row.add_theme_constant_override("separation", 8)
+	diff_row.add_theme_constant_override("separation", 10)
 	var diff_lbl: Label = Label.new()
 	diff_lbl.text = "Сложность:"
-	diff_lbl.add_theme_color_override("font_color", ThemeManager.get_palette()["text_muted"])
+	diff_lbl.custom_minimum_size = Vector2(148, 0)
 	diff_row.add_child(diff_lbl)
 	r["welcome_diff_lbl"] = diff_lbl
 
@@ -67,6 +133,7 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	diff_opt.add_item("Сложная")
 	diff_opt.add_item("Кошмар")
 	diff_opt.selected = 2
+	diff_opt.custom_minimum_size = Vector2(0, 34)
 	diff_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	diff_row.add_child(diff_opt)
 	params_vbox.add_child(diff_row)
@@ -74,10 +141,10 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 
 	var acts_row: HBoxContainer = HBoxContainer.new()
 	acts_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	acts_row.add_theme_constant_override("separation", 8)
+	acts_row.add_theme_constant_override("separation", 10)
 	var acts_lbl: Label = Label.new()
 	acts_lbl.text = "Актов сюжета:"
-	acts_lbl.add_theme_color_override("font_color", ThemeManager.get_palette()["text_muted"])
+	acts_lbl.custom_minimum_size = Vector2(148, 0)
 	acts_row.add_child(acts_lbl)
 	r["welcome_acts_lbl"] = acts_lbl
 
@@ -86,6 +153,7 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	acts_slider.max_value = 5
 	acts_slider.step = 1
 	acts_slider.value = 3
+	acts_slider.custom_minimum_size = Vector2(0, 28)
 	acts_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	acts_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	acts_row.add_child(acts_slider)
@@ -93,7 +161,8 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 
 	var acts_input: LineEdit = LineEdit.new()
 	acts_input.text = "3"
-	acts_input.custom_minimum_size = Vector2(52, 0)
+	acts_input.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	acts_input.custom_minimum_size = Vector2(56, 34)
 	acts_row.add_child(acts_input)
 	params_vbox.add_child(acts_row)
 	r["param_acts_input"] = acts_input
@@ -110,10 +179,10 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 
 	var loc_row: HBoxContainer = HBoxContainer.new()
 	loc_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	loc_row.add_theme_constant_override("separation", 8)
+	loc_row.add_theme_constant_override("separation", 10)
 	var loc_lbl: Label = Label.new()
 	loc_lbl.text = "Стартовых локаций:"
-	loc_lbl.add_theme_color_override("font_color", ThemeManager.get_palette()["text_muted"])
+	loc_lbl.custom_minimum_size = Vector2(148, 0)
 	loc_row.add_child(loc_lbl)
 	r["welcome_loc_lbl"] = loc_lbl
 
@@ -122,6 +191,7 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	loc_slider.max_value = 8
 	loc_slider.step = 1
 	loc_slider.value = 5
+	loc_slider.custom_minimum_size = Vector2(0, 28)
 	loc_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	loc_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	loc_row.add_child(loc_slider)
@@ -129,7 +199,8 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 
 	var loc_input: LineEdit = LineEdit.new()
 	loc_input.text = "5"
-	loc_input.custom_minimum_size = Vector2(52, 0)
+	loc_input.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	loc_input.custom_minimum_size = Vector2(56, 34)
 	loc_row.add_child(loc_input)
 	params_vbox.add_child(loc_row)
 	r["param_loc_input"] = loc_input
@@ -210,3 +281,5 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	choices_container.visible = false
 	parent_vbox.add_child(choices_container)
 	r["choices_container"] = choices_container
+
+	apply_theme(r)

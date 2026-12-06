@@ -43,6 +43,8 @@ var _current_genre: String = "scifi"
 
 var _pending_update_info: Dictionary = {}
 var _is_update_downloading: bool = false
+var _inline_update_dismissed: bool = false
+var _inline_update_tag: String = ""
 var _update_status_text: String = ""
 var _pending_user_timestamp: String = ""
 var _syncing_feed_vbar: bool = false
@@ -380,6 +382,7 @@ func _finish_startup_async() -> void:
 		ui["live_status_label"].clip_text = false
 		ui["live_status_label"].max_lines_visible = 3
 		ui["live_status_label"].size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_ensure_inline_update_row()
 	_apply_theme_to_ui()
 	_update_mcp_status_dot()
 
@@ -2453,9 +2456,11 @@ func _get_idle_status_text() -> String:
 
 func _refresh_idle_status() -> void:
 	if is_generating or is_bg_expanding or not ui.has("live_status_label"):
+		_update_inline_update_bar()
 		return
 	ui["live_status_label"].text = _get_idle_status_text()
 	_set_live_status_color(temp_context_mode or no_context_mode)
+	_update_inline_update_bar()
 
 func _refresh_context_ui_light() -> void:
 	var mode_tok: int = story.game_tokens if story.current_mode == "game" else story.chat_tokens
@@ -2762,6 +2767,8 @@ func _on_toggle_temp_context_index(idx: int, is_user_msg: bool) -> void:
 	show_toast("⏳ Сообщение добавлено во временный контекст" if next_val else "⏱️ Сообщение убрано из временного контекста")
 
 func _on_delete_message_index(idx: int, is_user_msg: bool) -> void:
+	if story.current_mode != "chat":
+		return
 	if is_generating:
 		show_toast("Дождитесь завершения текущей генерации")
 		return
@@ -2996,12 +3003,9 @@ func _apply_theme_to_ui() -> void:
 	_update_mcp_status_dot()
 	if mcp_agent != null:
 		mcp_agent.style_banner()
-	if ui.has("welcome_title_lbl"):
-		ui["welcome_title_lbl"].add_theme_color_override("font_color", pal["accent"])
-	for wl_key in ["welcome_diff_lbl", "welcome_acts_lbl", "welcome_loc_lbl", "welcome_permadeath_lbl"]:
-		if ui.has(wl_key):
-			ui[wl_key].add_theme_color_override("font_color", pal["text_muted"])
+	NarrativeWelcomeBuilder.apply_theme(ui)
 	_set_live_status_color(is_generating or is_bg_expanding)
+	_update_inline_update_bar()
 	if ui.has("fast_mode_btn"):
 		_update_fast_mode_btn_ui()
 	_update_web_search_btn_ui()
@@ -3056,6 +3060,7 @@ func _bind_updater() -> void:
 			_pending_update_info.clear()
 			_is_update_downloading = false
 			_update_status_text = ""
+			_update_inline_update_bar()
 			update_smartbar_ui()
 			if settings_drawer != null:
 				if settings_drawer.is_open:
@@ -3078,7 +3083,9 @@ func _bind_updater() -> void:
 	if updater.has_signal("update_install_started"):
 		updater.connect("update_install_started", func(msg: String):
 			_is_update_downloading = false
+			_inline_update_dismissed = true
 			_update_status_text = "✅ Установка обновления..."
+			_update_inline_update_bar()
 			update_smartbar_ui()
 			if settings_drawer != null:
 				if settings_drawer.is_open:
@@ -3091,6 +3098,7 @@ func _bind_updater() -> void:
 		updater.connect("update_install_failed", func(msg: String):
 			_is_update_downloading = false
 			_refresh_update_status_label()
+			_update_inline_update_bar()
 			if settings_drawer != null:
 				if settings_drawer.is_open:
 					settings_drawer.schedule_rebuild()
@@ -3110,10 +3118,133 @@ func _refresh_update_status_label() -> void:
 		_update_status_text = "🆕 %s (⚙️)" % ver
 	update_smartbar_ui()
 
+func _ensure_inline_update_row() -> void:
+	if not ui.has("live_status_label") or ui.has("status_update_row"):
+		return
+	var lbl: Label = ui["live_status_label"] as Label
+	if lbl == null or not is_instance_valid(lbl):
+		return
+	var parent: Node = lbl.get_parent()
+	if parent == null:
+		return
+	var idx: int = lbl.get_index()
+	var row: HBoxContainer = HBoxContainer.new()
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_theme_constant_override("separation", 6)
+	parent.remove_child(lbl)
+	parent.add_child(row)
+	parent.move_child(row, idx)
+	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(lbl)
+
+	var upd_btn: Button = Button.new()
+	upd_btn.text = "⬆️ Обновить"
+	upd_btn.visible = false
+	upd_btn.custom_minimum_size = Vector2(0, 26)
+	upd_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	upd_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+	upd_btn.pressed.connect(func():
+		_inline_update_dismissed = true
+		_update_inline_update_bar()
+		_on_update_now_pressed()
+	)
+	row.add_child(upd_btn)
+
+	var dismiss_btn: Button = Button.new()
+	dismiss_btn.text = "✕"
+	dismiss_btn.tooltip_text = "Скрыть уведомление об обновлении"
+	dismiss_btn.visible = false
+	dismiss_btn.custom_minimum_size = Vector2(26, 26)
+	dismiss_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	dismiss_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+	dismiss_btn.pressed.connect(func():
+		_inline_update_dismissed = true
+		_update_inline_update_bar()
+	)
+	row.add_child(dismiss_btn)
+
+	ui["status_update_row"] = row
+	ui["inline_update_btn"] = upd_btn
+	ui["inline_update_dismiss_btn"] = dismiss_btn
+
+func _update_inline_update_bar() -> void:
+	if not ui.has("inline_update_btn") or not ui.has("inline_update_dismiss_btn"):
+		return
+	var upd_btn: Button = ui["inline_update_btn"] as Button
+	var dis_btn: Button = ui["inline_update_dismiss_btn"] as Button
+	if upd_btn == null or not is_instance_valid(upd_btn) or dis_btn == null or not is_instance_valid(dis_btn):
+		return
+	var should_show: bool = (
+		not _pending_update_info.is_empty()
+		and not _is_update_downloading
+		and not _inline_update_dismissed
+		and not is_generating
+		and not is_bg_expanding
+	)
+	upd_btn.visible = should_show
+	dis_btn.visible = should_show
+	if not should_show:
+		return
+	var ver_tag: String = str(_pending_update_info.get("tag", _pending_update_info.get("version", ""))).strip_edges()
+	upd_btn.text = ("⬆️ Обновить (%s)" % ver_tag) if ver_tag != "" else "⬆️ Обновить"
+	upd_btn.tooltip_text = "Скачать и установить обновление %s" % ver_tag
+	CommonStyle.apply_accent_button_style(upd_btn, true, 7, 9, 2)
+	var pal: Dictionary = ThemeManager.get_palette()
+	var d_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 7, 6, 2)
+	dis_btn.add_theme_stylebox_override("normal", d_sb)
+	var d_hv: StyleBoxFlat = d_sb.duplicate()
+	d_hv.bg_color = pal["bg_hover"]
+	dis_btn.add_theme_stylebox_override("hover", d_hv)
+	dis_btn.add_theme_color_override("font_color", pal["text_muted"])
+
+func _append_release_notes_to_chat(info: Dictionary) -> void:
+	if story == null or info.is_empty():
+		return
+	var tag: String = str(info.get("tag", info.get("version", ""))).strip_edges()
+	if tag == "":
+		return
+	var updater: Node = get_node_or_null("/root/UpdateManager")
+	if updater != null and updater.has_method("has_announced_release") and bool(updater.call("has_announced_release", tag)):
+		return
+	for existing_v in story.chat_story_log:
+		if existing_v is Dictionary and str((existing_v as Dictionary).get("release_note_tag", "")) == tag:
+			if updater != null and updater.has_method("mark_release_announced"):
+				updater.call("mark_release_announced", tag)
+			return
+	var notes_raw: String = str(info.get("notes", "")).strip_edges()
+	var body_md: String = notes_raw if notes_raw != "" else "Установлена версия %s. Подробности релиза доступны на GitHub." % tag
+	var entry: Dictionary = {
+		"action": "",
+		"narrative": "✨ **Обновление %s**\n\n%s" % [tag, body_md],
+		"model": "Обновление " + tag,
+		"assistant_in_context": false,
+		"assistant_temp_context": false,
+		"user_in_context": false,
+		"user_temp_context": false,
+		"release_note_tag": tag,
+		"timestamp": Time.get_time_string_from_system().substr(0, 5)
+	}
+	story.chat_story_log.append(entry)
+	if updater != null and updater.has_method("mark_release_announced"):
+		updater.call("mark_release_announced", tag)
+	_recalculate_chat_context_tokens()
+	if story.current_mode == "chat":
+		append_latest_narrative_entry()
+		_refresh_context_ui_light()
+	else:
+		NarrativeManager.invalidate_mode_cache(ui)
+	_trigger_auto_save(true)
+
 func _on_update_available(info: Dictionary) -> void:
+	var new_tag: String = str(info.get("tag", info.get("version", ""))).strip_edges()
+	if new_tag != "" and new_tag != _inline_update_tag:
+		_inline_update_dismissed = false
+		_inline_update_tag = new_tag
 	_pending_update_info = info
 	_is_update_downloading = false
 	_refresh_update_status_label()
+	_update_inline_update_bar()
 	if settings_drawer != null:
 		if settings_drawer.is_open:
 			settings_drawer.build_ui()
@@ -3121,21 +3252,25 @@ func _on_update_available(info: Dictionary) -> void:
 		else:
 			settings_drawer.mark_dirty()
 	var ver: String = str(info.get("tag", info.get("version", "")))
-	show_toast("Доступно обновление %s (установка в ⚙️ Настройках)" % ver)
+	show_toast("Доступно обновление %s (кнопка «Обновить» в статусе или ⚙️ Настройках)" % ver)
 
 func _on_update_now_pressed() -> void:
 	var updater: Node = get_node_or_null("/root/UpdateManager")
 	if updater == null:
-		return
-	if updater.has_method("has_ready_android_apk") and bool(updater.call("has_ready_android_apk")):
-		if updater.has_method("retry_android_install"):
-			updater.call("retry_android_install")
 		return
 	var info: Dictionary = _pending_update_info
 	if info.is_empty():
 		var cached_rel: Variant = updater.get("last_release_info")
 		if cached_rel is Dictionary:
 			info = cached_rel as Dictionary
+	_inline_update_dismissed = true
+	_update_inline_update_bar()
+	if not info.is_empty():
+		_append_release_notes_to_chat(info)
+	if updater.has_method("has_ready_android_apk") and bool(updater.call("has_ready_android_apk")):
+		if updater.has_method("retry_android_install"):
+			updater.call("retry_android_install")
+		return
 	if info.is_empty():
 		return
 	_pending_update_info = info
@@ -3153,7 +3288,9 @@ func _on_update_skip_pressed() -> void:
 		updater.call("skip_version", ver)
 	_pending_update_info.clear()
 	_is_update_downloading = false
+	_inline_update_dismissed = true
 	_update_status_text = ""
+	_update_inline_update_bar()
 	update_smartbar_ui()
 	show_toast("Версия v%s пропущена до следующего релиза" % ver)
 

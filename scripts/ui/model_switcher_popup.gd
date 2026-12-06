@@ -15,6 +15,9 @@ var _search_edit: LineEdit
 var _list_vbox: VBoxContainer
 var _scroll: ScrollContainer
 var _query: String = ""
+var _filter_mode: String = "all"
+var _filter_btns: Dictionary = {}
+var _active_banner_lbl: Label = null
 var _group_expanded: Dictionary = {
 	"favs": true,
 	"recent": true
@@ -24,7 +27,6 @@ func _ready() -> void:
 	visible = false
 	z_index = 95
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	# Внешний контейнер не должен обрезать тень скруглённой рамки — иначе в углах появляются серые треугольники
 	clip_contents = false
 	custom_minimum_size = Vector2.ZERO
 
@@ -32,15 +34,38 @@ func setup(vm: VendorManager, api_client: ApiClient) -> void:
 	vendor_manager = vm
 	api = api_client
 
+func _active_summary_text() -> String:
+	if api == null:
+		return "Модель не выбрана"
+	var m_name: String = api.model_name.strip_edges()
+	if m_name == "":
+		m_name = "Не выбрана"
+	var v_name: String = ""
+	if vendor_manager != null:
+		var mv: Dictionary = vendor_manager.find_vendor_by_url(api.base_url)
+		if not mv.is_empty():
+			v_name = str(mv.get("name", "")).split("(")[0].strip_edges()
+	if v_name != "":
+		return "%s · %s" % [m_name, v_name]
+	return m_name
+
+func _update_filter_buttons_style() -> void:
+	for fk in _filter_btns.keys():
+		var fb: Button = _filter_btns[fk] as Button
+		if fb != null and is_instance_valid(fb):
+			CommonStyle.apply_accent_button_style(fb, str(fk) == _filter_mode, 8, 8, 4)
+
 func _build_shell() -> void:
 	for c in get_children():
 		remove_child(c)
 		c.queue_free()
+	_filter_btns.clear()
 
 	clip_contents = false
 	custom_minimum_size = Vector2.ZERO
 	var pal: Dictionary = ThemeManager.get_palette()
-	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 12, 8, 8, 12, 0.35 if ThemeManager.is_dark() else 0.14)
+	var dark: bool = ThemeManager.is_dark()
+	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 14, 12, 10, 14, 0.38 if dark else 0.16)
 	add_theme_stylebox_override("panel", sb)
 
 	var root: VBoxContainer = VBoxContainer.new()
@@ -48,20 +73,109 @@ func _build_shell() -> void:
 	root.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	root.clip_contents = true
 	root.custom_minimum_size = Vector2.ZERO
-	root.add_theme_constant_override("separation", 6)
+	root.add_theme_constant_override("separation", 8)
 	add_child(root)
 
+	# Шапка с активной моделью и кнопкой закрытия
+	var top_card: PanelContainer = PanelContainer.new()
+	top_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var top_sb: StyleBoxFlat = StyleBoxFlat.new()
+	top_sb.bg_color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.14 if dark else 0.10)
+	top_sb.border_color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.45)
+	top_sb.set_border_width_all(1)
+	top_sb.set_corner_radius_all(10)
+	top_sb.content_margin_left = 10
+	top_sb.content_margin_right = 8
+	top_sb.content_margin_top = 6
+	top_sb.content_margin_bottom = 6
+	top_card.add_theme_stylebox_override("panel", top_sb)
+	root.add_child(top_card)
+
+	var top_row: HBoxContainer = HBoxContainer.new()
+	top_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_row.add_theme_constant_override("separation", 8)
+	top_card.add_child(top_row)
+
+	var top_txt: VBoxContainer = VBoxContainer.new()
+	top_txt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_txt.add_theme_constant_override("separation", 1)
+	top_row.add_child(top_txt)
+
+	var cap_lbl: Label = Label.new()
+	cap_lbl.text = "Активная модель"
+	cap_lbl.add_theme_font_size_override("font_size", maxi(11, CommonStyle.caption_font_size() - 1))
+	cap_lbl.add_theme_color_override("font_color", pal["text_muted"])
+	top_txt.add_child(cap_lbl)
+
+	_active_banner_lbl = Label.new()
+	_active_banner_lbl.text = _active_summary_text()
+	_active_banner_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_active_banner_lbl.clip_text = true
+	_active_banner_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_active_banner_lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(0, 14))
+	_active_banner_lbl.add_theme_color_override("font_color", pal["text"])
+	top_txt.add_child(_active_banner_lbl)
+
+	var close_btn: Button = Button.new()
+	close_btn.text = "✕"
+	close_btn.tooltip_text = "Закрыть выбор модели"
+	close_btn.custom_minimum_size = Vector2(32, 32)
+	close_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var cl_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 8, 4, 2)
+	close_btn.add_theme_stylebox_override("normal", cl_sb)
+	var cl_hv: StyleBoxFlat = cl_sb.duplicate()
+	cl_hv.bg_color = pal["bg_hover"]
+	close_btn.add_theme_stylebox_override("hover", cl_hv)
+	close_btn.add_theme_color_override("font_color", pal["text"])
+	close_btn.pressed.connect(close)
+	top_row.add_child(close_btn)
+
+	# Строка поиска
 	_search_edit = LineEdit.new()
-	_search_edit.placeholder_text = "🔍 Поиск модели..."
+	_search_edit.placeholder_text = "🔍 Поиск модели или провайдера..."
 	_search_edit.clear_button_enabled = true
 	_search_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_search_edit.custom_minimum_size = Vector2(0, 36)
+	_search_edit.custom_minimum_size = Vector2(0, 38)
 	_search_edit.text = _query
+	var s_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_canvas"], pal["border"], 1, 9, 10, 6)
+	_search_edit.add_theme_stylebox_override("normal", s_sb)
+	var s_focus: StyleBoxFlat = s_sb.duplicate()
+	s_focus.border_color = pal["accent"]
+	s_focus.set_border_width_all(2)
+	_search_edit.add_theme_stylebox_override("focus", s_focus)
 	_search_edit.text_changed.connect(func(txt: String):
 		_query = txt
 		refresh_list()
 	)
 	root.add_child(_search_edit)
+
+	# Быстрые фильтры
+	var filter_row: HBoxContainer = HBoxContainer.new()
+	filter_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	filter_row.add_theme_constant_override("separation", 6)
+	root.add_child(filter_row)
+
+	for f_item in [
+		{"id": "all", "label": "Все"},
+		{"id": "favs", "label": "★ Избранные"},
+		{"id": "free", "label": "🆓 Бесплатные"}
+	]:
+		var fid: String = str(f_item["id"])
+		var fbtn: Button = Button.new()
+		fbtn.text = str(f_item["label"])
+		fbtn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		fbtn.custom_minimum_size = Vector2(0, 32)
+		fbtn.clip_text = true
+		fbtn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		fbtn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+		fbtn.pressed.connect(func():
+			_filter_mode = fid
+			_update_filter_buttons_style()
+			refresh_list()
+		)
+		filter_row.add_child(fbtn)
+		_filter_btns[fid] = fbtn
+	_update_filter_buttons_style()
 
 	_scroll = ScrollContainer.new()
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -76,18 +190,19 @@ func _build_shell() -> void:
 	_list_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_list_vbox.clip_contents = true
 	_list_vbox.custom_minimum_size = Vector2.ZERO
-	_list_vbox.add_theme_constant_override("separation", 6)
+	_list_vbox.add_theme_constant_override("separation", 8)
 	_scroll.add_child(_list_vbox)
 
 	var sep: HSeparator = HSeparator.new()
 	root.add_child(sep)
 
 	var footer_btn: Button = Button.new()
-	footer_btn.text = "🔌 Настроить провайдеров и модели"
+	footer_btn.text = "🔌 Провайдеры и API-ключи"
 	footer_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	footer_btn.clip_text = true
 	footer_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	footer_btn.custom_minimum_size = Vector2(0, 32)
+	footer_btn.custom_minimum_size = Vector2(0, 36)
+	CommonStyle.apply_accent_button_style(footer_btn, false, 9, 10, 6)
 	footer_btn.pressed.connect(func():
 		close()
 		open_vendors_requested.emit()
@@ -115,18 +230,18 @@ func _make_collapsible_group_header(group_key: String, title_text: String, subti
 	var hdr_panel: PanelContainer = PanelContainer.new()
 	hdr_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr_panel.clip_contents = true
-	hdr_panel.custom_minimum_size = Vector2.ZERO
+	hdr_panel.custom_minimum_size = Vector2(0, 38)
 	hdr_panel.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 
 	var hsb: StyleBoxFlat = StyleBoxFlat.new()
-	hsb.bg_color = Color(pal["bg_subtle"].r, pal["bg_subtle"].g, pal["bg_subtle"].b, 0.75 if dark else 0.85)
-	hsb.border_color = Color(pal["border"].r, pal["border"].g, pal["border"].b, 0.55)
+	hsb.bg_color = Color(pal["bg_subtle"].r, pal["bg_subtle"].g, pal["bg_subtle"].b, 0.92 if dark else 0.96)
+	hsb.border_color = pal["accent"] if is_expanded else Color(pal["border"].r, pal["border"].g, pal["border"].b, 0.75)
 	hsb.set_border_width_all(1)
-	hsb.set_corner_radius_all(8)
-	hsb.content_margin_left = 8
-	hsb.content_margin_right = 8
-	hsb.content_margin_top = 5
-	hsb.content_margin_bottom = 5
+	hsb.set_corner_radius_all(9)
+	hsb.content_margin_left = 10
+	hsb.content_margin_right = 10
+	hsb.content_margin_top = 6
+	hsb.content_margin_bottom = 6
 	hdr_panel.add_theme_stylebox_override("panel", hsb)
 
 	var vbox: VBoxContainer = VBoxContainer.new()
@@ -137,24 +252,41 @@ func _make_collapsible_group_header(group_key: String, title_text: String, subti
 	vbox.add_theme_constant_override("separation", 2)
 	hdr_panel.add_child(vbox)
 
-	var arrow: String = "▼" if is_expanded else "▶"
+	var hdr_row: HBoxContainer = HBoxContainer.new()
+	hdr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hdr_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(hdr_row)
+
+	var arrow: String = "▾" if is_expanded else "▸"
 	var title_lbl: Label = Label.new()
-	title_lbl.text = "%s %s (%d)" % [arrow, title_text, count]
+	title_lbl.text = "%s %s" % [arrow, title_text]
 	title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	title_lbl.max_lines_visible = 2
+	title_lbl.clip_text = true
 	title_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	title_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
-	title_lbl.add_theme_color_override("font_color", pal["text"] if is_expanded else pal["text_muted"])
-	vbox.add_child(title_lbl)
+	title_lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-1, 13))
+	title_lbl.add_theme_color_override("font_color", pal["text"])
+	hdr_row.add_child(title_lbl)
+
+	var cnt_panel: PanelContainer = PanelContainer.new()
+	cnt_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cnt_panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var cnt_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 6, 6, 1)
+	cnt_panel.add_theme_stylebox_override("panel", cnt_sb)
+	var cnt_lbl: Label = Label.new()
+	cnt_lbl.text = str(count)
+	cnt_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cnt_lbl.add_theme_font_size_override("font_size", maxi(11, CommonStyle.caption_font_size() - 1))
+	cnt_lbl.add_theme_color_override("font_color", pal["accent"] if is_expanded else pal["text_muted"])
+	cnt_panel.add_child(cnt_lbl)
+	hdr_row.add_child(cnt_panel)
 
 	if subtitle_text.strip_edges() != "":
 		var sub_lbl: Label = Label.new()
 		sub_lbl.text = subtitle_text.strip_edges()
 		sub_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		sub_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		sub_lbl.max_lines_visible = 2
+		sub_lbl.clip_text = true
 		sub_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		sub_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		sub_lbl.add_theme_font_size_override("font_size", maxi(11, CommonStyle.caption_font_size() - 1))
@@ -184,6 +316,7 @@ func _make_collapsible_group_header(group_key: String, title_text: String, subti
 
 func _make_model_row(v_dict: Dictionary, m_name: String, show_vendor_tag: bool) -> HBoxContainer:
 	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
 	var vid: String = str(v_dict.get("id", ""))
 	var v_name: String = str(v_dict.get("name", vid))
 	var is_act: bool = _is_active_entry(v_dict, m_name)
@@ -191,18 +324,19 @@ func _make_model_row(v_dict: Dictionary, m_name: String, show_vendor_tag: bool) 
 	var st: String = vendor_manager.get_model_status(vid, m_name) if vendor_manager != null else ""
 
 	var row: HBoxContainer = HBoxContainer.new()
-	row.add_theme_constant_override("separation", 3)
+	row.add_theme_constant_override("separation", 6)
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.clip_contents = true
-	row.custom_minimum_size = Vector2.ZERO
+	row.custom_minimum_size = Vector2(0, 38)
 
 	var m_btn: Button = Button.new()
 	m_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	m_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	m_btn.custom_minimum_size = Vector2(0, 30)
+	m_btn.custom_minimum_size = Vector2(0, 38)
 	m_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
 	m_btn.clip_text = true
 	m_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	m_btn.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-1, 13))
 	var short_v: String = v_name.split("(")[0].strip_edges()
 	var is_free_m: bool = VendorManager.is_free_model(v_dict, m_name)
 	var status_prefix: String = ""
@@ -215,10 +349,10 @@ func _make_model_row(v_dict: Dictionary, m_name: String, show_vendor_tag: bool) 
 		status_tip = " · Лимит запросов / нужен ключ"
 	elif is_free_m:
 		status_prefix = "🆓 "
-		status_tip = " · Free tier"
+		status_tip = " · Бесплатный тариф"
 	var label_txt: String = status_prefix + m_name
 	if show_vendor_tag and short_v != "":
-		label_txt = "%s · %s" % [label_txt, short_v]
+		label_txt = "%s  ·  %s" % [label_txt, short_v]
 	if is_act:
 		label_txt = "✓ " + label_txt
 	m_btn.text = label_txt
@@ -226,23 +360,28 @@ func _make_model_row(v_dict: Dictionary, m_name: String, show_vendor_tag: bool) 
 
 	var normal_sb: StyleBoxFlat = StyleBoxFlat.new()
 	if is_act:
-		normal_sb.bg_color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.16)
+		normal_sb.bg_color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.20 if dark else 0.14)
 		normal_sb.border_color = pal["accent"]
 		normal_sb.set_border_width_all(1)
 	else:
-		normal_sb.bg_color = Color(0, 0, 0, 0)
-	normal_sb.set_corner_radius_all(8)
-	normal_sb.content_margin_left = 8
-	normal_sb.content_margin_right = 6
-	normal_sb.content_margin_top = 4
-	normal_sb.content_margin_bottom = 4
+		normal_sb.bg_color = Color(pal["bg_canvas"].r, pal["bg_canvas"].g, pal["bg_canvas"].b, 0.55 if dark else 0.72)
+		normal_sb.border_color = Color(pal["border"].r, pal["border"].g, pal["border"].b, 0.45)
+		normal_sb.set_border_width_all(1)
+	normal_sb.set_corner_radius_all(9)
+	normal_sb.content_margin_left = 10
+	normal_sb.content_margin_right = 8
+	normal_sb.content_margin_top = 6
+	normal_sb.content_margin_bottom = 6
 	m_btn.add_theme_stylebox_override("normal", normal_sb)
 
 	var hover_sb: StyleBoxFlat = normal_sb.duplicate()
-	hover_sb.bg_color = pal["bg_subtle"]
+	hover_sb.bg_color = pal["bg_hover"]
+	hover_sb.border_color = pal["accent"]
 	m_btn.add_theme_stylebox_override("hover", hover_sb)
-	if is_act:
-		m_btn.add_theme_color_override("font_color", pal["accent"])
+	var pressed_sb: StyleBoxFlat = hover_sb.duplicate()
+	m_btn.add_theme_stylebox_override("pressed", pressed_sb)
+	m_btn.add_theme_color_override("font_color", pal["accent"] if is_act else pal["text"])
+	m_btn.add_theme_color_override("font_hover_color", pal["text"])
 	m_btn.pressed.connect(func():
 		vendor_manager.set_active(vid, m_name)
 		close()
@@ -252,14 +391,16 @@ func _make_model_row(v_dict: Dictionary, m_name: String, show_vendor_tag: bool) 
 
 	var star_btn: Button = Button.new()
 	star_btn.text = "★" if is_fav else "☆"
-	star_btn.custom_minimum_size = Vector2(30, 30)
+	star_btn.custom_minimum_size = Vector2(36, 38)
 	star_btn.tooltip_text = "Убрать из избранного" if is_fav else "Добавить в избранное"
 	var star_sb: StyleBoxFlat = StyleBoxFlat.new()
-	star_sb.bg_color = Color(0, 0, 0, 0)
-	star_sb.set_corner_radius_all(8)
+	star_sb.bg_color = Color(0.96, 0.62, 0.04, 0.14) if is_fav else Color(pal["bg_canvas"].r, pal["bg_canvas"].g, pal["bg_canvas"].b, 0.45)
+	star_sb.border_color = Color(0.96, 0.62, 0.04, 0.45) if is_fav else Color(pal["border"].r, pal["border"].g, pal["border"].b, 0.40)
+	star_sb.set_border_width_all(1)
+	star_sb.set_corner_radius_all(9)
 	star_btn.add_theme_stylebox_override("normal", star_sb)
 	var star_hv: StyleBoxFlat = star_sb.duplicate()
-	star_hv.bg_color = pal["bg_subtle"]
+	star_hv.bg_color = pal["bg_hover"]
 	star_btn.add_theme_stylebox_override("hover", star_hv)
 	star_btn.add_theme_color_override("font_color", Color("#f59e0b") if is_fav else pal["text_muted"])
 	star_btn.pressed.connect(func():
@@ -274,6 +415,8 @@ func _make_model_row(v_dict: Dictionary, m_name: String, show_vendor_tag: bool) 
 func refresh_list() -> void:
 	if _list_vbox == null or vendor_manager == null:
 		return
+	if _active_banner_lbl != null and is_instance_valid(_active_banner_lbl):
+		_active_banner_lbl.text = _active_summary_text()
 	for c in _list_vbox.get_children():
 		_list_vbox.remove_child(c)
 		c.queue_free()
@@ -281,15 +424,19 @@ func refresh_list() -> void:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var q: String = _query.strip_edges().to_lower()
 	var is_searching: bool = (q != "")
+	var only_favs: bool = (_filter_mode == "favs")
+	var only_free: bool = (_filter_mode == "free")
 	var enabled_vendors: Array[Dictionary] = vendor_manager.get_enabled_vendors()
 
-	# 1. Избранные модели (по умолчанию развёрнуты)
+	# 1. Избранные модели
 	var fav_entries: Array[Dictionary] = vendor_manager.get_favorite_entries_for_enabled()
 	var shown_favs: Array[Dictionary] = []
 	for entry in fav_entries:
 		var v_d: Dictionary = entry["vendor"]
 		var m_s: String = str(entry["model"])
 		var v_n: String = str(v_d.get("name", "")).to_lower()
+		if only_free and not VendorManager.is_free_model(v_d, m_s):
+			continue
 		if not is_searching or q in m_s.to_lower() or q in v_n:
 			shown_favs.append(entry)
 
@@ -297,29 +444,32 @@ func refresh_list() -> void:
 		var sec_fav: VBoxContainer = VBoxContainer.new()
 		sec_fav.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		sec_fav.clip_contents = true
-		sec_fav.add_theme_constant_override("separation", 3)
-		var fav_open: bool = true if is_searching else bool(_group_expanded.get("favs", true))
+		sec_fav.add_theme_constant_override("separation", 4)
+		var fav_open: bool = true if (is_searching or only_favs) else bool(_group_expanded.get("favs", true))
 		sec_fav.add_child(_make_collapsible_group_header("favs", "★ Избранные модели", "", shown_favs.size(), fav_open))
 		if fav_open:
 			for entry in shown_favs:
 				sec_fav.add_child(_make_model_row(entry["vendor"], str(entry["model"]), true))
 		_list_vbox.add_child(sec_fav)
 
-	# 2. Последние модели (по умолчанию развёрнуты)
-	var rec_entries: Array[Dictionary] = vendor_manager.get_recent_entries_for_enabled()
+	# 2. Последние модели (скрываем в фильтре только избранных)
 	var shown_rec: Array[Dictionary] = []
-	for entry in rec_entries:
-		var v_d: Dictionary = entry["vendor"]
-		var m_s: String = str(entry["model"])
-		var v_n: String = str(v_d.get("name", "")).to_lower()
-		if not is_searching or q in m_s.to_lower() or q in v_n:
-			shown_rec.append(entry)
+	if not only_favs:
+		var rec_entries: Array[Dictionary] = vendor_manager.get_recent_entries_for_enabled()
+		for entry in rec_entries:
+			var v_d: Dictionary = entry["vendor"]
+			var m_s: String = str(entry["model"])
+			var v_n: String = str(v_d.get("name", "")).to_lower()
+			if only_free and not VendorManager.is_free_model(v_d, m_s):
+				continue
+			if not is_searching or q in m_s.to_lower() or q in v_n:
+				shown_rec.append(entry)
 
 	if shown_rec.size() > 0:
 		var sec_rec: VBoxContainer = VBoxContainer.new()
 		sec_rec.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		sec_rec.clip_contents = true
-		sec_rec.add_theme_constant_override("separation", 3)
+		sec_rec.add_theme_constant_override("separation", 4)
 		var rec_open: bool = true if is_searching else bool(_group_expanded.get("recent", true))
 		sec_rec.add_child(_make_collapsible_group_header("recent", "🕘 Последние модели", "", shown_rec.size(), rec_open))
 		if rec_open:
@@ -327,45 +477,56 @@ func refresh_list() -> void:
 				sec_rec.add_child(_make_model_row(entry["vendor"], str(entry["model"]), true))
 		_list_vbox.add_child(sec_rec)
 
-	# 3. Группы подключённых провайдеров (по умолчанию свёрнуты, кроме поиска; модели без обязательного приватного ключа скрыты)
+	# 3. Группы подключённых провайдеров
 	var any_provider_shown: bool = false
-	for v_dict in enabled_vendors:
-		var vid: String = str(v_dict.get("id", ""))
-		var v_name: String = str(v_dict.get("name", "Провайдер"))
-		var v_lower: String = v_name.to_lower()
-		var avail_models: Array[String] = vendor_manager.get_display_models_for_vendor(v_dict)
-		if avail_models.is_empty():
-			continue
-		var matched_models: Array[String] = []
-		for ms in avail_models:
-			if not is_searching or q in ms.to_lower() or q in v_lower:
-				matched_models.append(ms)
+	if not only_favs:
+		for v_dict in enabled_vendors:
+			var vid: String = str(v_dict.get("id", ""))
+			var v_name: String = str(v_dict.get("name", "Провайдер"))
+			var v_lower: String = v_name.to_lower()
+			var avail_models: Array[String] = vendor_manager.get_display_models_for_vendor(v_dict)
+			if avail_models.is_empty():
+				continue
+			var matched_models: Array[String] = []
+			for ms in avail_models:
+				if only_free and not VendorManager.is_free_model(v_dict, ms):
+					continue
+				if not is_searching or q in ms.to_lower() or q in v_lower:
+					matched_models.append(ms)
 
-		if matched_models.is_empty():
-			continue
+			if matched_models.is_empty():
+				continue
 
-		any_provider_shown = true
-		var grp_key: String = "vendor_" + vid
-		var grp_open: bool = true if is_searching else bool(_group_expanded.get(grp_key, false))
-		var grp: VBoxContainer = VBoxContainer.new()
-		grp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		grp.clip_contents = true
-		grp.add_theme_constant_override("separation", 3)
-		var badge_parts: Array[String] = []
-		var lim_short: String = VendorManager.get_vendor_limit_hint_short(v_dict)
-		if lim_short != "":
-			badge_parts.append(lim_short)
-		if bool(v_dict.get("safe_12b_mode", false)):
-			badge_parts.append("12B Safe")
-		grp.add_child(_make_collapsible_group_header(grp_key, "🔌 " + v_name, " · ".join(badge_parts), matched_models.size(), grp_open))
-		if grp_open:
-			for ms in matched_models:
-				grp.add_child(_make_model_row(v_dict, ms, false))
-		_list_vbox.add_child(grp)
+			any_provider_shown = true
+			var grp_key: String = "vendor_" + vid
+			var grp_open: bool = true if (is_searching or only_free) else bool(_group_expanded.get(grp_key, false))
+			var grp: VBoxContainer = VBoxContainer.new()
+			grp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			grp.clip_contents = true
+			grp.add_theme_constant_override("separation", 4)
+			var badge_parts: Array[String] = []
+			var lim_short: String = VendorManager.get_vendor_limit_hint_short(v_dict)
+			if lim_short != "":
+				badge_parts.append(lim_short)
+			if bool(v_dict.get("safe_12b_mode", false)):
+				badge_parts.append("12B Safe")
+			grp.add_child(_make_collapsible_group_header(grp_key, "🔌 " + v_name, " · ".join(badge_parts), matched_models.size(), grp_open))
+			if grp_open:
+				for ms in matched_models:
+					grp.add_child(_make_model_row(v_dict, ms, false))
+			_list_vbox.add_child(grp)
 
 	if not any_provider_shown and shown_favs.is_empty() and shown_rec.is_empty():
 		var empty_lbl: Label = Label.new()
-		empty_lbl.text = "Нет доступных моделей по запросу.\nНастройте ключи и модели в «🔌 Провайдеры»."
+		if only_favs:
+			empty_lbl.text = "В избранном пока нет моделей.
+Нажмите ☆ рядом с нужной моделью на вкладке «Все»."
+		elif only_free:
+			empty_lbl.text = "Нет бесплатных моделей по запросу.
+Подключите провайдеров в «🔌 Провайдеры и API-ключи»."
+		else:
+			empty_lbl.text = "Нет доступных моделей по запросу.
+Настройте ключи и модели в «🔌 Провайдеры и API-ключи»."
 		empty_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		empty_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		empty_lbl.add_theme_color_override("font_color", pal["text_muted"])
@@ -402,21 +563,20 @@ func _position_popup(animate: bool = false) -> void:
 	var kb_h: float = CommonStyle.get_virtual_keyboard_height_ui(self)
 	var top_safe: float = float(CommonStyle.get_top_safe_inset_ui(self))
 	var top_y: float = maxf(top_safe + 4.0, 56.0)
-	var pop_w: float = clampf(vp.x - 16.0, 140.0, 420.0)
-	var left_x: float = 8.0
+	var pop_w: float = clampf(vp.x - 16.0, 260.0, minf(520.0, maxf(260.0, vp.x - 16.0)))
+	var left_x: float = clampf((vp.x - pop_w) * 0.5, 8.0, maxf(8.0, vp.x - pop_w - 8.0))
 	if current_anchor != null and is_instance_valid(current_anchor):
 		var ar: Rect2 = current_anchor.get_global_rect()
-		top_y = maxf(top_safe + 4.0, ar.position.y + ar.size.y + 4.0)
-	# Ширина и горизонтальная позиция выпадающего списка моделей строго равны кнопке выбора модели (toggle_button)!
+		top_y = maxf(top_safe + 4.0, ar.position.y + ar.size.y + 6.0)
 	if toggle_button != null and is_instance_valid(toggle_button):
 		var br: Rect2 = toggle_button.get_global_rect()
-		if br.size.x > 40.0:
-			pop_w = minf(br.size.x, maxf(120.0, vp.x - 8.0))
-			left_x = clampf(br.position.x, 4.0, maxf(4.0, vp.x - pop_w - 4.0))
-			if current_anchor == null or not is_instance_valid(current_anchor):
-				top_y = maxf(top_safe + 4.0, br.position.y + br.size.y + 4.0)
-	var max_h: float = maxf(140.0, vp.y - kb_h - top_y - 12.0)
-	var pop_h: float = minf(max_h, ModalsStyle.MODEL_POPUP_MAX_H)
+		var desired_w: float = maxf(br.size.x, 360.0)
+		pop_w = clampf(desired_w, minf(260.0, maxf(200.0, vp.x - 16.0)), minf(520.0, maxf(260.0, vp.x - 16.0)))
+		left_x = clampf(br.position.x, 8.0, maxf(8.0, vp.x - pop_w - 8.0))
+		if current_anchor == null or not is_instance_valid(current_anchor):
+			top_y = maxf(top_safe + 4.0, br.position.y + br.size.y + 6.0)
+	var max_h: float = maxf(180.0, vp.y - kb_h - top_y - 12.0)
+	var pop_h: float = minf(max_h, maxf(ModalsStyle.MODEL_POPUP_MAX_H, 560.0))
 	custom_minimum_size = Vector2.ZERO
 	global_position = Vector2(left_x, top_y)
 	size = Vector2(pop_w, pop_h)

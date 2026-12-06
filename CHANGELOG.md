@@ -2,6 +2,17 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.5.23]
+### Added
+- Inline **Update** and dismiss buttons right next to the idle status line when a new release is detected at startup.
+- Automatic release-notes entry added to Chat mode (marked excluded from AI context and deduplicated per version tag) right when clicking Update.
+- Quick filter chips (**All / Favorites / Free**) and active-model summary card in `ModelSwitcherPopup`.
+
+### Changed
+- Redesigned `ModelSwitcherPopup` and `SettingsDrawer` layouts for cleaner visual hierarchy, balanced action grids, comfortable touch/mouse targets, and a dedicated Updates section.
+- Raised visual contrast of the Game start screen settings block (Difficulty, Story Acts, Starting Locations, sliders, inputs, and Permadeath toggle) across both Light and Dark themes.
+- Disabled per-message deletion in Game mode so campaigns play cleanly as-is or via full reset.
+
 ## [0.5.22]
 ### Added
 - Deep Space Rangers 2-inspired overhaul of the offline Prison quest ("Колония Мацион"): 12 locations (including Shower & Laundry, Underground Club "Яма", and Guard Control Room), **Смекалка** stat, prison status & faction tension, trainable racing cockroach & Colony Championship, contraband crafting (shiv from aluminum spoon, EMP jammer, laser cutter, technician uniform), multi-step dossier investigation, milestone prison events, and 10 unique victory endings.
