@@ -1028,3 +1028,21 @@ static func create_progressive_blur_fade_material(tint: Color, blur_px: float, f
 	mat.set_shader_parameter("max_blur_px", maxf(0.0, blur_px))
 	mat.set_shader_parameter("from_top", 1.0 if from_top else 0.0)
 	return mat
+
+static func bind_option_popup_width(opt: OptionButton) -> void:
+	if opt == null or not is_instance_valid(opt):
+		return
+	var pop: PopupMenu = opt.get_popup()
+	if pop == null:
+		return
+	if pop.has_meta("_bound_btn_width"):
+		return
+	pop.set_meta("_bound_btn_width", true)
+	pop.about_to_popup.connect(func():
+		if not is_instance_valid(opt) or not is_instance_valid(pop):
+			return
+		var w: int = maxi(80, int(roundf(opt.size.x)))
+		pop.min_size.x = w
+		pop.max_size.x = w
+		pop.size.x = w
+	)

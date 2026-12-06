@@ -2,6 +2,20 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.5.25]
+### Fixed
+- Locked `ModelSwitcherPopup` and all `OptionButton` dropdown popups strictly to the width of their trigger buttons.
+- Eliminated popup shifting and scroll jumping when expanding or collapsing provider groups in `ModelSwitcherPopup`.
+- Kept the top navigation bar ("Чат · Игра · Модель · Настройки") fixed at the exact same top position across Chat and Game modes, placing the minimap and character status below it.
+
+### Changed
+- Sized `SettingsDrawer` to 95% of viewport width in portrait orientation and 50% in landscape orientation.
+
+## [0.5.24]
+### Changed
+- Added subtle translucency to the Game start screen editable story box and campaign parameters panel (Difficulty, Story Acts, Starting Locations, Permadeath) so the background pattern shows through while preserving high text and slider contrast in both Light and Dark themes.
+- Applied matching frosted translucency to the bottom input dock and main message input field.
+
 ## [0.5.23]
 ### Added
 - Inline **Update** and dismiss buttons right next to the idle status line when a new release is detected at startup.

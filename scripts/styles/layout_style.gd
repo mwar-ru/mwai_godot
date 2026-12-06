@@ -35,18 +35,18 @@ const BAR_PAD_X: int = 6
 const BAR_PAD_Y: int = 3
 const INPUT_PAD_X: int = 8
 const INPUT_PAD_Y: int = 3
-const FLOAT_PANEL_ALPHA_DARK: float = 0.80
-const FLOAT_PANEL_ALPHA_LIGHT: float = 0.84
+const FLOAT_PANEL_ALPHA_DARK: float = 0.68
+const FLOAT_PANEL_ALPHA_LIGHT: float = 0.72
 
 # --- Верхняя и нижняя подложки (плавный градиент + ослабевающий блюр) ---
 const TOP_FADE_BLUR_PX: float = 8.5              # Сила блюра у верхнего края (0.0 = без блюра)
 const TOP_FADE_FEATHER_PX: float = 24.0          # Плавный заход верхнего блюра на край ленты (px)
 const BOTTOM_FADE_BLUR_PX: float = 8.5           # Сила блюра у нижнего края (0.0 = без блюра)
 const BOTTOM_FADE_FEATHER_PX: float = 30.0       # Плавный заход нижнего блюра на край ленты (px)
-const TOP_FADE_COLOR_DARK: Color = Color(0.03, 0.05, 0.09, 0.76)
-const TOP_FADE_COLOR_LIGHT: Color = Color(0.93, 0.95, 0.98, 0.82)
-const BOTTOM_FADE_COLOR_DARK: Color = Color(0.03, 0.05, 0.09, 0.78)
-const BOTTOM_FADE_COLOR_LIGHT: Color = Color(0.93, 0.95, 0.98, 0.84)
+const TOP_FADE_COLOR_DARK: Color = Color(0.03, 0.05, 0.09, 0.64)
+const TOP_FADE_COLOR_LIGHT: Color = Color(0.93, 0.95, 0.98, 0.70)
+const BOTTOM_FADE_COLOR_DARK: Color = Color(0.03, 0.05, 0.09, 0.56)
+const BOTTOM_FADE_COLOR_LIGHT: Color = Color(0.93, 0.95, 0.98, 0.62)
 
 static func get_mobile_top_panel_height(viewport_h: float) -> float:
 	return clampf(
@@ -94,7 +94,8 @@ static func create_compact_input_style(focused: bool = false) -> StyleBoxFlat:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
 	var c_bg: Color = pal["bg_canvas"]
-	var glass_bg: Color = Color(c_bg.r, c_bg.g, c_bg.b, 0.82 if dark else 0.88)
+	var alpha_v: float = (0.68 if dark else 0.74) if focused else (0.56 if dark else 0.62)
+	var glass_bg: Color = Color(c_bg.r, c_bg.g, c_bg.b, alpha_v)
 	var border_c: Color = pal["accent"] if focused else pal["border"]
 	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(glass_bg, border_c, 1, 9, INPUT_PAD_X, INPUT_PAD_Y, 0, 0.0)
 	sb.anti_aliasing = true

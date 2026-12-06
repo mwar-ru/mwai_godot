@@ -1213,6 +1213,7 @@ func _build_custom_api_section(pal: Dictionary, is_narrow: bool, _ok_col: Color,
 				m_opt.add_item(hm)
 			var m_idx: int = CustomApiManager.HTTP_METHODS.find(str(ep.get("method", "GET")).to_upper())
 			m_opt.selected = m_idx if m_idx >= 0 else 0
+			CommonStyle.bind_option_popup_width(m_opt)
 			m_opt.custom_minimum_size = Vector2(92, 32)
 			m_opt.item_selected.connect(func(sel_i: int):
 				ep["method"] = CustomApiManager.HTTP_METHODS[sel_i]

@@ -728,7 +728,7 @@ func _get_active_scroll_container() -> ScrollContainer:
 	return null
 
 func _is_point_over_feed_overlay(pos: Vector2) -> bool:
-	for k in ["smart_bar_panel", "bottom_dock_panel", "input_container", "choices_scroll"]:
+	for k in ["smart_bar_panel", "mobile_top_row", "bottom_dock_panel", "input_container", "choices_scroll"]:
 		if ui.has(k) and ui[k] is Control:
 			var ctrl: Control = ui[k] as Control
 			if ctrl.is_visible_in_tree() and ctrl.get_global_rect().has_point(pos):

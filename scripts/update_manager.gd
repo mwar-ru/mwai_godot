@@ -100,7 +100,7 @@ func _process(_delta: float) -> void:
 		emit_signal("download_progress", _dl_http.get_downloaded_bytes(), _dl_http.get_body_size())
 
 func get_current_version() -> String:
-	return str(ProjectSettings.get_setting("application/config/version", "0.5.23")).strip_edges().trim_prefix("v")
+	return str(ProjectSettings.get_setting("application/config/version", "0.5.25")).strip_edges().trim_prefix("v")
 
 static func compare_semver(a: String, b: String) -> int:
 	var pa: Array[int] = _parse_semver(a)

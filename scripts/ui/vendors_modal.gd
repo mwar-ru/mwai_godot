@@ -503,6 +503,7 @@ func refresh_list() -> void:
 			if PROTOCOLS[pi] == cur_proto:
 				sel_idx = pi
 		proto_opt.selected = sel_idx
+		CommonStyle.bind_option_popup_width(proto_opt)
 		proto_opt.item_selected.connect(func(idx: int):
 			if idx >= 0 and idx < PROTOCOLS.size():
 				vendor_manager.update_vendor(vid, {"protocol": PROTOCOLS[idx]})

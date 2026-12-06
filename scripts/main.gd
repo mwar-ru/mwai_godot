@@ -483,7 +483,7 @@ func _bind_events() -> void:
 	ui["input_text_edit"].gui_input.connect(_on_input_gui_input)
 	ui["input_text_edit"].text_changed.connect(_on_input_text_changed)
 	ui["input_text_edit"].resized.connect(_on_input_text_changed)
-	for sp_key in ["smart_bar_panel", "bottom_dock_panel", "choices_scroll", "top_safe_spacer", "left_stage"]:
+	for sp_key in ["smart_bar_panel", "mobile_top_row", "bottom_dock_panel", "choices_scroll", "top_safe_spacer", "left_stage"]:
 		if ui.has(sp_key) and ui[sp_key] is Control:
 			(ui[sp_key] as Control).resized.connect(_sync_feed_spacers)
 	if ui.has("choices_container") and ui["choices_container"] is Control:
@@ -1793,16 +1793,8 @@ func _update_cutout_status_bar() -> void:
 	if not bar.visible:
 		return
 	var pal: Dictionary = ThemeManager.get_palette()
-	var mobile_bar_vis: bool = ui.has("mobile_top_row") and ui["mobile_top_row"] is Control and (ui["mobile_top_row"] as Control).visible
 	if ui.has("cutout_bg_panel") and ui["cutout_bg_panel"] is PanelContainer:
-		if mobile_bar_vis:
-			var bg_sb: StyleBoxFlat = StyleBoxFlat.new()
-			bg_sb.bg_color = Color(0.03, 0.05, 0.09, 0.84) if dark else Color(0.94, 0.96, 0.99, 0.90)
-			bg_sb.border_color = Color(1.0, 1.0, 1.0, 0.08) if dark else Color(0.05, 0.08, 0.14, 0.12)
-			bg_sb.border_width_bottom = 1
-			(ui["cutout_bg_panel"] as PanelContainer).add_theme_stylebox_override("panel", bg_sb)
-		else:
-			(ui["cutout_bg_panel"] as PanelContainer).add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+		(ui["cutout_bg_panel"] as PanelContainer).add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	var outline_c: Color = Color(0.02, 0.04, 0.08, 0.85) if dark else Color(1.0, 1.0, 1.0, 0.85)
 	var dt: Dictionary = Time.get_datetime_dict_from_system(false)
 	var weekdays_ru: Array[String] = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"]
@@ -1914,8 +1906,7 @@ func _update_root_margins() -> void:
 	# Для сквозной прокрутки ленты под верхним/нижним баром убираем верхний/нижний margin у root_margin (кроме клавиатуры)
 	# и переносим top_m на top_safe_spacer внутри left_vbox.
 	var has_top_sp: bool = ui.has("top_safe_spacer") and ui["top_safe_spacer"] is Control
-	var mobile_bar_vis: bool = ui.has("mobile_top_row") and ui["mobile_top_row"] is Control and (ui["mobile_top_row"] as Control).visible
-	var use_stage_top: bool = has_top_sp and not mobile_bar_vis
+	var use_stage_top: bool = has_top_sp
 	ui["root_margin"].add_theme_constant_override("margin_left", 8)
 	ui["root_margin"].add_theme_constant_override("margin_right", 8)
 	var actual_bot_m: int = (bot_m if bot_m > 6 else 0) if has_top_sp else bot_m
@@ -2002,6 +1993,7 @@ func _sync_feed_spacers() -> void:
 	var lv_sep: float = float(lv_b.get_theme_constant("separation")) if lv_b != null else 4.0
 	var top_open_y: float = 0.0
 	var sb_vis: bool = ui.has("smart_bar_panel") and ui["smart_bar_panel"] is Control and (ui["smart_bar_panel"] as Control).visible
+	var top_bar_end_y: float = 0.0
 	if sb_vis:
 		var sb_c: Control = ui["smart_bar_panel"] as Control
 		var top_sp_h: float = 0.0
@@ -2009,7 +2001,15 @@ func _sync_feed_spacers() -> void:
 			var ts_ctrl: Control = ui["top_safe_spacer"] as Control
 			top_sp_h = maxf(ts_ctrl.size.y, ts_ctrl.custom_minimum_size.y)
 		var sb_h: float = maxf(sb_c.size.y, sb_c.get_combined_minimum_size().y)
-		top_open_y = top_sp_h + sb_h + (lv_sep if top_sp_h > 0.5 else 0.0)
+		top_bar_end_y = top_sp_h + sb_h + (lv_sep if top_sp_h > 0.5 else 0.0)
+		top_open_y = top_bar_end_y
+	if ui.has("mobile_top_row") and ui["mobile_top_row"] is Control and (ui["mobile_top_row"] as Control).visible:
+		var mtr_c: Control = ui["mobile_top_row"] as Control
+		var mtr_h: float = maxf(mtr_c.size.y, mtr_c.custom_minimum_size.y)
+		if mtr_h > 1.0:
+			top_open_y += lv_sep + mtr_h
+	if ui.has("desktop_right_top_spacer") and ui["desktop_right_top_spacer"] is Control:
+		(ui["desktop_right_top_spacer"] as Control).custom_minimum_size.y = roundf(top_bar_end_y)
 	if ui.has("feed_top_spacer") and ui["feed_top_spacer"] is Control:
 		(ui["feed_top_spacer"] as Control).custom_minimum_size.y = roundf(top_open_y + 10.0)
 

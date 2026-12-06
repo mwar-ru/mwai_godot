@@ -78,14 +78,6 @@ static func build(target: Control) -> Dictionary:
 	root_margin.add_child(root_vbox)
 	r["root_vbox"] = root_vbox
 
-	var mobile_top_row: HBoxContainer = HBoxContainer.new()
-	mobile_top_row.add_theme_constant_override("separation", 6)
-	mobile_top_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mobile_top_row.clip_contents = true
-	mobile_top_row.visible = false
-	root_vbox.add_child(mobile_top_row)
-	r["mobile_top_row"] = mobile_top_row
-
 	var desktop_split: HSplitContainer = HSplitContainer.new()
 	desktop_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	desktop_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -119,9 +111,29 @@ static func build(target: Control) -> Dictionary:
 	r["top_safe_spacer"] = top_safe_spacer
 
 	SmartBarBuilder.build(left_vbox, r)
+
+	# Миникарта и статус персонажа на мобильном располагаются строго НИЖЕ верхней строки «Чат Игра Модель Настройки»
+	var mobile_top_row: HBoxContainer = HBoxContainer.new()
+	mobile_top_row.add_theme_constant_override("separation", 6)
+	mobile_top_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mobile_top_row.clip_contents = true
+	mobile_top_row.visible = false
+	left_vbox.add_child(mobile_top_row)
+	r["mobile_top_row"] = mobile_top_row
+
 	NarrativeWelcomeBuilder.build(left_vbox, r)
 	InputStatusBuilder.build(left_vbox, r)
 	RightPanelBuilder.build(desktop_split, r)
+
+	# На ПК/горизонтальной вёрстке правая панель (миникарта + персонаж) тоже начинается ниже уровня верхней строки
+	if r.has("desktop_right_vbox") and r["desktop_right_vbox"] is VBoxContainer:
+		var dr_vbox: VBoxContainer = r["desktop_right_vbox"] as VBoxContainer
+		var dr_top_sp: Control = Control.new()
+		dr_top_sp.custom_minimum_size = Vector2(0, 44)
+		dr_top_sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		dr_vbox.add_child(dr_top_sp)
+		dr_vbox.move_child(dr_top_sp, 0)
+		r["desktop_right_top_spacer"] = dr_top_sp
 
 	# Защита правой игровой панели и карточки героя/карты от горизонтального распирания на мобильных
 	for p_key in ["desktop_right_vbox", "map_panel", "char_panel"]:

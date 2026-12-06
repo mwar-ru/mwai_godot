@@ -6,10 +6,23 @@ static func apply_theme(r: Dictionary) -> void:
 	var dark: bool = ThemeManager.is_dark()
 	if r.has("welcome_title_lbl") and is_instance_valid(r["welcome_title_lbl"]):
 		(r["welcome_title_lbl"] as Label).add_theme_color_override("font_color", pal["accent"])
+	if r.has("setting_text_edit") and is_instance_valid(r["setting_text_edit"]):
+		var te: TextEdit = r["setting_text_edit"] as TextEdit
+		var te_base: Color = pal["bg_panel"] if dark else Color("#ffffff")
+		var te_bg: Color = Color(te_base.r, te_base.g, te_base.b, 0.68 if dark else 0.74)
+		var te_focus_bg: Color = Color(te_base.r, te_base.g, te_base.b, 0.78 if dark else 0.82)
+		var te_brd: Color = Color("#475569") if dark else Color("#94a3b8")
+		var te_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(te_bg, te_brd, 1, 12, 12, 10, 0, 0.0)
+		var te_focus_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(te_focus_bg, pal["accent"], 2, 12, 12, 10, 0, 0.0)
+		te.add_theme_stylebox_override("normal", te_sb)
+		te.add_theme_stylebox_override("focus", te_focus_sb)
+		te.add_theme_stylebox_override("read_only", te_sb)
+		te.add_theme_color_override("font_color", pal["text"])
+		te.add_theme_color_override("font_placeholder_color", pal["text_muted"])
 	if r.has("welcome_params_panel") and is_instance_valid(r["welcome_params_panel"]):
-		var p_bg: Color = Color(pal["bg_panel"].r, pal["bg_panel"].g, pal["bg_panel"].b, 0.96 if dark else 0.98)
-		var p_brd: Color = Color("#475569") if dark else Color("#cbd5e1")
-		var psb: StyleBoxFlat = CommonStyle.make_flat_stylebox(p_bg, p_brd, 1, 12, 14, 12, 6, 0.22 if dark else 0.08)
+		var p_bg: Color = Color(pal["bg_panel"].r, pal["bg_panel"].g, pal["bg_panel"].b, 0.72 if dark else 0.76)
+		var p_brd: Color = Color("#475569") if dark else Color("#94a3b8")
+		var psb: StyleBoxFlat = CommonStyle.make_flat_stylebox(p_bg, p_brd, 1, 12, 14, 12, 0, 0.0)
 		(r["welcome_params_panel"] as PanelContainer).add_theme_stylebox_override("panel", psb)
 	for lbl_key in ["welcome_diff_lbl", "welcome_acts_lbl", "welcome_loc_lbl"]:
 		if r.has(lbl_key) and is_instance_valid(r[lbl_key]):
@@ -36,7 +49,8 @@ static func apply_theme(r: Dictionary) -> void:
 			var fill_hi: StyleBoxFlat = fill_sb.duplicate()
 			fill_hi.bg_color = pal["accent"].lightened(0.12)
 			sl.add_theme_stylebox_override("grabber_area_highlight", fill_hi)
-	var field_bg: Color = pal["bg_canvas"] if dark else Color("#ffffff")
+	var field_base: Color = pal["bg_canvas"] if dark else Color("#ffffff")
+	var field_bg: Color = Color(field_base.r, field_base.g, field_base.b, 0.66 if dark else 0.72)
 	var field_brd: Color = Color("#64748b") if dark else Color("#94a3b8")
 	if r.has("param_diff_opt") and is_instance_valid(r["param_diff_opt"]):
 		var opt: OptionButton = r["param_diff_opt"] as OptionButton
@@ -133,6 +147,7 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	diff_opt.add_item("Сложная")
 	diff_opt.add_item("Кошмар")
 	diff_opt.selected = 2
+	CommonStyle.bind_option_popup_width(diff_opt)
 	diff_opt.custom_minimum_size = Vector2(0, 34)
 	diff_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	diff_row.add_child(diff_opt)

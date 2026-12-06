@@ -291,6 +291,8 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 	update_choices_scroll_height()
 	update_setting_input_height()
 	ui["map_view"].queue_redraw()
+	if host != null and host.has_method("_sync_feed_spacers"):
+		host.call_deferred("_sync_feed_spacers")
 
 func update_choices_scroll_height() -> void:
 	if not ui.has("choices_scroll") or not ui.has("choices_container"):

@@ -80,11 +80,14 @@ func set_mcp_managers(p_mcp: McpManager, p_capi: CustomApiManager) -> void:
 		_dirty_rebuild = true
 
 func _is_current_portrait() -> bool:
+	var vp: Vector2 = get_viewport_rect().size
+	if vp.x > 0.0 and vp.y > 0.0:
+		return vp.x < vp.y
 	var win: Window = get_window()
 	if win == null:
 		return false
 	var ws: Vector2i = win.size
-	return ws.x < ws.y or ws.x < 750
+	return ws.x < ws.y
 
 func set_compress_context_state(available: bool, tip: String = "") -> void:
 	compress_context_available = available
@@ -177,12 +180,14 @@ func build_ui() -> void:
 	var dark: bool = ThemeManager.is_dark()
 	var small_f: int = CommonStyle.caption_font_size()
 	var is_port: bool = _is_current_portrait()
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.23"))
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.25"))
 	add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 14, 12, 10, 14, 0.34 if dark else 0.16))
 
 	var outer_vbox: VBoxContainer = VBoxContainer.new()
 	outer_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	outer_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer_vbox.clip_contents = true
+	outer_vbox.custom_minimum_size = Vector2.ZERO
 	outer_vbox.add_theme_constant_override("separation", 8)
 	add_child(outer_vbox)
 
@@ -759,8 +764,10 @@ func _compute_drawer_frame() -> Dictionary:
 	if current_anchor != null and is_instance_valid(current_anchor):
 		var ar: Rect2 = current_anchor.get_global_rect()
 		top_y = maxf(top_safe + 4.0, ar.position.y + ar.size.y + 6.0)
-	var drawer_w: float = minf(maxf(260.0, vp.x - 16.0), 660.0)
-	var left_x: float = clampf((vp.x - drawer_w) * 0.5, 8.0, maxf(8.0, vp.x - drawer_w - 8.0))
+	var is_port: bool = _is_current_portrait()
+	var width_ratio: float = 0.95 if is_port else 0.50
+	var drawer_w: float = roundf(clampf(vp.x * width_ratio, 220.0, maxf(220.0, vp.x - 8.0)))
+	var left_x: float = roundf(clampf((vp.x - drawer_w) * 0.5, 4.0, maxf(4.0, vp.x - drawer_w - 4.0)))
 	var avail_h: float = maxf(160.0, vp.y - kb_h - top_y - 10.0)
 	return {"left_x": left_x, "top_y": top_y, "w": drawer_w, "avail_h": avail_h}
 
