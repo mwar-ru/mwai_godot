@@ -2,6 +2,15 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.6.0]
+### Fixed
+- Eliminated first-frame horizontal shifting when opening `SettingsDrawer` by setting `top_level` `position` and `pivot_offset` instead of `global_position` during the open scale animation.
+- Cleared pending Android JNI exceptions after querying `BatteryManager` and cached battery readings with a 15-second TTL.
+- Pre-warmed the Godot 4.7.2 export-template cache in the `validate-and-prepare` CI stage so parallel Windows, Linux, and Android jobs read from cache without reservation warnings.
+
+### Changed
+- Added signature caching to `CommonStyle.apply_accent_button_style()`, bulk context toggle buttons, and the top cutout status bar, and skipped redundant idle `modulate.a` writes in `Main._process()`.
+
 ## [0.5.28]
 ### Added
 - Configurable minimum input field height from 1 to 9 lines (default 3) persisted separately for portrait and landscape layouts, with an automatic compact 1x4 toggle strip in 1-line mode.

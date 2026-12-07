@@ -785,12 +785,11 @@ func _process(delta: float) -> void:
 		NarrativeManager.pin_live_stream_bottom_if_needed(ui)
 
 	if is_generating or is_bg_expanding:
-		var pulse = 0.45 + 0.55 * (0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.006))
+		var pulse: float = 0.45 + 0.55 * (0.5 + 0.5 * sin(float(Time.get_ticks_msec()) * 0.006))
 		if ui.has("live_status_label"):
 			ui["live_status_label"].modulate.a = pulse
-	else:
-		if ui.has("live_status_label"):
-			ui["live_status_label"].modulate.a = 1.0
+	elif ui.has("live_status_label") and absf((ui["live_status_label"] as CanvasItem).modulate.a - 1.0) > 0.005:
+		ui["live_status_label"].modulate.a = 1.0
 
 func _trigger_auto_save(immediate: bool = false) -> void:
 	if immediate or _autosave_timer == null:
@@ -1522,21 +1521,30 @@ func _on_save_quest_clicked() -> void:
 	if p != "": story.add_story_entry("", "[color=#2ecc71]💾 Сценарий сохранён в файл:\n%s[/color]" % p)
 
 func _get_device_battery_info() -> Dictionary:
-	# Android (Godot 4.4+ / 4.7.2): AndroidRuntime -> BatteryManager (без устаревших методов Godot 3 OS.get_power_*)
+	var now_ms: int = Time.get_ticks_msec()
+	var cached_ms: int = int(ui.get("_bat_cache_ms", -999999))
+	if now_ms - cached_ms < 15000 and ui.has("_bat_cache_val") and ui["_bat_cache_val"] is Dictionary:
+		return ui["_bat_cache_val"] as Dictionary
+	var res: Dictionary = {"pct": -1, "charging": false}
+	# Android (Godot 4.4+ / 4.7.2): AndroidRuntime -> BatteryManager с очисткой JNI-исключений
 	if Engine.has_singleton("AndroidRuntime"):
 		var ar: Variant = Engine.get_singleton("AndroidRuntime")
 		if ar != null:
 			var ctx: Variant = ar.call("getApplicationContext")
+			JavaClassWrapper.get_exception()
 			if ctx != null:
 				var bm: Variant = ctx.call("getSystemService", "batterymanager")
+				JavaClassWrapper.get_exception()
 				if bm != null:
 					var pct_val: int = int(bm.call("getIntProperty", 4))
+					JavaClassWrapper.get_exception()
 					if pct_val >= 0 and pct_val <= 100:
 						var st_val: int = int(bm.call("getIntProperty", 6))
+						JavaClassWrapper.get_exception()
 						var is_chg: bool = (st_val == 2 or st_val == 5)
-						return {"pct": pct_val, "charging": is_chg}
+						res = {"pct": pct_val, "charging": is_chg}
 	# Linux ноутбуки/устройства: /sys/class/power_supply/BAT*
-	if OS.get_name() == "Linux":
+	elif OS.get_name() == "Linux":
 		for bat_dir in ["/sys/class/power_supply/BAT0", "/sys/class/power_supply/BAT1"]:
 			var cap_p: String = bat_dir + "/capacity"
 			if FileAccess.file_exists(cap_p):
@@ -1553,8 +1561,11 @@ func _get_device_battery_info() -> Dictionary:
 								var st_s: String = fs.get_as_text().strip_edges().to_lower()
 								fs.close()
 								is_chg_l = (st_s == "charging" or st_s == "full")
-						return {"pct": clampi(int(pct_s), 0, 100), "charging": is_chg_l}
-	return {"pct": -1, "charging": false}
+						res = {"pct": clampi(int(pct_s), 0, 100), "charging": is_chg_l}
+						break
+	ui["_bat_cache_ms"] = now_ms
+	ui["_bat_cache_val"] = res
+	return res
 
 func _build_chat_messages_for_llm(user_text: String, bypass_context: bool, use_temp_context: bool = false) -> Dictionary:
 	var msgs: Array = [
@@ -1844,7 +1855,10 @@ func _update_cutout_status_bar() -> void:
 		return
 	var pal: Dictionary = ThemeManager.get_palette()
 	if ui.has("cutout_bg_panel") and ui["cutout_bg_panel"] is PanelContainer:
-		(ui["cutout_bg_panel"] as PanelContainer).add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+		var bg_p: PanelContainer = ui["cutout_bg_panel"] as PanelContainer
+		if not bg_p.has_meta("_empty_sb_set"):
+			bg_p.set_meta("_empty_sb_set", true)
+			bg_p.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	var outline_c: Color = Color(0.02, 0.04, 0.08, 0.85) if dark else Color(1.0, 1.0, 1.0, 0.85)
 	var dt: Dictionary = Time.get_datetime_dict_from_system(false)
 	var weekdays_ru: Array[String] = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"]
@@ -1860,21 +1874,28 @@ func _update_cutout_status_bar() -> void:
 	if bat_pct >= 0:
 		var bat_icon: String = "⚡" if bool(bat_info.get("charging", false)) else "🔋"
 		left_str = "%s · %s %d%%" % [time_str, bat_icon, bat_pct]
+	var theme_key: int = 1 if dark else 0
 	if ui.has("cutout_time_lbl"):
 		var tl: Label = ui["cutout_time_lbl"]
-		tl.text = left_str
-		tl.add_theme_color_override("font_color", pal["text"])
-		tl.add_theme_color_override("font_outline_color", outline_c)
-		tl.add_theme_constant_override("outline_size", 2)
+		if tl.text != left_str:
+			tl.text = left_str
+		if int(tl.get_meta("_theme_k", -1)) != theme_key:
+			tl.set_meta("_theme_k", theme_key)
+			tl.add_theme_color_override("font_color", pal["text"])
+			tl.add_theme_color_override("font_outline_color", outline_c)
+			tl.add_theme_constant_override("outline_size", 2)
 	var mode_tok: int = story.game_tokens if story.current_mode == "game" else story.chat_tokens
 	var ctx_tok: int = story.game_context_tokens if story.current_mode == "game" else story.chat_context_tokens
 	var tok_str: String = _format_tokens_summary(mode_tok, ctx_tok)
 	if ui.has("cutout_right_lbl"):
 		var rl: Label = ui["cutout_right_lbl"]
-		rl.text = tok_str
-		rl.add_theme_color_override("font_color", pal["text"])
-		rl.add_theme_color_override("font_outline_color", outline_c)
-		rl.add_theme_constant_override("outline_size", 2)
+		if rl.text != tok_str:
+			rl.text = tok_str
+		if int(rl.get_meta("_theme_k", -1)) != theme_key:
+			rl.set_meta("_theme_k", theme_key)
+			rl.add_theme_color_override("font_color", pal["text"])
+			rl.add_theme_color_override("font_outline_color", outline_c)
+			rl.add_theme_constant_override("outline_size", 2)
 
 func update_smartbar_ui() -> void:
 	var mode_tok: int = story.game_tokens if story.current_mode == "game" else story.chat_tokens
@@ -2580,14 +2601,17 @@ func _update_bulk_context_buttons_ui() -> void:
 			var any_main: bool = int(st["main_on"]) > 0
 			bm.text = ("☑" if any_main else "☐") if compact_lbl else ("☑ Все" if any_main else "☐ Все")
 			bm.tooltip_text = "Массово: исключить ВСЕ сообщения из основного контекста (%d/%d)" % [int(st["main_on"]), int(st["total"])] if any_main else "Массово: включить ВСЕ сообщения в основной контекст"
-			var fg: Color = (Color("#22c55e") if dark else Color("#15803d")) if any_main else (Color("#f87171") if dark else Color("#dc2626"))
-			var sb_n: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, 0.14 if dark else 0.11), Color(fg.r, fg.g, fg.b, 0.65), 2, 8, 6, 2)
-			var sb_h: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, 0.25 if dark else 0.20), fg, 2, 8, 6, 2)
-			bm.add_theme_stylebox_override("normal", sb_n)
-			bm.add_theme_stylebox_override("hover", sb_h)
-			bm.add_theme_stylebox_override("pressed", sb_h)
-			bm.add_theme_color_override("font_color", fg)
-			bm.add_theme_color_override("font_hover_color", fg)
+			var bm_sig: int = (2 if dark else 0) + (1 if any_main else 0)
+			if int(bm.get_meta("_bulk_sig", -1)) != bm_sig:
+				bm.set_meta("_bulk_sig", bm_sig)
+				var fg: Color = (Color("#22c55e") if dark else Color("#15803d")) if any_main else (Color("#f87171") if dark else Color("#dc2626"))
+				var sb_n: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, 0.14 if dark else 0.11), Color(fg.r, fg.g, fg.b, 0.65), 2, 8, 6, 2)
+				var sb_h: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, 0.25 if dark else 0.20), fg, 2, 8, 6, 2)
+				bm.add_theme_stylebox_override("normal", sb_n)
+				bm.add_theme_stylebox_override("hover", sb_h)
+				bm.add_theme_stylebox_override("pressed", sb_h)
+				bm.add_theme_color_override("font_color", fg)
+				bm.add_theme_color_override("font_hover_color", fg)
 	if ui.has("bulk_temp_context_btn") and ui["bulk_temp_context_btn"] is Button:
 		var bt: Button = ui["bulk_temp_context_btn"] as Button
 		bt.visible = show_bulk
@@ -2595,16 +2619,19 @@ func _update_bulk_context_buttons_ui() -> void:
 			var any_tmp: bool = int(st["temp_on"]) > 0
 			bt.text = ("⏳+" if any_tmp else "⏱️+") if compact_lbl else ("⏳ Все" if any_tmp else "⏱️ Все")
 			bt.tooltip_text = "Массово: убрать ВСЕ сообщения из временного контекста (%d)" % int(st["temp_on"]) if any_tmp else "Массово: добавить ВСЕ сообщения во временный контекст"
-			var fg_t: Color = (Color("#f59e0b") if dark else Color("#b45309")) if any_tmp else pal["text_muted"]
-			var bg_t: Color = Color(fg_t.r, fg_t.g, fg_t.b, 0.16 if dark else 0.13) if any_tmp else pal["bg_subtle"]
-			var bd_t: Color = Color(fg_t.r, fg_t.g, fg_t.b, 0.68) if any_tmp else pal["border"]
-			var sb_tn: StyleBoxFlat = CommonStyle.make_flat_stylebox(bg_t, bd_t, 2, 8, 6, 2)
-			var sb_th: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg_t.r, fg_t.g, fg_t.b, 0.26 if dark else 0.20), fg_t, 2, 8, 6, 2)
-			bt.add_theme_stylebox_override("normal", sb_tn)
-			bt.add_theme_stylebox_override("hover", sb_th)
-			bt.add_theme_stylebox_override("pressed", sb_th)
-			bt.add_theme_color_override("font_color", fg_t)
-			bt.add_theme_color_override("font_hover_color", fg_t)
+			var bt_sig: int = (2 if dark else 0) + (1 if any_tmp else 0)
+			if int(bt.get_meta("_bulk_sig", -1)) != bt_sig:
+				bt.set_meta("_bulk_sig", bt_sig)
+				var fg_t: Color = (Color("#f59e0b") if dark else Color("#b45309")) if any_tmp else pal["text_muted"]
+				var bg_t: Color = Color(fg_t.r, fg_t.g, fg_t.b, 0.16 if dark else 0.13) if any_tmp else pal["bg_subtle"]
+				var bd_t: Color = Color(fg_t.r, fg_t.g, fg_t.b, 0.68) if any_tmp else pal["border"]
+				var sb_tn: StyleBoxFlat = CommonStyle.make_flat_stylebox(bg_t, bd_t, 2, 8, 6, 2)
+				var sb_th: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg_t.r, fg_t.g, fg_t.b, 0.26 if dark else 0.20), fg_t, 2, 8, 6, 2)
+				bt.add_theme_stylebox_override("normal", sb_tn)
+				bt.add_theme_stylebox_override("hover", sb_th)
+				bt.add_theme_stylebox_override("pressed", sb_th)
+				bt.add_theme_color_override("font_color", fg_t)
+				bt.add_theme_color_override("font_hover_color", fg_t)
 
 func _on_bulk_main_context_pressed() -> void:
 	if story.current_mode != "chat" or story.chat_story_log.is_empty():

@@ -184,7 +184,7 @@ func build_ui() -> void:
 	var small_f: int = CommonStyle.caption_font_size()
 	var is_port: bool = _is_current_portrait()
 	_last_built_is_portrait = 1 if is_port else 0
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.5.28"))
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.6.0"))
 	add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 14, 12, 10, 14, 0.34 if dark else 0.16))
 
 	var outer_vbox: VBoxContainer = VBoxContainer.new()
@@ -794,8 +794,15 @@ func _compute_drawer_frame() -> Dictionary:
 
 func _apply_drawer_width_and_pos() -> void:
 	var f: Dictionary = _compute_drawer_frame()
-	global_position = Vector2(float(f["left_x"]), float(f["top_y"]))
-	size = Vector2(float(f["w"]), minf(float(f["avail_h"]), 420.0))
+	var drawer_w: float = float(f["w"])
+	anchor_left = 0.0
+	anchor_top = 0.0
+	anchor_right = 0.0
+	anchor_bottom = 0.0
+	scale = Vector2.ONE
+	position = Vector2(float(f["left_x"]), float(f["top_y"]))
+	size = Vector2(drawer_w, minf(float(f["avail_h"]), 420.0))
+	pivot_offset = Vector2(drawer_w * 0.5, 0.0)
 
 func _finish_open_after_layout() -> void:
 	await get_tree().process_frame
@@ -809,14 +816,19 @@ func _position_drawer(animate: bool = false) -> void:
 	var f: Dictionary = _compute_drawer_frame()
 	var drawer_w: float = float(f["w"])
 	var avail_h: float = float(f["avail_h"])
-	global_position = Vector2(float(f["left_x"]), float(f["top_y"]))
 	var target_h: float = avail_h
 	if _drawer_content != null and is_instance_valid(_drawer_content):
 		_drawer_content.reset_size()
 		var content_h: float = _drawer_content.get_combined_minimum_size().y + 72.0
 		if content_h > 100.0:
 			target_h = minf(avail_h, content_h)
+	anchor_left = 0.0
+	anchor_top = 0.0
+	anchor_right = 0.0
+	anchor_bottom = 0.0
+	position = Vector2(float(f["left_x"]), float(f["top_y"]))
 	size = Vector2(drawer_w, target_h)
+	pivot_offset = Vector2(drawer_w * 0.5, 0.0)
 	if animate:
 		CommonStyle.animate_popup_open(self)
 

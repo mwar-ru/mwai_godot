@@ -438,10 +438,15 @@ static func make_flat_stylebox(bg: Color, border: Color, border_w: int = 1, radi
 	return sb
 
 static func apply_accent_button_style(btn: Button, active: bool, radius: int = 8, pad_h: int = 10, pad_v: int = 4) -> void:
-	if btn == null:
+	if btn == null or not is_instance_valid(btn):
 		return
+	var dark: bool = ThemeManager.is_dark()
 	var p: Dictionary = ThemeManager.get_palette()
 	var accent: Color = p["accent"]
+	var sig: String = "%d:%d:%d:%d:%d:%s" % [1 if active else 0, 1 if dark else 0, radius, pad_h, pad_v, accent.to_html(false)]
+	if btn.has_meta("_mw_accent_sig") and str(btn.get_meta("_mw_accent_sig")) == sig:
+		return
+	btn.set_meta("_mw_accent_sig", sig)
 	if active:
 		var sb: StyleBoxFlat = make_flat_stylebox(Color(accent.r, accent.g, accent.b, 0.22), accent, 1, radius, pad_h, pad_v)
 		btn.add_theme_stylebox_override("normal", sb)
