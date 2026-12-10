@@ -928,6 +928,63 @@ static func apply_lime_icon_border(src: Image, limit_window_size: bool = false) 
 				out.set_pixel(x, y, src_c.lerp(Color(lime_bright.r, lime_bright.g, lime_bright.b, src_c.a), blend))
 	return out
 
+static func create_tray_icon_texture(src: Image, badge_col: Color, show_badge: bool) -> ImageTexture:
+	var img: Image = null
+	if src != null and not src.is_empty():
+		img = src.duplicate()
+		if img.is_compressed():
+			img.decompress()
+		if img.get_format() != Image.FORMAT_RGBA8:
+			img.convert(Image.FORMAT_RGBA8)
+		if img.get_width() != 64 or img.get_height() != 64:
+			img.resize(64, 64, Image.INTERPOLATE_LANCZOS)
+	else:
+		img = Image.create_empty(64, 64, false, Image.FORMAT_RGBA8)
+		img.fill(Color("#12161f"))
+		for y in range(64):
+			for x in range(64):
+				if x < 3 or x >= 61 or y < 3 or y >= 61:
+					img.set_pixel(x, y, Color("#8CFF1A"))
+	if not show_badge:
+		return ImageTexture.create_from_image(img)
+	var cx: float = 47.5
+	var cy: float = 47.5
+	var r_fill: float = 12.8
+	var r_ring: float = 15.6
+	var ring_col: Color = Color(0.05, 0.07, 0.11, 0.97)
+	for y in range(28, 64):
+		for x in range(28, 64):
+			var dx: float = float(x) + 0.5 - cx
+			var dy: float = float(y) + 0.5 - cy
+			var d: float = sqrt(dx * dx + dy * dy)
+			if d > r_ring + 0.8:
+				continue
+			var dst_c: Color = img.get_pixel(x, y)
+			var ring_a: float = clampf(r_ring + 0.55 - d, 0.0, 1.0) * ring_col.a
+			var cur_r: float = dst_c.r
+			var cur_g: float = dst_c.g
+			var cur_b: float = dst_c.b
+			var cur_a: float = dst_c.a
+			if ring_a > 0.001:
+				var out_a1: float = ring_a + cur_a * (1.0 - ring_a)
+				cur_r = (ring_col.r * ring_a + cur_r * cur_a * (1.0 - ring_a)) / maxf(0.001, out_a1)
+				cur_g = (ring_col.g * ring_a + cur_g * cur_a * (1.0 - ring_a)) / maxf(0.001, out_a1)
+				cur_b = (ring_col.b * ring_a + cur_b * cur_a * (1.0 - ring_a)) / maxf(0.001, out_a1)
+				cur_a = out_a1
+			var fill_a: float = clampf(r_fill + 0.55 - d, 0.0, 1.0)
+			if fill_a > 0.001:
+				var hdx: float = float(x) + 0.5 - (cx - 3.6)
+				var hdy: float = float(y) + 0.5 - (cy - 3.6)
+				var hl: float = clampf(1.0 - sqrt(hdx * hdx + hdy * hdy) / 9.2, 0.0, 1.0) * 0.24
+				var bc: Color = badge_col.lightened(hl)
+				var out_a2: float = fill_a + cur_a * (1.0 - fill_a)
+				cur_r = (bc.r * fill_a + cur_r * cur_a * (1.0 - fill_a)) / maxf(0.001, out_a2)
+				cur_g = (bc.g * fill_a + cur_g * cur_a * (1.0 - fill_a)) / maxf(0.001, out_a2)
+				cur_b = (bc.b * fill_a + cur_b * cur_a * (1.0 - fill_a)) / maxf(0.001, out_a2)
+				cur_a = out_a2
+			img.set_pixel(x, y, Color(cur_r, cur_g, cur_b, cur_a))
+	return ImageTexture.create_from_image(img)
+
 static func _measure_text_px(text: String, font: Font, font_size: int) -> float:
 	if font != null:
 		return font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x

@@ -85,6 +85,27 @@ var _live_thinking_pending: String = ""
 var _live_thinking_flush_ms: int = 0
 var _live_status_accent_cache: int = -1
 var _resize_cooldown_until_ms: int = 0
+const SINGLE_INSTANCE_PORT: int = 49873
+const INSTANCE_LOCK_FILE: String = "user://instance_lock.json"
+const INSTANCE_WAKEUP_FILE: String = "user://instance_wakeup.sig"
+const TRAY_STATE_IDLE: int = 0
+const TRAY_STATE_GENERATING: int = 1
+const TRAY_STATE_UNREAD_READY: int = 2
+const TRAY_STATE_ERROR: int = 3
+var _instance_udp: UDPServer = null
+var _instance_heartbeat_accum: float = 0.0
+var _tray_indicator: StatusIndicator = null
+var _tray_menu: PopupMenu = null
+var _tray_textures: Dictionary = {}
+var _last_tray_state: int = -1
+var _is_hidden_in_tray: bool = false
+var _tray_saved_win_mode: int = Window.MODE_WINDOWED
+var _is_quitting_app: bool = false
+var _app_has_focus: bool = true
+var _tray_has_error: bool = false
+var _tray_has_unread_response: bool = false
+var _tray_unread_mode: String = ""
+var _user_scrolled_up_during_gen: bool = false
 
 func _log_step(msg: String) -> void:
 	var logger: Node = get_node_or_null("/root/AppLogger")
@@ -211,8 +232,11 @@ func _hide_startup_overlay() -> void:
 
 func _ready() -> void:
 	_log_step("Main._ready: старт инициализации")
-	_has_virtual_keyboard = DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD) or OS.has_feature("android") or OS.has_feature("ios")
+	get_tree().set_auto_accept_quit(false)
 	get_tree().set_quit_on_go_back(false)
+	if _check_and_notify_existing_instance():
+		return
+	_has_virtual_keyboard = DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD) or OS.has_feature("android") or OS.has_feature("ios")
 	if OS.has_feature("android") or OS.has_feature("ios"):
 		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR)
 	get_window().snap_2d_transforms_to_pixel = true
@@ -452,6 +476,7 @@ func _bind_events() -> void:
 		elif not is_generating:
 			_refresh_idle_status()
 			ui["live_thinking_toggle_btn"].visible = false
+		_update_tray_indicator()
 	)
 
 	ui["mode_chat_btn"].pressed.connect(func(): set_mode("chat"))
@@ -514,6 +539,14 @@ func _bind_events() -> void:
 				if not _kb_applying_scroll and now_ms_v >= _kb_anim_lock_until_ms:
 					_kb_locked_bottom_y = float(m_sc_w.scroll_vertical) + m_sc_w.size.y - _last_bot_reserve_h
 				_sync_feed_vscrollbar_values()
+				if is_generating and m_sc_w.visible:
+					var dist_gen: float = maxf(0.0, NarrativeManager.get_max_scroll(m_sc_w) - float(m_sc_w.scroll_vertical))
+					if dist_gen > 140.0:
+						_user_scrolled_up_during_gen = true
+					elif dist_gen <= 96.0:
+						_user_scrolled_up_during_gen = false
+				if _tray_has_unread_response:
+					_check_clear_tray_unread_on_view()
 				if _startup_settle_done and not _syncing_feed_vbar and not _kb_applying_scroll and now_ms_v >= int(ui.get("_initial_snap_until_ms", 0)) and not ui.has("_prepend_lock"):
 					_capture_current_mode_scroll_state()
 					_trigger_auto_save(false)
@@ -530,6 +563,11 @@ func _bind_events() -> void:
 			m_sc_w.scroll_vertical = int(roundf(v))
 			_kb_locked_bottom_y = float(m_sc_w.scroll_vertical) + m_sc_w.size.y - _last_bot_reserve_h
 			_syncing_feed_vbar = false
+			if is_generating and m_sc_w.visible:
+				var dist_gen_f: float = maxf(0.0, NarrativeManager.get_max_scroll(m_sc_w) - float(m_sc_w.scroll_vertical))
+				_user_scrolled_up_during_gen = (dist_gen_f > 140.0)
+			if _tray_has_unread_response:
+				_check_clear_tray_unread_on_view()
 			if _startup_settle_done:
 				_capture_current_mode_scroll_state()
 				_trigger_auto_save(false)
@@ -637,18 +675,21 @@ func _handle_back_request() -> void:
 		sandbox_manager.close_sandbox()
 		return
 	# Выход из приложения — только из голого экрана Чата или Игры без открытых меню
-	_trigger_auto_save(true)
-	get_tree().quit()
+	_quit_application()
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var ke: InputEventKey = event as InputEventKey
 		if ke.pressed and not ke.echo:
+			if (ke.keycode == KEY_Q or ke.physical_keycode == KEY_Q) and (ke.ctrl_pressed or ke.meta_pressed) and not ke.alt_pressed and not ke.shift_pressed:
+				get_viewport().set_input_as_handled()
+				_quit_application()
+				return
 			if ke.keycode == KEY_BACK:
 				_handle_back_request()
 				get_viewport().set_input_as_handled()
 				return
-			if ke.keycode == KEY_F and (ke.ctrl_pressed or ke.meta_pressed):
+			if (ke.keycode == KEY_F or ke.physical_keycode == KEY_F) and (ke.ctrl_pressed or ke.meta_pressed):
 				open_find_in_page()
 				get_viewport().set_input_as_handled()
 				return
@@ -670,10 +711,22 @@ func _notification(what: int) -> void:
 		_handle_back_request()
 	elif what == NOTIFICATION_WM_CLOSE_REQUEST:
 		_trigger_auto_save(true)
+		if _is_quitting_app:
+			return
+		if _tray_indicator != null and is_instance_valid(_tray_indicator) and _tray_indicator.visible:
+			_minimize_to_tray()
+		else:
+			_quit_application()
 	elif what == NOTIFICATION_APPLICATION_PAUSED:
+		_app_has_focus = false
 		if _startup_settle_done:
 			_trigger_auto_save(true)
-	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+	elif what == NOTIFICATION_APPLICATION_FOCUS_IN or what == Window.NOTIFICATION_WM_WINDOW_FOCUS_IN:
+		_app_has_focus = true
+		if _tray_has_unread_response:
+			call_deferred("_check_clear_tray_unread_on_view")
+	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == Window.NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		_app_has_focus = false
 		if scroll_assist != null:
 			scroll_assist.stop_mmb_scroll()
 		if _startup_settle_done:
@@ -730,10 +783,26 @@ func _process(delta: float) -> void:
 				_kb_anim_lock_until_ms = 0
 				ui["_kb_anim_lock_until_ms"] = 0
 	else:
-		# На десктопе отслеживаем перенос окна на другой монитор / смену DPI (в т.ч. при одинаковом размере окна)
+		if _instance_udp != null and _instance_udp.is_listening():
+			_instance_udp.poll()
+			if _instance_udp.is_connection_available():
+				var peer_u: PacketPeerUDP = _instance_udp.take_connection()
+				if peer_u != null:
+					var _pkt_u: PackedByteArray = peer_u.get_packet()
+				_restore_from_tray()
+		_instance_heartbeat_accum += delta
+		if _instance_heartbeat_accum >= 1.5:
+			_instance_heartbeat_accum = 0.0
+			_write_instance_lock_heartbeat()
+		# На десктопе отслеживаем перенос окна на другой монитор / смену DPI и сигнальный файл пробуждения из трея
 		_screen_check_accum += delta
 		if _screen_check_accum >= 0.35:
 			_screen_check_accum = 0.0
+			if FileAccess.file_exists(INSTANCE_WAKEUP_FILE):
+				DirAccess.remove_absolute(ProjectSettings.globalize_path(INSTANCE_WAKEUP_FILE))
+				_restore_from_tray()
+			if _tray_has_unread_response:
+				_check_clear_tray_unread_on_view()
 			var win_sc: Window = get_window()
 			if win_sc != null:
 				var sc_idx: int = win_sc.current_screen
@@ -1416,6 +1485,8 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 
 func _on_stream_error(msg: String) -> void:
 	active_pending_task.clear()
+	_tray_has_error = true
+	_tray_has_unread_response = false
 	if vendor_manager != null and api != null:
 		if "HTTP 429" in msg or "HTTP 402" in msg or "FreeUsageLimitError" in msg or "FREE_LIMIT" in msg:
 			vendor_manager.set_model_status(vendor_manager.active_vendor_id, api.model_name, "limit")
@@ -1502,10 +1573,16 @@ func _on_models_loaded(count: int, err: String) -> void:
 	if count > 0:
 		story.add_story_entry("", "[color=#38bdf8]🟢 Список моделей обновлен (%d шт.)[/color]" % count)
 	else:
+		_tray_has_error = true
+		_update_tray_indicator()
 		story.add_story_entry("", "[color=#f87171]❌ Ошибка моделей от %s:\n%s[/color]" % [api.base_url, err])
 
 func _on_clear_mode_pressed() -> void:
 	active_pending_task.clear()
+	_tray_has_error = false
+	_tray_has_unread_response = false
+	_tray_unread_mode = ""
+	_update_tray_indicator()
 	if story.current_mode == "chat" and mcp_agent != null and (mcp_agent.is_paused() or mcp_agent.is_active()):
 		mcp_agent.clear_paused_state()
 	story.clear_current_log()
@@ -1698,6 +1775,8 @@ func _on_compress_context_requested() -> void:
 	_is_compressing_context = false
 
 	if res.has("error") or str(res.get("content", "")).strip_edges() == "":
+		_tray_has_error = true
+		_tray_has_unread_response = false
 		set_ui_locked(false)
 		_sync_compress_button_state()
 		show_toast("❌ Не удалось сжать контекст: " + str(res.get("error", "пустой ответ")))
@@ -2745,6 +2824,8 @@ func set_mode(mode: String) -> void:
 		if sandbox_manager != null and sandbox_manager.sandbox_panel != null:
 			fade_targets.append(sandbox_manager.sandbox_panel)
 		_play_scene_fade_in(fade_targets)
+	if _tray_has_unread_response:
+		call_deferred("_check_clear_tray_unread_on_view")
 	_trigger_auto_save()
 
 func _rebuild_narrative_preserve_scroll() -> void:
@@ -2784,6 +2865,11 @@ func append_latest_narrative_entry() -> void:
 	# Сначала обновляем варианты действий и нижний спейсер, чтобы smart_scroll сразу учитывал высоту кнопок выбора!
 	refresh_choices()
 	_sync_feed_spacers()
+	var keep_scroll: bool = _user_scrolled_up_during_gen
+	if not keep_scroll and ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
+		keep_scroll = not bool((ui["_live_stream_state"] as Dictionary).get("auto_scroll", true))
+	if keep_scroll:
+		ui["_preserve_scroll_on_append"] = true
 	NarrativeManager.append_entry_cards(
 		ui,
 		log_arr,
@@ -2964,7 +3050,21 @@ func update_character_ui() -> void:
 		GameStyle.style_character_panel(ui["char_panel"], layout != null and layout.is_mobile_view)
 
 func set_ui_locked(locked: bool) -> void:
+	var was_generating: bool = is_generating
 	is_generating = locked
+	if locked:
+		_tray_has_error = false
+		_tray_has_unread_response = false
+		_tray_unread_mode = ""
+		_user_scrolled_up_during_gen = false
+	elif was_generating and not _tray_has_error:
+		var paused_by_agent: bool = (story != null and story.current_mode == "chat" and mcp_agent != null and mcp_agent.is_paused())
+		if not paused_by_agent:
+			if not _is_window_active_and_focused() or _user_scrolled_up_during_gen or not _is_feed_scrolled_to_latest_response():
+				_tray_has_unread_response = true
+				_tray_unread_mode = story.current_mode if story != null else "chat"
+			_user_scrolled_up_during_gen = false
+	_update_tray_indicator()
 	var game_focus_locked: bool = sandbox_manager != null and sandbox_manager.is_game_focused
 	ui["input_text_edit"].editable = (not locked) and (not game_focus_locked)
 	ui["send_button"].disabled = locked
@@ -3058,16 +3158,228 @@ func _on_vendor_applied(vendor: Dictionary, model_name: String) -> void:
 	update_smartbar_ui()
 	show_toast("🔌 Активен: %s (%s)" % [str(vendor.get("name", "")), api.model_name])
 
+func _is_desktop_tray_platform() -> bool:
+	return DisplayServer.get_name() != "headless" and not (OS.has_feature("android") or OS.has_feature("ios"))
+
+func _write_instance_lock_heartbeat() -> void:
+	if not _is_desktop_tray_platform() or _is_quitting_app:
+		return
+	var f: FileAccess = FileAccess.open(INSTANCE_LOCK_FILE, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify({"pid": OS.get_process_id(), "ts": Time.get_unix_time_from_system()}))
+		f.close()
+
+func _send_instance_wakeup_signal() -> void:
+	var fw: FileAccess = FileAccess.open(INSTANCE_WAKEUP_FILE, FileAccess.WRITE)
+	if fw != null:
+		fw.store_string(str(Time.get_unix_time_from_system()))
+		fw.close()
+	var peer: PacketPeerUDP = PacketPeerUDP.new()
+	if peer.set_dest_address("127.0.0.1", SINGLE_INSTANCE_PORT) == OK:
+		peer.put_packet("WAKEUP".to_utf8_buffer())
+	peer.close()
+
+func _check_and_notify_existing_instance() -> bool:
+	if not _is_desktop_tray_platform():
+		return false
+	var my_pid: int = OS.get_process_id()
+	var now_ts: float = Time.get_unix_time_from_system()
+	var lock_active: bool = false
+	if FileAccess.file_exists(INSTANCE_LOCK_FILE):
+		var fl: FileAccess = FileAccess.open(INSTANCE_LOCK_FILE, FileAccess.READ)
+		if fl != null:
+			var parsed: Variant = JSON.parse_string(fl.get_as_text())
+			fl.close()
+			if parsed is Dictionary:
+				var d_lk: Dictionary = parsed as Dictionary
+				var lk_pid: int = int(d_lk.get("pid", -1))
+				var lk_ts: float = float(d_lk.get("ts", 0.0))
+				if lk_pid > 0 and lk_pid != my_pid and absf(now_ts - lk_ts) < 3.5:
+					lock_active = true
+	_instance_udp = UDPServer.new()
+	var listen_err: int = _instance_udp.listen(SINGLE_INSTANCE_PORT, "127.0.0.1")
+	if listen_err != OK or lock_active:
+		if _instance_udp != null and _instance_udp.is_listening():
+			_instance_udp.stop()
+		_instance_udp = null
+		_send_instance_wakeup_signal()
+		_is_quitting_app = true
+		get_tree().quit(0)
+		return true
+	if FileAccess.file_exists(INSTANCE_WAKEUP_FILE):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(INSTANCE_WAKEUP_FILE))
+	_write_instance_lock_heartbeat()
+	return false
+
+func _cleanup_single_instance_guard() -> void:
+	if _instance_udp != null:
+		if _instance_udp.is_listening():
+			_instance_udp.stop()
+		_instance_udp = null
+	if FileAccess.file_exists(INSTANCE_LOCK_FILE):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(INSTANCE_LOCK_FILE))
+	if FileAccess.file_exists(INSTANCE_WAKEUP_FILE):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(INSTANCE_WAKEUP_FILE))
+
+func _is_window_active_and_focused() -> bool:
+	if _is_hidden_in_tray:
+		return false
+	var win: Window = get_window()
+	if win == null:
+		return false
+	if win.mode == Window.MODE_MINIMIZED or win.unfocusable:
+		return false
+	return _app_has_focus and win.has_focus()
+
+func _is_feed_scrolled_to_latest_response() -> bool:
+	if _tray_unread_mode != "" and story != null and story.current_mode != _tray_unread_mode:
+		return false
+	if story != null and story.current_mode == "game" and sandbox_manager != null and sandbox_manager.is_active:
+		return ui.has("sandbox_panel") and (ui["sandbox_panel"] as Control).visible
+	if not ui.has("messages_scroll") or not (ui["messages_scroll"] is ScrollContainer):
+		return true
+	var sc: ScrollContainer = ui["messages_scroll"] as ScrollContainer
+	if sc == null or not is_instance_valid(sc) or not sc.visible:
+		return false
+	var max_sc: float = NarrativeManager.get_max_scroll(sc)
+	var dist_b: float = maxf(0.0, max_sc - float(sc.scroll_vertical))
+	return dist_b <= 120.0
+
+func _check_clear_tray_unread_on_view() -> void:
+	if not _tray_has_unread_response:
+		return
+	if not _is_window_active_and_focused():
+		return
+	if not _is_feed_scrolled_to_latest_response():
+		return
+	_tray_has_unread_response = false
+	_tray_unread_mode = ""
+	_update_tray_indicator()
+
+func _compute_desired_tray_state() -> int:
+	if is_generating or is_bg_expanding or _is_compressing_context:
+		return TRAY_STATE_GENERATING
+	if _tray_has_error:
+		return TRAY_STATE_ERROR
+	if _tray_has_unread_response:
+		return TRAY_STATE_UNREAD_READY
+	return TRAY_STATE_IDLE
+
+func _update_tray_indicator() -> void:
+	if _tray_indicator == null or not is_instance_valid(_tray_indicator):
+		return
+	var st: int = _compute_desired_tray_state()
+	if st == _last_tray_state:
+		return
+	_last_tray_state = st
+	if _tray_textures.has(st) and _tray_textures[st] is Texture2D:
+		_tray_indicator.icon = _tray_textures[st] as Texture2D
+	match st:
+		TRAY_STATE_GENERATING:
+			_tray_indicator.tooltip = "mwar's AI Playground — Генерация ответа..."
+		TRAY_STATE_UNREAD_READY:
+			_tray_indicator.tooltip = "mwar's AI Playground — Готов ответ от ИИ"
+		TRAY_STATE_ERROR:
+			_tray_indicator.tooltip = "mwar's AI Playground — Ошибка последнего запроса"
+		_:
+			_tray_indicator.tooltip = "mwar's AI Playground"
+
+func _setup_system_tray(base_img: Image) -> void:
+	if _tray_indicator != null or not _is_desktop_tray_platform():
+		return
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_STATUS_INDICATOR):
+		return
+	_tray_textures[TRAY_STATE_IDLE] = CommonStyle.create_tray_icon_texture(base_img, Color.WHITE, false)
+	_tray_textures[TRAY_STATE_GENERATING] = CommonStyle.create_tray_icon_texture(base_img, Color("#3b82f6"), true)
+	_tray_textures[TRAY_STATE_UNREAD_READY] = CommonStyle.create_tray_icon_texture(base_img, Color("#22c55e"), true)
+	_tray_textures[TRAY_STATE_ERROR] = CommonStyle.create_tray_icon_texture(base_img, Color("#ef4444"), true)
+	_tray_menu = PopupMenu.new()
+	_tray_menu.add_item("Открыть окно", 1)
+	_tray_menu.add_item("Свернуть в трей", 2)
+	_tray_menu.add_separator()
+	_tray_menu.add_item("Выход (Ctrl+Q)", 3)
+	_tray_menu.id_pressed.connect(_on_tray_menu_id_pressed)
+	add_child(_tray_menu)
+	_tray_indicator = StatusIndicator.new()
+	add_child(_tray_indicator)
+	_tray_indicator.menu = _tray_menu.get_path()
+	_tray_indicator.visible = true
+	_tray_indicator.pressed.connect(_on_tray_indicator_pressed)
+	_last_tray_state = -1
+	_update_tray_indicator()
+
+func _on_tray_indicator_pressed(mouse_button: int, _mouse_pos: Vector2i) -> void:
+	if mouse_button == MOUSE_BUTTON_LEFT:
+		_restore_from_tray()
+
+func _on_tray_menu_id_pressed(id: int) -> void:
+	match id:
+		1:
+			_restore_from_tray()
+		2:
+			_minimize_to_tray()
+		3:
+			_quit_application()
+
+func _minimize_to_tray() -> void:
+	var win: Window = get_window()
+	if win == null:
+		return
+	if win.mode != Window.MODE_MINIMIZED:
+		_tray_saved_win_mode = win.mode
+	_is_hidden_in_tray = true
+	_app_has_focus = false
+	win.mode = Window.MODE_MINIMIZED
+	win.unfocusable = true
+	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_NO_FOCUS, true)
+
+func _restore_from_tray() -> void:
+	var win: Window = get_window()
+	if win == null:
+		return
+	_is_hidden_in_tray = false
+	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_NO_FOCUS, false)
+	win.unfocusable = false
+	var target_mode: int = _tray_saved_win_mode if _tray_saved_win_mode != Window.MODE_MINIMIZED else Window.MODE_WINDOWED
+	win.mode = target_mode as Window.Mode
+	var was_topmost: bool = win.always_on_top
+	if not was_topmost:
+		win.always_on_top = true
+	DisplayServer.window_move_to_foreground()
+	win.grab_focus()
+	if not was_topmost:
+		call_deferred("_clear_temporary_topmost")
+	_app_has_focus = true
+	call_deferred("_check_clear_tray_unread_on_view")
+
+func _clear_temporary_topmost() -> void:
+	var win: Window = get_window()
+	if win != null:
+		win.always_on_top = false
+		win.grab_focus()
+
+func _quit_application() -> void:
+	if _is_quitting_app:
+		return
+	_is_quitting_app = true
+	_trigger_auto_save(true)
+	_cleanup_single_instance_guard()
+	if _tray_indicator != null and is_instance_valid(_tray_indicator):
+		_tray_indicator.visible = false
+	get_tree().quit()
+
 func _apply_window_icon() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
+	var framed: Image = null
 	var tex: Resource = ResourceLoader.load("res://icon.png")
 	if tex is Texture2D:
 		var img: Image = (tex as Texture2D).get_image()
 		if img != null and not img.is_empty():
-			var framed: Image = CommonStyle.apply_lime_icon_border(img, true)
+			framed = CommonStyle.apply_lime_icon_border(img, true)
 			DisplayServer.set_icon(framed)
 			_log_step("Main: иконка окна и панели задач с салатовым контуром установлена из res://icon.png")
+	_setup_system_tray(framed)
 
 func _sync_relief_background() -> void:
 	if not ui.has("relief_bg"):

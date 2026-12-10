@@ -1273,8 +1273,11 @@ static func append_entry_cards(ui: Dictionary, log_arr: Array, entry_idx: int, c
 		cards_box.add_child(uw)
 	if aw != null:
 		cards_box.add_child(aw)
+	var preserve_sc: bool = bool(ui.get("_preserve_scroll_on_append", false))
+	ui.erase("_preserve_scroll_on_append")
 	ui["last_user_card"] = null
-	ui["_restore_scroll_from_bottom"] = 0.0
+	if not preserve_sc:
+		ui["_restore_scroll_from_bottom"] = 0.0
 	if not ui.has("_mode_feed_cache") or not (ui["_mode_feed_cache"] is Dictionary):
 		ui["_mode_feed_cache"] = {}
 	var cur_cache: Dictionary = ui["_mode_feed_cache"] as Dictionary
@@ -1295,7 +1298,8 @@ static func append_entry_cards(ui: Dictionary, log_arr: Array, entry_idx: int, c
 	if bot_sp != null and bot_sp.get_parent() == list:
 		list.move_child(bot_sp, list.get_child_count() - 1)
 
-	smart_scroll(ui)
+	if not preserve_sc:
+		smart_scroll(ui)
 
 static func remove_entry_part_in_place(ui: Dictionary, idx: int, is_user_msg: bool, entry_removed: bool) -> void:
 	if not ui.has("msg_card_refs") or not (ui["msg_card_refs"] is Dictionary):

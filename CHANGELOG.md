@@ -2,6 +2,13 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.6.1]
+### Added
+- Windows system tray integration via `StatusIndicator`: clicking the window close button (`X`) minimizes the application to the tray instead of exiting, and clicking the tray icon restores and focuses the window.
+- Single-instance wake-up mechanism (localhost UDP listener + heartbeat/wakeup file in `user://`) that restores the existing window when the executable is launched a second time.
+- Global `Ctrl+Q` keyboard shortcut (layout-independent) and tray context menu item to quit the application completely.
+- Dynamic status indicator badge on the system tray icon: no badge when idle, blue while AI generation is active, red when the last request resulted in an error, and green when a background AI response completes until the user opens the window and scrolls to view the response.
+
 ## [0.6.0]
 ### Fixed
 - Eliminated first-frame horizontal shifting when opening `SettingsDrawer` by setting `top_level` `position` and `pivot_offset` instead of `global_position` during the open scale animation.
