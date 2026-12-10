@@ -9,6 +9,8 @@ const MAX_DROPDOWN_ROWS: int = 150
 
 var vendor_manager: VendorManager = null
 var _backdrop: ColorRect = null
+var _header: HBoxContainer = null
+var _scroll: ScrollContainer = null
 var _list_vbox: VBoxContainer = null
 var _status_label: Label = null
 var _panel: PanelContainer = null
@@ -18,6 +20,9 @@ var _open_dropdown_vid: String = ""
 var _dropdown_queries: Dictionary = {}
 var _last_was_narrow: bool = false
 var _is_closing: bool = false
+var _opening_pending: bool = false
+var _open_seq: int = 0
+var _fit_seq: int = 0
 
 func _init() -> void:
 	visible = false
@@ -31,6 +36,7 @@ func setup(p_vendor_manager: VendorManager) -> void:
 
 func _build_shell() -> void:
 	for child in get_children():
+		remove_child(child)
 		child.queue_free()
 
 	_backdrop = ColorRect.new()
@@ -47,6 +53,10 @@ func _build_shell() -> void:
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_panel.clip_contents = true
 	_panel.custom_minimum_size = Vector2.ZERO
+	_panel.anchor_left = 0.0
+	_panel.anchor_top = 0.0
+	_panel.anchor_right = 0.0
+	_panel.anchor_bottom = 0.0
 	_apply_panel_style(_panel, false)
 	add_child(_panel)
 
@@ -61,10 +71,11 @@ func _build_shell() -> void:
 	var header: HBoxContainer = HBoxContainer.new()
 	header.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_theme_constant_override("separation", 6)
+	_header = header
 
 	var title_vbox: VBoxContainer = VBoxContainer.new()
 	title_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title_vbox.custom_minimum_size = Vector2(0, 0)
+	title_vbox.custom_minimum_size = Vector2(96, 0)
 	_title_lbl = Label.new()
 	_title_lbl.text = "🔌 Провайдеры и модели"
 	_title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -114,9 +125,12 @@ func _build_shell() -> void:
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.custom_minimum_size = Vector2.ZERO
 	scroll.clip_contents = true
 	CommonStyle.enable_touch_scroll(scroll)
 	root_vbox.add_child(scroll)
+	_scroll = scroll
 
 	_list_vbox = VBoxContainer.new()
 	_list_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -137,8 +151,19 @@ func _apply_panel_style(panel: PanelContainer, is_narrow: bool = false) -> void:
 	sb.content_margin_bottom = 10 if is_narrow else 14
 	panel.add_theme_stylebox_override("panel", sb)
 
+func _kill_panel_tween() -> void:
+	for ctrl in [_backdrop, _panel]:
+		if ctrl != null and is_instance_valid(ctrl) and ctrl.has_meta("_mw_anim_tween"):
+			var prev: Variant = ctrl.get_meta("_mw_anim_tween")
+			if prev is Tween and (prev as Tween).is_valid():
+				(prev as Tween).kill()
+			ctrl.remove_meta("_mw_anim_tween")
+
 func open_modal() -> void:
+	var was_visible: bool = visible and not _is_closing and _panel != null
 	_is_closing = false
+	_open_seq += 1
+	var my_seq: int = _open_seq
 	if _panel == null:
 		_build_shell()
 	if _title_lbl != null and is_instance_valid(_title_lbl):
@@ -149,15 +174,60 @@ func open_modal() -> void:
 	if _status_label != null and is_instance_valid(_status_label):
 		_status_label.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 	visible = true
-	resize_modal()
+	if not was_visible:
+		_opening_pending = true
+		_kill_panel_tween()
+		if _backdrop != null and is_instance_valid(_backdrop):
+			_backdrop.modulate.a = 0.0
+		if _panel != null and is_instance_valid(_panel):
+			_panel.modulate.a = 0.0
+			_panel.scale = Vector2.ONE
+	_apply_modal_frame(false)
 	refresh_list()
+	if was_visible:
+		_schedule_content_fit()
+	else:
+		_finish_open_after_layout(my_seq)
+
+func _finish_open_after_layout(seq: int) -> void:
+	await get_tree().process_frame
+	if seq != _open_seq or not visible or _is_closing or not is_instance_valid(self):
+		return
+	# После первого прохода вёрстки ширина заголовка/карточек устаканена — сбрасываем возможный стартовый перерост
+	_apply_modal_frame(false)
+	await get_tree().process_frame
+	if seq != _open_seq or not visible or _is_closing or not is_instance_valid(self):
+		return
+	_opening_pending = false
+	_apply_modal_frame(true)
 	CommonStyle.animate_modal_open(_backdrop, _panel)
+
+func _schedule_content_fit() -> void:
+	if not visible or _is_closing or _opening_pending or _panel == null or not is_inside_tree():
+		return
+	_fit_seq += 1
+	var seq: int = _fit_seq
+	_run_deferred_content_fit(seq)
+
+func _run_deferred_content_fit(seq: int) -> void:
+	await get_tree().process_frame
+	if seq != _fit_seq or not visible or _is_closing or _opening_pending or not is_instance_valid(self):
+		return
+	_apply_modal_frame(true)
 
 func close_modal() -> void:
 	if _is_closing:
 		return
+	_open_seq += 1
+	_fit_seq += 1
+	_opening_pending = false
 	_is_closing = true
 	_open_dropdown_vid = ""
+	if _panel == null or not is_instance_valid(_panel) or _panel.modulate.a < 0.05:
+		_kill_panel_tween()
+		_is_closing = false
+		visible = false
+		return
 	CommonStyle.animate_modal_close(_backdrop, _panel, func():
 		_is_closing = false
 		visible = false
@@ -167,29 +237,72 @@ func _is_narrow_layout() -> bool:
 	var vp: Vector2 = get_viewport_rect().size
 	return vp.x < 560.0
 
-func resize_modal() -> void:
+func _measure_desired_height(is_narrow: bool) -> float:
+	if _panel == null or _header == null or _list_vbox == null:
+		return 0.0
+	var pad_v: float = (20.0 if is_narrow else 28.0) + 4.0
+	var header_h: float = clampf(_header.get_combined_minimum_size().y, 36.0, 180.0)
+	var status_h: float = 0.0
+	if _status_label != null and _status_label.visible:
+		status_h = maxf(20.0, _status_label.get_combined_minimum_size().y) + 8.0
+	var list_h: float = _list_vbox.get_combined_minimum_size().y
+	if list_h <= 1.0:
+		return 0.0
+	return ceilf(pad_v + header_h + status_h + 8.0 + list_h + 8.0)
+
+func _apply_modal_frame(fit_content: bool = true) -> void:
 	if _panel == null:
 		return
 	var vp: Vector2 = get_viewport_rect().size
 	if vp.x < 100.0 or vp.y < 100.0:
 		return
+	position = Vector2.ZERO
+	size = vp
+	if _backdrop != null and is_instance_valid(_backdrop):
+		_backdrop.position = Vector2.ZERO
+		_backdrop.size = vp
 	var kb_h: float = CommonStyle.get_virtual_keyboard_height_ui(self)
 	var top_safe: float = float(CommonStyle.get_top_safe_inset_ui(self))
 	var is_narrow: bool = vp.x < 560.0
 	var pad_x: float = 12.0 if is_narrow else 32.0
-	var usable_h: float = maxf(180.0, vp.y - kb_h - top_safe)
-	var pad_y: float = 12.0 if (is_narrow or kb_h > 0.0) else 28.0
+	var usable_h: float = maxf(160.0, vp.y - kb_h - top_safe)
 	var w: float = minf(maxf(200.0, vp.x - pad_x), ModalsStyle.MODAL_MAX_W)
-	var h: float = minf(maxf(160.0, usable_h - pad_y), ModalsStyle.MODAL_MAX_H)
+	var max_h: float = ModalsStyle.compute_modal_max_height(usable_h, kb_h)
+	var h: float = max_h
+	if fit_content:
+		var desired_h: float = _measure_desired_height(is_narrow)
+		if desired_h > 10.0:
+			h = clampf(desired_h, minf(220.0, max_h), max_h)
 	_apply_panel_style(_panel, is_narrow)
 	_panel.custom_minimum_size = Vector2.ZERO
-	_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
-	var pos_y: float = (top_safe + 4.0) if kb_h > 0.0 else (top_safe + maxf(4.0, (usable_h - h) * 0.5))
-	_panel.position = Vector2(maxf(4.0, (vp.x - w) * 0.5), pos_y)
+	_panel.anchor_left = 0.0
+	_panel.anchor_top = 0.0
+	_panel.anchor_right = 0.0
+	_panel.anchor_bottom = 0.0
+	var pos_x: float = maxf(4.0, floorf((vp.x - w) * 0.5))
+	var pos_y: float = top_safe if (kb_h > 0.0 or h >= usable_h - 2.0) else (top_safe + maxf(0.0, floorf((usable_h - h) * 0.5)))
+	_panel.position = Vector2(pos_x, pos_y)
 	_panel.size = Vector2(w, h)
+	_panel.pivot_offset = Vector2(w * 0.5, h * 0.5)
+
+func resize_modal() -> void:
+	if _panel == null:
+		return
+	if _opening_pending:
+		_apply_modal_frame(false)
+		return
+	if not _is_closing:
+		_kill_panel_tween()
+		_panel.scale = Vector2.ONE
+		_panel.modulate.a = 1.0
+		if _backdrop != null and is_instance_valid(_backdrop):
+			_backdrop.modulate.a = 1.0
+	_apply_modal_frame(true)
+	var is_narrow: bool = _is_narrow_layout()
 	if visible and is_narrow != _last_was_narrow:
 		_last_was_narrow = is_narrow
 		refresh_list()
+	_schedule_content_fit()
 
 func _input(event: InputEvent) -> void:
 	if not visible or _is_closing:
@@ -212,6 +325,7 @@ func _show_status(msg: String, is_err: bool = false) -> void:
 	var pal_st: Dictionary = ThemeManager.get_palette()
 	var err_c: Color = Color("#f87171") if ThemeManager.is_dark() else Color("#dc2626")
 	_status_label.add_theme_color_override("font_color", err_c if is_err else pal_st["accent"])
+	_schedule_content_fit()
 
 func _on_add_vendor_pressed() -> void:
 	if vendor_manager == null:
@@ -239,6 +353,7 @@ func _get_vendor_favorite_models(vid: String, v_url: String) -> Array[String]:
 
 func _populate_vendor_favorites(vid: String, v_url: String, is_active: bool, favs_host: VBoxContainer, dropdown_list: VBoxContainer, models_arr: Array, pal: Dictionary) -> void:
 	for ch in favs_host.get_children():
+		favs_host.remove_child(ch)
 		ch.queue_free()
 
 	var fav_models: Array[String] = _get_vendor_favorite_models(vid, v_url)
@@ -258,6 +373,7 @@ func _populate_vendor_favorites(vid: String, v_url: String, is_active: bool, fav
 	favs_host.add_child(fav_lbl)
 
 	var fav_flow: HFlowContainer = HFlowContainer.new()
+	fav_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	fav_flow.add_theme_constant_override("h_separation", 6)
 	fav_flow.add_theme_constant_override("v_separation", 6)
 	for m_name in fav_models:
@@ -293,6 +409,7 @@ func _populate_vendor_favorites(vid: String, v_url: String, is_active: bool, fav
 
 func _populate_vendor_dropdown(vid: String, v_url: String, is_active: bool, models_arr: Array, query: String, dropdown_list: VBoxContainer, favs_host: VBoxContainer, pal: Dictionary) -> void:
 	for ch in dropdown_list.get_children():
+		dropdown_list.remove_child(ch)
 		ch.queue_free()
 
 	var q: String = query.strip_edges().to_lower()
@@ -369,6 +486,7 @@ func refresh_list() -> void:
 	if _list_vbox == null or vendor_manager == null:
 		return
 	for child in _list_vbox.get_children():
+		_list_vbox.remove_child(child)
 		child.queue_free()
 
 	var pal: Dictionary = ThemeManager.get_palette()
@@ -380,6 +498,7 @@ func refresh_list() -> void:
 		var is_active: bool = (vid == vendor_manager.active_vendor_id)
 
 		var card: PanelContainer = PanelContainer.new()
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var csb: StyleBoxFlat = StyleBoxFlat.new()
 		csb.bg_color = pal["bg_panel"]
 		csb.border_color = pal["accent"] if is_active else pal["border"]
@@ -392,6 +511,7 @@ func refresh_list() -> void:
 		card.add_theme_stylebox_override("panel", csb)
 
 		var cv: VBoxContainer = VBoxContainer.new()
+		cv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		cv.add_theme_constant_override("separation", 8)
 
 		# Строка 1: Вкл/Выкл + Имя + Выбрать + Удалить
@@ -555,6 +675,7 @@ func refresh_list() -> void:
 
 		# Строка 4: 12B Safe Mode + Таймаут (с)
 		var row4: HFlowContainer = HFlowContainer.new()
+		row4.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row4.add_theme_constant_override("h_separation", 14)
 		row4.add_theme_constant_override("v_separation", 6)
 
@@ -638,6 +759,9 @@ func refresh_list() -> void:
 			dsb.content_margin_bottom = 6
 			dropdown_panel.add_theme_stylebox_override("panel", dsb)
 			dropdown_panel.visible = is_dd_open
+			dropdown_panel.visibility_changed.connect(func():
+				_schedule_content_fit()
+			)
 
 			var dd_scroll: ScrollContainer = ScrollContainer.new()
 			dd_scroll.custom_minimum_size = Vector2(0, 210)
@@ -684,6 +808,7 @@ func refresh_list() -> void:
 
 		card.add_child(cv)
 		_list_vbox.add_child(card)
+	_schedule_content_fit()
 
 func _activate_vendor(vid: String, chosen_model: String) -> void:
 	if vendor_manager == null:

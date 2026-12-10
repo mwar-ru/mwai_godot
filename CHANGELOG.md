@@ -2,6 +2,14 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.6.2]
+### Fixed
+- Fixed `VendorsModal` ("Провайдеры и ключи") overflowing below the application window on its very first open due to frame-0 `AUTOWRAP_WORD_SMART` minimum-size expansion and `PRESET_TOP_LEFT` resets before layout settled.
+
+### Changed
+- Removed the fixed 760 px modal height ceiling in `ModalsStyle`: `VendorsModal` now uses up to 85% of available window height (shrinking cleanly to content height when no scrollbar is needed, and re-fitting when toggling model dropdowns or editing providers) and automatically expands to 100% of available height on short windows (<= 660 px usable height) or when the virtual keyboard is open.
+- Applied the shared adaptive modal height calculation to `McpModal`.
+
 ## [0.6.1]
 ### Added
 - Windows system tray integration via `StatusIndicator`: clicking the window close button (`X`) minimizes the application to the tray instead of exiting, and clicking the tray icon restores and focuses the window.

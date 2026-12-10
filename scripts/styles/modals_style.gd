@@ -11,7 +11,8 @@ const POPUP_CORNER_RADIUS: int = 12
 const MODAL_PAD_DESKTOP: int = 16
 const MODAL_PAD_MOBILE: int = 10
 const MODAL_WIDTH_RATIO: float = 0.86
-const MODAL_HEIGHT_RATIO: float = 0.86
+const MODAL_HEIGHT_RATIO: float = 0.85
+const MODAL_FULL_HEIGHT_THRESHOLD: float = 660.0
 const MODAL_MAX_W: float = 980.0
 const MODAL_MAX_H: float = 760.0
 
@@ -23,6 +24,12 @@ const ROW_MIN_H: float = 34.0
 
 const DIM_ALPHA_DARK: float = 0.56
 const DIM_ALPHA_LIGHT: float = 0.36
+
+static func compute_modal_max_height(usable_h: float, kb_h: float = 0.0) -> float:
+	var avail: float = maxf(160.0, usable_h)
+	if kb_h > 0.0 or avail <= MODAL_FULL_HEIGHT_THRESHOLD:
+		return avail
+	return minf(avail, maxf(MODAL_FULL_HEIGHT_THRESHOLD, floorf(avail * MODAL_HEIGHT_RATIO)))
 
 static func get_dim_color() -> Color:
 	return Color(0.0, 0.0, 0.0, DIM_ALPHA_DARK if ThemeManager.is_dark() else DIM_ALPHA_LIGHT)

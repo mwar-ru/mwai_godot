@@ -119,10 +119,9 @@ func resize_modal() -> void:
 	var top_safe: float = float(CommonStyle.get_top_safe_inset_ui(self))
 	var is_narrow: bool = vp.x < 720.0
 	var pad_x: float = 12.0 if is_narrow else 32.0
-	var usable_h: float = maxf(180.0, vp.y - kb_h - top_safe)
-	var pad_y: float = 12.0 if (is_narrow or kb_h > 0.0) else 28.0
+	var usable_h: float = maxf(160.0, vp.y - kb_h - top_safe)
 	var w: float = minf(maxf(200.0, vp.x - pad_x), ModalsStyle.MODAL_MAX_W)
-	var h: float = minf(maxf(160.0, usable_h - pad_y), ModalsStyle.MODAL_MAX_H)
+	var h: float = ModalsStyle.compute_modal_max_height(usable_h, kb_h)
 	if _margin != null:
 		var m: int = 8 if is_narrow else 16
 		_margin.add_theme_constant_override("margin_left", m)
@@ -130,10 +129,14 @@ func resize_modal() -> void:
 		_margin.add_theme_constant_override("margin_top", 10 if is_narrow else 14)
 		_margin.add_theme_constant_override("margin_bottom", 10 if is_narrow else 14)
 	_card.custom_minimum_size = Vector2.ZERO
-	_card.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
-	var pos_y: float = (top_safe + 4.0) if kb_h > 0.0 else (top_safe + maxf(4.0, (usable_h - h) * 0.5))
-	_card.position = Vector2(maxf(4.0, (vp.x - w) * 0.5), pos_y)
+	_card.anchor_left = 0.0
+	_card.anchor_top = 0.0
+	_card.anchor_right = 0.0
+	_card.anchor_bottom = 0.0
+	var pos_y: float = top_safe if (kb_h > 0.0 or h >= usable_h - 2.0) else (top_safe + maxf(0.0, floorf((usable_h - h) * 0.5)))
+	_card.position = Vector2(maxf(4.0, floorf((vp.x - w) * 0.5)), pos_y)
 	_card.size = Vector2(w, h)
+	_card.pivot_offset = Vector2(w * 0.5, h * 0.5)
 	if visible and is_narrow != _last_was_narrow:
 		_last_was_narrow = is_narrow
 		_rebuild_ui()
