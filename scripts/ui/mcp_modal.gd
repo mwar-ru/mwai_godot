@@ -117,10 +117,10 @@ func resize_modal() -> void:
 		return
 	var kb_h: float = CommonStyle.get_virtual_keyboard_height_ui(self)
 	var top_safe: float = float(CommonStyle.get_top_safe_inset_ui(self))
-	var is_narrow: bool = vp.x < 720.0
-	var pad_x: float = 12.0 if is_narrow else 32.0
+	var ui_mult: float = maxf(1.0, float(ThemeManager.last_font_size) / 14.0)
+	var is_narrow: bool = vp.x < (720.0 * ui_mult)
 	var usable_h: float = maxf(160.0, vp.y - kb_h - top_safe)
-	var w: float = minf(maxf(200.0, vp.x - pad_x), ModalsStyle.MODAL_MAX_W)
+	var w: float = ModalsStyle.compute_modal_width(vp.x)
 	var h: float = ModalsStyle.compute_modal_max_height(usable_h, kb_h)
 	if _margin != null:
 		var m: int = 8 if is_narrow else 16

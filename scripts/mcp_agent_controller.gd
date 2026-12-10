@@ -645,6 +645,8 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		"user_temp_context": _use_temp_context,
 		"assistant_temp_context": _use_temp_context
 	}
+	var used_mcp_sound: bool = _traces.size() > 0
+	var used_thinking_sound: bool = _thinking.strip_edges() != "" or _acc_thinking_tokens > 0
 	story.chat_story_log.append(entry)
 	if not _no_context and not _use_temp_context and host.has_method("_recalculate_chat_context_tokens"):
 		host.call("_recalculate_chat_context_tokens")
@@ -655,6 +657,9 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		host.call("update_smartbar_ui")
 	_on_rebuild.call()
 	_on_set_locked.call(false)
+	if host != null and host.has_method("_notify_ai_event"):
+		var s_id: String = SoundManager.SOUND_CHAT_MCP if used_mcp_sound else (SoundManager.SOUND_CHAT_THINKING if used_thinking_sound else SoundManager.SOUND_CHAT_REPLY)
+		host.call("_notify_ai_event", s_id, clean_answer)
 	_on_autosave.call()
 	if story.chat_queue.size() > 0 and host.has_method("_submit_input"):
 		var next_text: String = story.chat_queue.pop_front()

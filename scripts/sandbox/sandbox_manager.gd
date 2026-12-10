@@ -13,6 +13,7 @@ var current_game_title: String = "Мини-игра"
 var current_game_instance: Control = null
 var _active_tab: String = "game"
 var has_ever_launched: bool = false
+var last_generation_ok: bool = false
 var last_saved_state: Dictionary = {}
 
 var conversation_history: Array = []
@@ -818,6 +819,7 @@ func start_new_game(user_prompt: String) -> void:
 	_ensure_sandbox_ui()
 	has_ever_launched = true
 	is_active = true
+	last_generation_ok = false
 	is_generating_game = true
 	set_game_focus(false)
 	auto_repair_attempts = 0
@@ -926,6 +928,7 @@ func start_new_game(user_prompt: String) -> void:
 	api.send_chat(conversation_history, get_tree(), true, false)
 
 func edit_game(edit_prompt: String, no_context: bool = false) -> void:
+	last_generation_ok = false
 	is_generating_game = true
 	set_game_focus(false)
 	auto_repair_attempts = 0
@@ -951,6 +954,7 @@ func edit_game(edit_prompt: String, no_context: bool = false) -> void:
 
 func _trigger_auto_repair(error_reason: String) -> void:
 	if auto_repair_attempts >= MAX_AUTO_REPAIRS:
+		last_generation_ok = false
 		_append_chat_card("Диагностика", "❌ Не удалось автоматически исправить код после 5 попыток. Ошибка: %s" % error_reason, "error", false)
 		_switch_tab("chat")
 		return
@@ -1305,6 +1309,7 @@ func _compile_and_run(code: String, silent: bool = false) -> void:
 		return
 
 	has_ever_launched = true
+	last_generation_ok = true
 	current_code = sanitized
 	_set_code_display(current_code)
 	current_game_instance = instance as Control

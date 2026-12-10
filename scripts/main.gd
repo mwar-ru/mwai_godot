@@ -15,6 +15,7 @@ var mcp_manager: McpManager
 var mcp_modal: McpModal
 var custom_api_manager: CustomApiManager
 var web_search_manager: WebSearchManager
+var sound_manager: SoundManager
 
 var scroll_assist: ScrollAssist
 var find_bar: FindInPageBar
@@ -311,9 +312,14 @@ func _finish_startup_async() -> void:
 				_schedule_viewport_resize(true)
 		)
 
+	sound_manager = SoundManager.new()
+	add_child(sound_manager)
+	if OS.has_feature("android") and sound_manager.android_notifications_enabled and sound_manager.mode != SoundManager.MODE_OFF:
+		sound_manager.request_android_notification_permission()
+
 	settings_drawer = SettingsDrawer.new()
 	add_child(settings_drawer)
-	settings_drawer.setup(api, vendor_manager)
+	settings_drawer.setup(api, vendor_manager, sound_manager)
 	settings_drawer.set_mcp_managers(mcp_manager, custom_api_manager)
 	web_search_manager.enabled = settings_drawer.web_search_enabled
 	settings_drawer.open_vendors_requested.connect(_on_open_vendors_pressed)
@@ -721,8 +727,16 @@ func _notification(what: int) -> void:
 		_app_has_focus = false
 		if _startup_settle_done:
 			_trigger_auto_save(true)
+	elif what == NOTIFICATION_APPLICATION_RESUMED:
+		_app_has_focus = true
+		if sound_manager != null:
+			sound_manager.cancel_android_notifications()
+		if _tray_has_unread_response:
+			call_deferred("_check_clear_tray_unread_on_view")
 	elif what == NOTIFICATION_APPLICATION_FOCUS_IN or what == Window.NOTIFICATION_WM_WINDOW_FOCUS_IN:
 		_app_has_focus = true
+		if sound_manager != null:
+			sound_manager.cancel_android_notifications()
 		if _tray_has_unread_response:
 			call_deferred("_check_clear_tray_unread_on_view")
 	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == Window.NOTIFICATION_WM_WINDOW_FOCUS_OUT:
@@ -1386,6 +1400,10 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		sandbox_manager.on_stream_completed(narrative, thinking, stats_data)
 		if not sandbox_manager.is_generating_game:
 			set_ui_locked(false)
+			if sandbox_manager.last_generation_ok:
+				_notify_ai_event(SoundManager.SOUND_GAME_SCENE, "Игра «%s» сгенерирована и готова к запуску!" % sandbox_manager.current_game_title)
+			else:
+				_notify_ai_event(SoundManager.SOUND_ERROR, "Не удалось скомпилировать игру в песочнице.")
 		update_smartbar_ui()
 		return
 
@@ -1438,6 +1456,8 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		update_smartbar_ui()
 		append_latest_narrative_entry()
 		set_ui_locked(false)
+		var pc_has_think: bool = thinking.strip_edges() != "" or th_tok > 0
+		_notify_ai_event(SoundManager.SOUND_CHAT_THINKING if pc_has_think else SoundManager.SOUND_CHAT_REPLY, narrative)
 		_trigger_auto_save()
 		if story.chat_queue.size() > 0:
 			var next_text_q: String = story.chat_queue.pop_front()
@@ -1461,6 +1481,7 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		if ui.has("choices_container"): ui["choices_container"].visible = true
 		set_ui_locked(false)
 		refresh_choices()
+		_notify_ai_event(SoundManager.SOUND_GAME_SCENE, narrative)
 		_trigger_auto_save()
 		return
 
@@ -1471,12 +1492,18 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		ui["choices_container"].visible = true
 		set_ui_locked(false)
 		refresh_choices()
+		_notify_ai_event(SoundManager.SOUND_GAME_SCENE, narrative)
 		story.check_and_trigger_world_expansion(get_tree())
 		_trigger_auto_save()
 		return
 
 	append_latest_narrative_entry()
 	set_ui_locked(false)
+	if story.current_mode == "chat":
+		var fb_has_think: bool = thinking.strip_edges() != "" or int(stats_data.get("thinking_tokens", 0)) > 0
+		_notify_ai_event(SoundManager.SOUND_CHAT_THINKING if fb_has_think else SoundManager.SOUND_CHAT_REPLY, narrative)
+	else:
+		_notify_ai_event(SoundManager.SOUND_GAME_SCENE, narrative)
 	_trigger_auto_save()
 	if story.current_mode == "chat" and story.chat_queue.size() > 0:
 		var next_text = story.chat_queue.pop_front()
@@ -1487,6 +1514,7 @@ func _on_stream_error(msg: String) -> void:
 	active_pending_task.clear()
 	_tray_has_error = true
 	_tray_has_unread_response = false
+	_notify_ai_event(SoundManager.SOUND_ERROR, msg)
 	if vendor_manager != null and api != null:
 		if "HTTP 429" in msg or "HTTP 402" in msg or "FreeUsageLimitError" in msg or "FREE_LIMIT" in msg:
 			vendor_manager.set_model_status(vendor_manager.active_vendor_id, api.model_name, "limit")
@@ -3224,12 +3252,20 @@ func _cleanup_single_instance_guard() -> void:
 func _is_window_active_and_focused() -> bool:
 	if _is_hidden_in_tray:
 		return false
+	if OS.has_feature("android") or OS.has_feature("ios"):
+		return _app_has_focus
 	var win: Window = get_window()
 	if win == null:
 		return false
 	if win.mode == Window.MODE_MINIMIZED or win.unfocusable:
 		return false
 	return _app_has_focus and win.has_focus()
+
+func _notify_ai_event(sound_id: String, preview_text: String = "") -> void:
+	if sound_manager == null:
+		return
+	var in_bg: bool = not _is_window_active_and_focused()
+	sound_manager.notify_ai_event(sound_id, preview_text, in_bg)
 
 func _is_feed_scrolled_to_latest_response() -> bool:
 	if _tray_unread_mode != "" and story != null and story.current_mode != _tray_unread_mode:

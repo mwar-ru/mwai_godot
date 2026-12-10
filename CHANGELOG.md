@@ -2,6 +2,19 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.6.3]
+### Added
+- `SoundManager` (`scripts/sound_manager.gd`) with 5 distinct procedural notification sounds: plain chat reply, thinking chat reply, MCP-assisted chat reply, Game scene / Sandbox game generation & edit completion, and a sharper error alert.
+- Sound & notification settings section in `SettingsDrawer`: 3 modes (Off, Background / Tray / OS Unfocused, Always), master volume control, individual enable/disable checkboxes, preview playback, and custom `.wav` / `.ogg` / `.mp3` file selection with reset-to-default for each sound.
+- Native Android background notifications via `NotificationChannel` and `BigTextStyle` displaying the event title and the start of the AI response with the system notification sound, plus `android.permission.POST_NOTIFICATIONS` in `export_presets.cfg`.
+
+### Fixed
+- Removed the hardcoded 980 px `MODAL_MAX_W` width cap in `VendorsModal` and `McpModal` that restricted modals to a narrow strip on 1080p/1440p/4K and Windows HiDPI displays.
+- Made full-width and full-height modal thresholds DPI-aware (`900 px` / `720 px` scaled by active font scale) and added direct visible-card height summation plus live `viewport.size_changed` tracking in `VendorsModal`.
+
+### Changed
+- Added `ModalsStyle.compute_modal_width()` (85% of viewport width on wide displays, ~98% on compact windows) and scaled the inline provider model dropdown height dynamically to viewport height.
+
 ## [0.6.2]
 ### Fixed
 - Fixed `VendorsModal` ("Провайдеры и ключи") overflowing below the application window on its very first open due to frame-0 `AUTOWRAP_WORD_SMART` minimum-size expansion and `PRESET_TOP_LEFT` resets before layout settled.

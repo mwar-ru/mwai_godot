@@ -30,6 +30,12 @@ var api: ApiClient
 var vendor_manager: VendorManager = VendorManager.new()
 var mcp_manager: McpManager = null
 var custom_api_manager: CustomApiManager = null
+var sound_manager: SoundManager = null
+var _sounds_expanded: bool = false
+var _sound_file_dialog: FileDialog = null
+var _picking_sound_id: String = ""
+var _sound_error_text: String = ""
+var _sound_vol_lbl: Label = null
 var timeout_spin: SpinBox
 var web_search_enabled: bool = false
 var has_last_sandbox_state: bool = false
@@ -57,10 +63,12 @@ func _init() -> void:
 	top_level = true
 	z_index = 100
 
-func setup(api_client: ApiClient, shared_vendor_manager: VendorManager = null) -> void:
+func setup(api_client: ApiClient, shared_vendor_manager: VendorManager = null, shared_sound_manager: SoundManager = null) -> void:
 	api = api_client
 	if shared_vendor_manager != null:
 		vendor_manager = shared_vendor_manager
+	if shared_sound_manager != null:
+		sound_manager = shared_sound_manager
 	load_settings()
 	vendor_manager.ensure_vendor_from_api(api.base_url, api.provider, api.auth_token, api.model_name, available_models, int(api.request_timeout_sec))
 	if api.request_timeout_sec < 15.0:
@@ -177,6 +185,8 @@ func build_ui() -> void:
 	_dirty_rebuild = false
 	_last_built_update_sig = _compute_update_ui_sig()
 	for child in get_children():
+		if child == _sound_file_dialog:
+			continue
 		child.queue_free()
 
 	var pal: Dictionary = ThemeManager.get_palette()
@@ -184,7 +194,7 @@ func build_ui() -> void:
 	var small_f: int = CommonStyle.caption_font_size()
 	var is_port: bool = _is_current_portrait()
 	_last_built_is_portrait = 1 if is_port else 0
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.6.2"))
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.6.3"))
 	add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 14, 12, 10, 14, 0.34 if dark else 0.16))
 
 	var outer_vbox: VBoxContainer = VBoxContainer.new()
@@ -538,7 +548,236 @@ func build_ui() -> void:
 	)
 	sec_scale.add_child(inset_cur_btn)
 
-	# ===== 4. СЕССИЯ И ПЕСОЧНИЦА =====
+	# ===== 4. ЗВУКИ И УВЕДОМЛЕНИЯ =====
+	if sound_manager != null:
+		var sec_snd: VBoxContainer = _make_section_card(root_vbox, "🔔 Звуки и уведомления")
+		var mode_row: HBoxContainer = HBoxContainer.new()
+		mode_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		mode_row.add_theme_constant_override("separation", 6)
+		sec_snd.add_child(mode_row)
+
+		var mode_defs: Array = [
+			{"id": SoundManager.MODE_OFF, "label": "🔇 Без звука", "tip": "Полностью отключить звуки ответов и уведомления"},
+			{"id": SoundManager.MODE_BACKGROUND, "label": "🌙 В фоне", "tip": "Звук только когда окно в трее, свернуто или не в фокусе ОС"},
+			{"id": SoundManager.MODE_ALWAYS, "label": "🔊 Всегда", "tip": "Воспроизводить звук на каждый ответ ИИ"},
+		]
+		for md in mode_defs:
+			var m_id: String = str(md["id"])
+			var m_btn: Button = Button.new()
+			m_btn.text = str(md["label"])
+			m_btn.tooltip_text = str(md["tip"])
+			m_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			m_btn.custom_minimum_size = Vector2(0, 34)
+			m_btn.clip_text = true
+			m_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			m_btn.add_theme_font_size_override("font_size", small_f)
+			CommonStyle.apply_accent_button_style(m_btn, sound_manager.mode == m_id, 8, 6, 4)
+			m_btn.pressed.connect(func():
+				sound_manager.set_mode(m_id)
+				if m_id != SoundManager.MODE_OFF and OS.has_feature("android") and sound_manager.android_notifications_enabled:
+					sound_manager.request_android_notification_permission()
+				_rebuild_preserving_scroll()
+			)
+			mode_row.add_child(m_btn)
+
+		var mode_hint: Label = Label.new()
+		if sound_manager.mode == SoundManager.MODE_OFF:
+			mode_hint.text = "Звуки ответов ИИ и фоновые уведомления отключены."
+		elif sound_manager.mode == SoundManager.MODE_ALWAYS:
+			mode_hint.text = "Звук играет всегда при ответе ИИ" + (" (в фоне также придёт уведомление Android)." if OS.has_feature("android") else ".")
+		else:
+			mode_hint.text = "Уведомление со звуком и началом ответа, когда приложение свёрнуто." if OS.has_feature("android") else "Звук только если программа в трее, свёрнута или не в фокусе ОС."
+		mode_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		mode_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		mode_hint.add_theme_font_size_override("font_size", maxi(10, small_f - 1))
+		mode_hint.add_theme_color_override("font_color", pal["text_muted"])
+		sec_snd.add_child(mode_hint)
+
+		if OS.has_feature("android"):
+			var and_cb: CheckBox = CheckBox.new()
+			and_cb.text = "📱 Системные уведомления Android (в фоне)"
+			and_cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			and_cb.add_theme_font_size_override("font_size", small_f)
+			and_cb.add_theme_color_override("font_color", pal["text"])
+			and_cb.button_pressed = sound_manager.android_notifications_enabled
+			and_cb.toggled.connect(func(pressed: bool):
+				sound_manager.set_android_notifications_enabled(pressed)
+				if pressed:
+					sound_manager.request_android_notification_permission()
+			)
+			sec_snd.add_child(and_cb)
+
+		var snd_ctrl_row: HBoxContainer = HBoxContainer.new()
+		snd_ctrl_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		snd_ctrl_row.add_theme_constant_override("separation", 6)
+		sec_snd.add_child(snd_ctrl_row)
+
+		var vol_lbl: Label = Label.new()
+		vol_lbl.text = "Громкость:"
+		vol_lbl.add_theme_font_size_override("font_size", small_f)
+		vol_lbl.add_theme_color_override("font_color", pal["text_muted"])
+		snd_ctrl_row.add_child(vol_lbl)
+
+		var vol_minus: Button = Button.new()
+		vol_minus.text = "−"
+		vol_minus.custom_minimum_size = Vector2(30, 30)
+		vol_minus.add_theme_font_size_override("font_size", small_f)
+		CommonStyle.apply_accent_button_style(vol_minus, false, 7, 4, 2)
+		vol_minus.pressed.connect(func():
+			sound_manager.set_volume_percent(sound_manager.volume_percent - 10)
+			if _sound_vol_lbl != null and is_instance_valid(_sound_vol_lbl):
+				_sound_vol_lbl.text = "%d%%" % sound_manager.volume_percent
+			sound_manager.preview_sound(SoundManager.SOUND_CHAT_REPLY)
+		)
+		snd_ctrl_row.add_child(vol_minus)
+
+		_sound_vol_lbl = Label.new()
+		_sound_vol_lbl.text = "%d%%" % sound_manager.volume_percent
+		_sound_vol_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_sound_vol_lbl.custom_minimum_size = Vector2(40, 0)
+		_sound_vol_lbl.add_theme_font_size_override("font_size", small_f)
+		_sound_vol_lbl.add_theme_color_override("font_color", pal["text"])
+		snd_ctrl_row.add_child(_sound_vol_lbl)
+
+		var vol_plus: Button = Button.new()
+		vol_plus.text = "+"
+		vol_plus.custom_minimum_size = Vector2(30, 30)
+		vol_plus.add_theme_font_size_override("font_size", small_f)
+		CommonStyle.apply_accent_button_style(vol_plus, false, 7, 4, 2)
+		vol_plus.pressed.connect(func():
+			sound_manager.set_volume_percent(sound_manager.volume_percent + 10)
+			if _sound_vol_lbl != null and is_instance_valid(_sound_vol_lbl):
+				_sound_vol_lbl.text = "%d%%" % sound_manager.volume_percent
+			sound_manager.preview_sound(SoundManager.SOUND_CHAT_REPLY)
+		)
+		snd_ctrl_row.add_child(vol_plus)
+
+		var exp_snd_btn: Button = Button.new()
+		exp_snd_btn.text = "🎵 Скрыть звуки ▲" if _sounds_expanded else "🎵 Настроить 5 звуков ▾"
+		exp_snd_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		exp_snd_btn.custom_minimum_size = Vector2(0, 32)
+		exp_snd_btn.clip_text = true
+		exp_snd_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		exp_snd_btn.add_theme_font_size_override("font_size", small_f)
+		CommonStyle.apply_accent_button_style(exp_snd_btn, _sounds_expanded, 8, 8, 4)
+		exp_snd_btn.pressed.connect(func():
+			_sounds_expanded = not _sounds_expanded
+			_sound_error_text = ""
+			_rebuild_preserving_scroll()
+		)
+		snd_ctrl_row.add_child(exp_snd_btn)
+
+		if _sounds_expanded:
+			if _sound_error_text != "":
+				var err_s_lbl: Label = Label.new()
+				err_s_lbl.text = "⚠️ " + _sound_error_text
+				err_s_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				err_s_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				err_s_lbl.add_theme_font_size_override("font_size", maxi(10, small_f - 1))
+				err_s_lbl.add_theme_color_override("font_color", Color("#e05a5a"))
+				sec_snd.add_child(err_s_lbl)
+
+			for sid_v in SoundManager.SOUND_ORDER:
+				var sid: String = str(sid_v)
+				var scard: PanelContainer = PanelContainer.new()
+				scard.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				scard.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 8, 8, 6))
+				sec_snd.add_child(scard)
+
+				var svb: VBoxContainer = VBoxContainer.new()
+				svb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				svb.add_theme_constant_override("separation", 5)
+				scard.add_child(svb)
+
+				var s_top: HBoxContainer = HBoxContainer.new()
+				s_top.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				s_top.add_theme_constant_override("separation", 6)
+				svb.add_child(s_top)
+
+				var s_cb: CheckBox = CheckBox.new()
+				s_cb.text = SoundManager.get_sound_label(sid)
+				s_cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				s_cb.clip_text = true
+				s_cb.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+				s_cb.add_theme_font_size_override("font_size", small_f)
+				s_cb.add_theme_color_override("font_color", pal["text"])
+				s_cb.button_pressed = sound_manager.is_sound_enabled(sid)
+				s_cb.toggled.connect(func(pressed: bool):
+					sound_manager.set_sound_enabled(sid, pressed)
+				)
+				s_top.add_child(s_cb)
+
+				var play_btn: Button = Button.new()
+				play_btn.text = "▶"
+				play_btn.tooltip_text = "Прослушать этот звук"
+				play_btn.custom_minimum_size = Vector2(32, 28)
+				play_btn.add_theme_font_size_override("font_size", small_f)
+				CommonStyle.apply_accent_button_style(play_btn, false, 7, 4, 2)
+				play_btn.pressed.connect(func():
+					sound_manager.preview_sound(sid)
+				)
+				s_top.add_child(play_btn)
+
+				var s_bot: HBoxContainer = HBoxContainer.new()
+				s_bot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				s_bot.add_theme_constant_override("separation", 5)
+				svb.add_child(s_bot)
+
+				var cur_custom: String = sound_manager.get_custom_path(sid)
+				var path_le: LineEdit = LineEdit.new()
+				path_le.text = cur_custom
+				path_le.placeholder_text = "Встроенный звук (.wav / .ogg / .mp3)"
+				path_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				path_le.custom_minimum_size = Vector2(0, 28)
+				path_le.add_theme_font_size_override("font_size", maxi(10, small_f - 1))
+				path_le.add_theme_color_override("font_color", pal["text"])
+				path_le.add_theme_color_override("font_placeholder_color", pal["text_muted"])
+				path_le.add_theme_stylebox_override("normal", CommonStyle.make_flat_stylebox(pal["bg_canvas"], pal["border"], 1, 6, 6, 3))
+				path_le.add_theme_stylebox_override("focus", CommonStyle.make_flat_stylebox(pal["bg_canvas"], pal["accent"], 1, 6, 6, 3))
+				var apply_custom_path: Callable = func(raw_p: String):
+					var clean_p: String = raw_p.strip_edges()
+					if clean_p == sound_manager.get_custom_path(sid):
+						return
+					if clean_p != "":
+						var v_res: Dictionary = sound_manager.validate_custom_sound_file(clean_p)
+						if not bool(v_res.get("ok", false)):
+							_sound_error_text = str(v_res.get("message", "Не удалось загрузить файл звука"))
+							_rebuild_preserving_scroll()
+							return
+					_sound_error_text = ""
+					sound_manager.set_custom_path(sid, clean_p)
+					_rebuild_preserving_scroll()
+				path_le.text_submitted.connect(func(new_t: String): apply_custom_path.call(new_t))
+				path_le.focus_exited.connect(func(): apply_custom_path.call(path_le.text))
+				s_bot.add_child(path_le)
+
+				var pick_btn: Button = Button.new()
+				pick_btn.text = "📁"
+				pick_btn.tooltip_text = "Выбрать свой аудиофайл (.wav, .ogg, .mp3)"
+				pick_btn.custom_minimum_size = Vector2(32, 28)
+				pick_btn.add_theme_font_size_override("font_size", small_f)
+				CommonStyle.apply_accent_button_style(pick_btn, false, 7, 4, 2)
+				pick_btn.pressed.connect(func():
+					_open_sound_file_picker(sid)
+				)
+				s_bot.add_child(pick_btn)
+
+				if cur_custom != "":
+					var rst_btn: Button = Button.new()
+					rst_btn.text = "↩️"
+					rst_btn.tooltip_text = "Вернуть встроенный звук"
+					rst_btn.custom_minimum_size = Vector2(32, 28)
+					rst_btn.add_theme_font_size_override("font_size", small_f)
+					CommonStyle.apply_accent_button_style(rst_btn, false, 7, 4, 2)
+					rst_btn.pressed.connect(func():
+						_sound_error_text = ""
+						sound_manager.set_custom_path(sid, "")
+						sound_manager.preview_sound(sid)
+						_rebuild_preserving_scroll()
+					)
+					s_bot.add_child(rst_btn)
+
+	# ===== 5. СЕССИЯ И ПЕСОЧНИЦА =====
 	var sec_sess: VBoxContainer = _make_section_card(root_vbox, "💾 Сессия и песочница")
 	var sess_row: HBoxContainer = HBoxContainer.new()
 	sess_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -842,8 +1081,55 @@ func close() -> void:
 			visible = false
 	)
 
+func _rebuild_preserving_scroll() -> void:
+	var prev_y: int = _drawer_scroll.scroll_vertical if (_drawer_scroll != null and is_instance_valid(_drawer_scroll)) else 0
+	build_ui()
+	call_deferred("_position_drawer", false)
+	call_deferred("_restore_scroll_y", prev_y)
+
+func _restore_scroll_y(y_pos: int) -> void:
+	if _drawer_scroll != null and is_instance_valid(_drawer_scroll):
+		_drawer_scroll.scroll_vertical = maxi(0, y_pos)
+
+func _open_sound_file_picker(sound_id: String) -> void:
+	_picking_sound_id = sound_id
+	if _sound_file_dialog == null or not is_instance_valid(_sound_file_dialog):
+		_sound_file_dialog = FileDialog.new()
+		_sound_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		_sound_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_sound_file_dialog.title = "Выберите аудиофайл (.wav, .ogg, .mp3)"
+		_sound_file_dialog.filters = PackedStringArray(["*.wav, *.ogg, *.mp3 ; Аудиофайлы (WAV, OGG, MP3)"])
+		_sound_file_dialog.use_native_dialog = not (OS.has_feature("android") or OS.has_feature("ios"))
+		_sound_file_dialog.file_selected.connect(_on_sound_file_selected)
+		add_child(_sound_file_dialog)
+	var cur_p: String = sound_manager.get_custom_path(sound_id) if sound_manager != null else ""
+	if cur_p != "" and FileAccess.file_exists(cur_p):
+		_sound_file_dialog.current_dir = cur_p.get_base_dir()
+	else:
+		_sound_file_dialog.current_dir = OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS)
+	if _sound_file_dialog.use_native_dialog:
+		_sound_file_dialog.popup()
+	else:
+		var vp: Vector2 = get_viewport_rect().size
+		_sound_file_dialog.popup_centered(Vector2i(int(vp.x * 0.9), int(vp.y * 0.72)))
+
+func _on_sound_file_selected(path: String) -> void:
+	if sound_manager == null or _picking_sound_id == "":
+		return
+	var v_res: Dictionary = sound_manager.validate_custom_sound_file(path)
+	if not bool(v_res.get("ok", false)):
+		_sound_error_text = str(v_res.get("message", "Не удалось загрузить файл звука"))
+		_rebuild_preserving_scroll()
+		return
+	_sound_error_text = ""
+	sound_manager.set_custom_path(_picking_sound_id, path)
+	sound_manager.preview_sound(_picking_sound_id)
+	_rebuild_preserving_scroll()
+
 func _input(event: InputEvent) -> void:
 	if not is_open:
+		return
+	if _sound_file_dialog != null and is_instance_valid(_sound_file_dialog) and _sound_file_dialog.visible:
 		return
 	if event is InputEventKey and event.pressed and (event as InputEventKey).keycode == KEY_ESCAPE:
 		close()

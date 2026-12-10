@@ -31,6 +31,15 @@ func _init() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 
+func _ready() -> void:
+	var vp_node: Viewport = get_viewport()
+	if vp_node != null and not vp_node.size_changed.is_connected(_on_viewport_size_changed):
+		vp_node.size_changed.connect(_on_viewport_size_changed)
+
+func _on_viewport_size_changed() -> void:
+	if visible and _panel != null:
+		resize_modal()
+
 func setup(p_vendor_manager: VendorManager) -> void:
 	vendor_manager = p_vendor_manager
 
@@ -235,17 +244,28 @@ func close_modal() -> void:
 
 func _is_narrow_layout() -> bool:
 	var vp: Vector2 = get_viewport_rect().size
-	return vp.x < 560.0
+	var ui_mult: float = maxf(1.0, float(ThemeManager.last_font_size) / 14.0)
+	return vp.x < (560.0 * ui_mult)
 
 func _measure_desired_height(is_narrow: bool) -> float:
 	if _panel == null or _header == null or _list_vbox == null:
 		return 0.0
 	var pad_v: float = (20.0 if is_narrow else 28.0) + 4.0
-	var header_h: float = clampf(_header.get_combined_minimum_size().y, 36.0, 180.0)
+	var header_h: float = clampf(_header.get_combined_minimum_size().y, 36.0, 220.0)
 	var status_h: float = 0.0
 	if _status_label != null and _status_label.visible:
 		status_h = maxf(20.0, _status_label.get_combined_minimum_size().y) + 8.0
 	var list_h: float = _list_vbox.get_combined_minimum_size().y
+	var sum_h: float = 0.0
+	var visible_cards: int = 0
+	for ch in _list_vbox.get_children():
+		if ch is Control and (ch as Control).visible:
+			var cc: Control = ch as Control
+			sum_h += maxf(cc.size.y, cc.get_combined_minimum_size().y)
+			visible_cards += 1
+	if visible_cards > 1:
+		sum_h += float(visible_cards - 1) * 10.0
+	list_h = maxf(list_h, sum_h)
 	if list_h <= 1.0:
 		return 0.0
 	return ceilf(pad_v + header_h + status_h + 8.0 + list_h + 8.0)
@@ -263,10 +283,9 @@ func _apply_modal_frame(fit_content: bool = true) -> void:
 		_backdrop.size = vp
 	var kb_h: float = CommonStyle.get_virtual_keyboard_height_ui(self)
 	var top_safe: float = float(CommonStyle.get_top_safe_inset_ui(self))
-	var is_narrow: bool = vp.x < 560.0
-	var pad_x: float = 12.0 if is_narrow else 32.0
+	var is_narrow: bool = _is_narrow_layout()
 	var usable_h: float = maxf(160.0, vp.y - kb_h - top_safe)
-	var w: float = minf(maxf(200.0, vp.x - pad_x), ModalsStyle.MODAL_MAX_W)
+	var w: float = ModalsStyle.compute_modal_width(vp.x)
 	var max_h: float = ModalsStyle.compute_modal_max_height(usable_h, kb_h)
 	var h: float = max_h
 	if fit_content:
@@ -764,7 +783,9 @@ func refresh_list() -> void:
 			)
 
 			var dd_scroll: ScrollContainer = ScrollContainer.new()
-			dd_scroll.custom_minimum_size = Vector2(0, 210)
+			var dd_ui_mult: float = maxf(1.0, float(ThemeManager.last_font_size) / 14.0)
+			var dd_h: float = clampf(floorf(get_viewport_rect().size.y * 0.34), 210.0 * dd_ui_mult, 440.0 * dd_ui_mult)
+			dd_scroll.custom_minimum_size = Vector2(0, dd_h)
 			dd_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			dd_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 			CommonStyle.enable_touch_scroll(dd_scroll)
