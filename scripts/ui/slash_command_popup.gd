@@ -43,7 +43,7 @@ func _build_shell() -> void:
 
 	_header_lbl = Label.new()
 	_header_lbl.text = "Команды · ↑↓ выбор · Enter выполнить · Tab вставить"
-	_header_lbl.add_theme_font_size_override("font_size", CommonStyle.get_scaled_font(11))
+	_header_lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-3, 11))
 	_header_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	hdr_m.add_child(_header_lbl)
 
@@ -74,7 +74,7 @@ func apply_theme() -> void:
 	var pal: Dictionary = ThemeManager.get_palette()
 	if _header_lbl != null and is_instance_valid(_header_lbl):
 		_header_lbl.add_theme_color_override("font_color", pal["text_muted"])
-		_header_lbl.add_theme_font_size_override("font_size", CommonStyle.get_scaled_font(11))
+		_header_lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-3, 11))
 	if is_open:
 		_rebuild_rows()
 		reposition()
@@ -164,8 +164,8 @@ func _rebuild_rows() -> void:
 		c.queue_free()
 	_row_buttons.clear()
 	var pal: Dictionary = ThemeManager.get_palette()
-	var main_f: int = CommonStyle.get_scaled_font(13)
-	var sub_f: int = CommonStyle.get_scaled_font(11)
+	var main_f: int = CommonStyle.ui_font_size(-1, 13)
+	var sub_f: int = CommonStyle.ui_font_size(-3, 11)
 	var is_mobile: bool = OS.has_feature("android") or OS.has_feature("ios")
 	if _header_lbl != null and is_instance_valid(_header_lbl):
 		_header_lbl.text = "Нажмите на команду для выполнения" if is_mobile else "Команды (%d) · ↑↓ выбор · Enter выполнить · Tab вставить" % _matches.size()
@@ -231,7 +231,7 @@ func _rebuild_rows() -> void:
 		else:
 			tag_lbl.text = str(item.get("category", "Встроенная"))
 			tag_lbl.add_theme_color_override("font_color", pal["text_muted"])
-		tag_lbl.add_theme_font_size_override("font_size", CommonStyle.get_scaled_font(10))
+		tag_lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-4, 10))
 		tag_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		tag_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		hbox.add_child(tag_lbl)

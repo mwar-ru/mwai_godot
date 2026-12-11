@@ -194,11 +194,18 @@ func _create_shell_highlighter() -> CodeHighlighter:
 		hl.add_color_region("`", "`", Color(pal["accent"]), false)
 	return hl
 
+func _style_line_edit(le: LineEdit) -> void:
+	var pal: Dictionary = ThemeManager.get_palette()
+	le.add_theme_stylebox_override("normal", CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 8, 8, 4))
+	le.add_theme_stylebox_override("focus", CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["accent"], 1, 8, 8, 4))
+	le.add_theme_color_override("font_color", pal["text"])
+	le.add_theme_color_override("font_placeholder_color", pal["text_muted"])
+
 func _make_card(parent: VBoxContainer, title_text: String) -> VBoxContainer:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var card: PanelContainer = PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	card.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_card"], pal["border"], 1, 10, 12, 10))
+	card.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 10, 12, 10))
 	parent.add_child(card)
 	var vb: VBoxContainer = VBoxContainer.new()
 	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -207,7 +214,7 @@ func _make_card(parent: VBoxContainer, title_text: String) -> VBoxContainer:
 	if title_text != "":
 		var lbl: Label = Label.new()
 		lbl.text = title_text
-		lbl.add_theme_font_size_override("font_size", CommonStyle.get_scaled_font(14))
+		lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(0, 14))
 		lbl.add_theme_color_override("font_color", pal["text"])
 		vb.add_child(lbl)
 	return vb
@@ -220,9 +227,9 @@ func _rebuild_content() -> void:
 		c.queue_free()
 
 	var pal: Dictionary = ThemeManager.get_palette()
-	var main_f: int = CommonStyle.get_scaled_font(13)
-	var small_f: int = CommonStyle.get_scaled_font(12)
-	var tiny_f: int = CommonStyle.get_scaled_font(11)
+	var main_f: int = CommonStyle.ui_font_size(-1, 13)
+	var small_f: int = CommonStyle.caption_font_size()
+	var tiny_f: int = CommonStyle.ui_font_size(-3, 11)
 	var is_desktop: bool = SlashCommandManager.is_desktop_shell_supported()
 	var shell_info: Dictionary = slash_manager.detect_default_shell()
 
@@ -245,7 +252,7 @@ func _rebuild_content() -> void:
 
 	var title_lbl: Label = Label.new()
 	title_lbl.text = "⌨️ Слэш-команды (/)"
-	title_lbl.add_theme_font_size_override("font_size", CommonStyle.get_scaled_font(17))
+	title_lbl.add_theme_font_size_override("font_size", CommonStyle.heading_font_size())
 	title_lbl.add_theme_color_override("font_color", pal["text"])
 	title_v.add_child(title_lbl)
 
@@ -348,7 +355,7 @@ func _build_editor_card(parent: VBoxContainer, shell_info: Dictionary, main_f: i
 
 	var slash_lbl: Label = Label.new()
 	slash_lbl.text = "/"
-	slash_lbl.add_theme_font_size_override("font_size", CommonStyle.get_scaled_font(16))
+	slash_lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(2, 14))
 	slash_lbl.add_theme_color_override("font_color", pal["accent"])
 	top_row.add_child(slash_lbl)
 
@@ -358,7 +365,7 @@ func _build_editor_card(parent: VBoxContainer, shell_info: Dictionary, main_f: i
 	_name_input.custom_minimum_size = Vector2(150, 34)
 	_name_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_name_input.size_flags_stretch_ratio = 0.38
-	CommonStyle.apply_line_edit_style(_name_input, 8)
+	_style_line_edit(_name_input)
 	top_row.add_child(_name_input)
 
 	_desc_input = LineEdit.new()
@@ -367,7 +374,7 @@ func _build_editor_card(parent: VBoxContainer, shell_info: Dictionary, main_f: i
 	_desc_input.custom_minimum_size = Vector2(180, 34)
 	_desc_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_desc_input.size_flags_stretch_ratio = 0.62
-	CommonStyle.apply_line_edit_style(_desc_input, 8)
+	_style_line_edit(_desc_input)
 	top_row.add_child(_desc_input)
 
 	# Script label + syntax badge
@@ -451,7 +458,7 @@ func _build_editor_card(parent: VBoxContainer, shell_info: Dictionary, main_f: i
 	_workdir_input.placeholder_text = "Рабочая папка (необязательно, по умолчанию домашняя/текущая)"
 	_workdir_input.text = str(editing_data.get("working_dir", ""))
 	_workdir_input.custom_minimum_size = Vector2(0, 32)
-	CommonStyle.apply_line_edit_style(_workdir_input, 8)
+	_style_line_edit(_workdir_input)
 	vb.add_child(_workdir_input)
 
 	_error_lbl = Label.new()
@@ -641,7 +648,7 @@ func _build_builtin_list_card(parent: VBoxContainer, small_f: int, tiny_f: int) 
 	var lbl: Label = Label.new()
 	lbl.text = "🔒 Встроенные команды (%d, неудаляемые)" % builtins.size()
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lbl.add_theme_font_size_override("font_size", CommonStyle.get_scaled_font(14))
+	lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(0, 14))
 	lbl.add_theme_color_override("font_color", pal["text"])
 	hdr_row.add_child(lbl)
 
