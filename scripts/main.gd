@@ -16,6 +16,7 @@ var mcp_modal: McpModal
 var custom_api_manager: CustomApiManager
 var web_search_manager: WebSearchManager
 var sound_manager: SoundManager
+var _user_preferred_fast_mode: bool = true
 
 var scroll_assist: ScrollAssist
 var find_bar: FindInPageBar
@@ -320,6 +321,9 @@ func _finish_startup_async() -> void:
 	settings_drawer = SettingsDrawer.new()
 	add_child(settings_drawer)
 	settings_drawer.setup(api, vendor_manager, sound_manager)
+	_user_preferred_fast_mode = api.fast_mode
+	if api.has_signal("model_reasoning_capability_updated"):
+		api.model_reasoning_capability_updated.connect(_on_model_reasoning_capability_updated)
 	settings_drawer.set_mcp_managers(mcp_manager, custom_api_manager)
 	web_search_manager.enabled = settings_drawer.web_search_enabled
 	settings_drawer.open_vendors_requested.connect(_on_open_vendors_pressed)
@@ -348,8 +352,15 @@ func _finish_startup_async() -> void:
 	vendors_modal.setup(vendor_manager)
 	vendors_modal.vendor_applied.connect(_on_vendor_applied)
 	vendors_modal.vendors_changed.connect(func():
-		var cur_v: Dictionary = vendor_manager.find_vendor_by_url(api.base_url)
+		var cur_v: Dictionary = vendor_manager.get_vendor_by_id(vendor_manager.active_vendor_id)
+		if cur_v.is_empty():
+			cur_v = vendor_manager.find_vendor_by_url(api.base_url)
 		if not cur_v.is_empty():
+			var nv_url: String = str(cur_v.get("base_url", "")).strip_edges()
+			if nv_url != "":
+				api.base_url = nv_url
+			api.provider = str(cur_v.get("protocol", "auto"))
+			api.auth_token = str(cur_v.get("auth_token", ""))
 			api.request_timeout_sec = float(int(cur_v.get("timeout_sec", VendorManager.default_timeout_for_url(api.base_url))))
 			settings_drawer.save_settings()
 		if settings_drawer.is_open:
@@ -396,6 +407,7 @@ func _finish_startup_async() -> void:
 	_bind_events()
 	if ui.has("fast_mode_btn"):
 		ui["fast_mode_btn"].visible = true
+	_apply_model_reasoning_mode(false)
 	if ui.has("web_search_btn"):
 		ui["web_search_btn"].visible = true
 	if ui.has("no_context_btn"):
@@ -2449,26 +2461,75 @@ func _set_live_status_color(is_accent: bool) -> void:
 	lbl.modulate = Color(1.0, 1.0, 1.0, lbl.modulate.a)
 	lbl.add_theme_color_override("font_color", pal["accent"] if is_accent else pal["text_muted"])
 
+func _apply_model_reasoning_mode(show_notice: bool = false) -> void:
+	if api == null:
+		return
+	var cap: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
+	var cap_mode: String = str(cap.get("mode", ApiClient.REASONING_HYBRID))
+	var cap_reason: String = str(cap.get("reason", ""))
+	var prev_fast: bool = api.fast_mode
+	if cap_mode == ApiClient.REASONING_ONLY:
+		api.fast_mode = false
+		if show_notice and prev_fast != api.fast_mode:
+			show_toast("🔒🧠 Авто: режим с размышлениями" + (" (" + cap_reason + ")" if cap_reason != "" else ""))
+	elif cap_mode == ApiClient.REASONING_NONE:
+		api.fast_mode = true
+		if show_notice and prev_fast != api.fast_mode:
+			show_toast("🔒⚡ Авто: быстрый режим без размышлений" + (" (" + cap_reason + ")" if cap_reason != "" else ""))
+	else:
+		api.fast_mode = _user_preferred_fast_mode
+	_update_fast_mode_btn_ui()
+	if prev_fast != api.fast_mode and settings_drawer != null:
+		settings_drawer.save_settings()
+
+func _on_model_reasoning_capability_updated(_cap: String, _reason: String) -> void:
+	_apply_model_reasoning_mode(true)
+
 func _update_fast_mode_btn_ui() -> void:
-	if not ui.has("fast_mode_btn"):
+	if not ui.has("fast_mode_btn") or api == null:
 		return
 	var btn: Button = ui["fast_mode_btn"]
 	btn.visible = true
 	var is_compact: bool = _is_input_toggle_icon_only()
+	var cap: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
+	var cap_mode: String = str(cap.get("mode", ApiClient.REASONING_HYBRID))
+	var cap_reason: String = str(cap.get("reason", ""))
+	var is_locked_mode: bool = (cap_mode == ApiClient.REASONING_ONLY or cap_mode == ApiClient.REASONING_NONE)
 	btn.autowrap_mode = TextServer.AUTOWRAP_OFF
 	btn.custom_minimum_size.x = 40.0 if is_compact else 112.0
 	if is_compact:
-		btn.text = "⚡" if api.fast_mode else "🧠"
+		if is_locked_mode:
+			btn.text = "🔒⚡" if api.fast_mode else "🔒🧠"
+		else:
+			btn.text = "⚡" if api.fast_mode else "🧠"
 	else:
-		btn.text = "⚡ Быстро" if api.fast_mode else "🧠 Мысли"
-	btn.tooltip_text = "Режим: Быстро (без размышлений) — нажмите для включения размышлений" if api.fast_mode else "Режим: С размышлениями — нажмите для быстрого режима"
+		if is_locked_mode:
+			btn.text = "🔒⚡ Быстро" if api.fast_mode else "🔒🧠 Мысли"
+		else:
+			btn.text = "⚡ Быстро" if api.fast_mode else "🧠 Мысли"
+	if cap_mode == ApiClient.REASONING_NONE:
+		btn.tooltip_text = "🔒 Авто: модель без размышлений" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nНажмите, чтобы разблокировать ручное переключение"
+	elif cap_mode == ApiClient.REASONING_ONLY:
+		btn.tooltip_text = "🔒 Авто: модель только с размышлениями" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nНажмите, чтобы разблокировать ручное переключение"
+	else:
+		btn.tooltip_text = "Режим: Быстро (без размышлений) — нажмите для включения размышлений" if api.fast_mode else "Режим: С размышлениями — нажмите для быстрого режима"
 	CommonStyle.apply_accent_button_style(btn, not api.fast_mode, 7, 6, 2)
 
 func _on_fast_mode_toggled() -> void:
+	var cap: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
+	var cap_mode: String = str(cap.get("mode", ApiClient.REASONING_HYBRID))
+	var unlocked_now: bool = false
+	if cap_mode == ApiClient.REASONING_ONLY or cap_mode == ApiClient.REASONING_NONE:
+		api.set_model_reasoning_manual_override(api.base_url, api.model_name)
+		unlocked_now = true
 	api.fast_mode = !api.fast_mode
+	_user_preferred_fast_mode = api.fast_mode
 	_update_fast_mode_btn_ui()
 	settings_drawer.save_settings()
-	show_toast("⚡ Быстрый режим" if api.fast_mode else "🧠 Режим с размышлениями")
+	if unlocked_now:
+		show_toast("🔓 Ручной режим: " + ("⚡ Быстро" if api.fast_mode else "🧠 С размышлениями"))
+	else:
+		show_toast("⚡ Быстрый режим" if api.fast_mode else "🧠 Режим с размышлениями")
 
 func _update_web_search_btn_ui() -> void:
 	if not ui.has("web_search_btn") or web_search_manager == null:
@@ -3181,6 +3242,7 @@ func _on_open_mcp_pressed() -> void:
 func _on_vendor_applied(vendor: Dictionary, model_name: String) -> void:
 	if settings_drawer != null:
 		settings_drawer.apply_vendor_selection(vendor, model_name)
+	_apply_model_reasoning_mode(true)
 	if api.has_method("fetch_active_model_context_limit"):
 		api.fetch_active_model_context_limit(get_tree())
 	update_smartbar_ui()

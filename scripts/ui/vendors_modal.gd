@@ -4,7 +4,16 @@ extends Control
 signal vendor_applied(vendor: Dictionary, model_name: String)
 signal vendors_changed
 
-const PROTOCOLS: Array[String] = ["openai", "ollama", "gemini", "anthropic", "f5ai"]
+const PROTOCOLS: Array[String] = ["openai", "openai-responses", "ollama", "anthropic", "gemini", "azure-openai", "f5ai"]
+const PROTOCOL_LABELS: Dictionary = {
+	"openai": "OpenAI Chat",
+	"openai-responses": "OpenAI Responses",
+	"ollama": "Ollama (/api/chat)",
+	"anthropic": "Anthropic",
+	"gemini": "Google Gemini",
+	"azure-openai": "Azure OpenAI",
+	"f5ai": "F5AI"
+}
 const MAX_DROPDOWN_ROWS: int = 150
 
 var vendor_manager: VendorManager = null
@@ -23,6 +32,7 @@ var _is_closing: bool = false
 var _opening_pending: bool = false
 var _open_seq: int = 0
 var _fit_seq: int = 0
+var _proto_opts: Array[OptionButton] = []
 
 func _init() -> void:
 	visible = false
@@ -53,6 +63,8 @@ func _build_shell() -> void:
 	_backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
 	_backdrop.gui_input.connect(func(ev: InputEvent):
+		if _is_any_option_popup_open():
+			return
 		if CommonStyle.is_press_event(ev):
 			close_modal()
 	)
@@ -218,9 +230,19 @@ func _schedule_content_fit() -> void:
 	var seq: int = _fit_seq
 	_run_deferred_content_fit(seq)
 
+func _is_any_option_popup_open() -> bool:
+	for opt in _proto_opts:
+		if opt != null and is_instance_valid(opt):
+			var pop: PopupMenu = opt.get_popup()
+			if pop != null and pop.visible:
+				return true
+	return false
+
 func _run_deferred_content_fit(seq: int) -> void:
 	await get_tree().process_frame
 	if seq != _fit_seq or not visible or _is_closing or _opening_pending or not is_instance_valid(self):
+		return
+	if _is_any_option_popup_open():
 		return
 	_apply_modal_frame(true)
 
@@ -326,6 +348,8 @@ func resize_modal() -> void:
 func _input(event: InputEvent) -> void:
 	if not visible or _is_closing:
 		return
+	if _is_any_option_popup_open():
+		return
 	if event is InputEventKey and event.pressed and (event as InputEventKey).keycode == KEY_ESCAPE:
 		if _open_dropdown_vid != "":
 			_open_dropdown_vid = ""
@@ -349,7 +373,7 @@ func _show_status(msg: String, is_err: bool = false) -> void:
 func _on_add_vendor_pressed() -> void:
 	if vendor_manager == null:
 		return
-	vendor_manager.add_custom_vendor("Новый провайдер", "http://127.0.0.1:11434", "openai")
+	vendor_manager.add_custom_vendor("Новый провайдер", "http://127.0.0.1:8080/v1", "openai")
 	vendors_changed.emit()
 	refresh_list()
 	_show_status("Добавлен новый провайдер. Укажите URL, ключ и нажмите «🔄 Модели».")
@@ -504,6 +528,7 @@ func _populate_vendor_dropdown(vid: String, v_url: String, is_active: bool, mode
 func refresh_list() -> void:
 	if _list_vbox == null or vendor_manager == null:
 		return
+	_proto_opts.clear()
 	for child in _list_vbox.get_children():
 		_list_vbox.remove_child(child)
 		child.queue_free()
@@ -632,17 +657,22 @@ func refresh_list() -> void:
 		row2.add_child(url_edit)
 
 		var proto_opt: OptionButton = OptionButton.new()
-		proto_opt.custom_minimum_size = Vector2(0 if is_narrow else 116, 34)
+		proto_opt.custom_minimum_size = Vector2(0 if is_narrow else 164, 34)
+		proto_opt.clip_text = true
+		proto_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		proto_opt.tooltip_text = "Тип API: OpenAI Chat (llama-swap, llama.cpp, LM Studio, vLLM, OpenRouter, DeepSeek, Groq), OpenAI Responses (/v1/responses), Ollama (/api/chat), Anthropic, Gemini, Azure OpenAI, F5AI"
 		if is_narrow:
 			proto_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var cur_proto: String = str(v_dict.get("protocol", "openai"))
 		var sel_idx: int = 0
 		for pi in range(PROTOCOLS.size()):
-			proto_opt.add_item(PROTOCOLS[pi])
-			if PROTOCOLS[pi] == cur_proto:
+			var p_id: String = PROTOCOLS[pi]
+			proto_opt.add_item(str(PROTOCOL_LABELS.get(p_id, p_id)))
+			if p_id == cur_proto:
 				sel_idx = pi
 		proto_opt.selected = sel_idx
-		CommonStyle.bind_option_popup_width(proto_opt)
+		CommonStyle.bind_option_popup_width(proto_opt, 220)
+		_proto_opts.append(proto_opt)
 		proto_opt.item_selected.connect(func(idx: int):
 			if idx >= 0 and idx < PROTOCOLS.size():
 				vendor_manager.update_vendor(vid, {"protocol": PROTOCOLS[idx]})

@@ -1093,20 +1093,23 @@ static func create_progressive_blur_fade_material(tint: Color, blur_px: float, f
 	mat.set_shader_parameter("uniform_fill", 1.0 if uniform_fill else 0.0)
 	return mat
 
-static func bind_option_popup_width(opt: OptionButton) -> void:
+static func bind_option_popup_width(opt: OptionButton, min_popup_w: int = 0) -> void:
 	if opt == null or not is_instance_valid(opt):
 		return
+	# Открытие по отпусканию кнопки мыши предотвращает мгновенное закрытие PopupMenu
+	# при mouse-up, когда список раскрывается вверх над курсором или после фокуса в LineEdit.
+	opt.action_mode = BaseButton.ACTION_MODE_BUTTON_RELEASE
 	var pop: PopupMenu = opt.get_popup()
 	if pop == null:
 		return
+	pop.allow_search = false
 	if pop.has_meta("_bound_btn_width"):
 		return
 	pop.set_meta("_bound_btn_width", true)
 	pop.about_to_popup.connect(func():
 		if not is_instance_valid(opt) or not is_instance_valid(pop):
 			return
-		var w: int = maxi(80, int(roundf(opt.size.x)))
+		var w: int = maxi(maxi(80, min_popup_w), int(roundf(opt.size.x)))
 		pop.min_size.x = w
-		pop.max_size.x = w
-		pop.size.x = w
+		pop.max_size.x = maxi(w, 280)
 	)

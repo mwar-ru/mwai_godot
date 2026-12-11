@@ -479,6 +479,17 @@ func _default_vendors() -> Array[Dictionary]:
 			"safe_12b_mode": true,
 			"timeout_sec": DEFAULT_LOCAL_TIMEOUT_SEC,
 			"models": []
+		},
+		{
+			"id": "llama_swap_local",
+			"name": "llama-swap / llama.cpp (Локальный)",
+			"protocol": "openai",
+			"base_url": "http://127.0.0.1:8080/v1",
+			"auth_token": "",
+			"enabled": false,
+			"safe_12b_mode": false,
+			"timeout_sec": DEFAULT_LOCAL_TIMEOUT_SEC,
+			"models": []
 		}
 	]
 
@@ -553,11 +564,16 @@ func ensure_vendor_from_api(url: String, proto: String, token: String, model: St
 		save_config()
 		return
 	var detected_proto: String = proto if (proto != "" and proto != "auto") else "openai"
-	if "generativelanguage.googleapis.com" in clean_url.to_lower():
+	var low_u: String = clean_url.to_lower()
+	if "generativelanguage.googleapis.com" in low_u:
 		detected_proto = "gemini"
-	elif "api.anthropic.com" in clean_url.to_lower():
+	elif "api.anthropic.com" in low_u:
 		detected_proto = "anthropic"
-	elif ":11434" in clean_url.to_lower() or "ollama" in clean_url.to_lower():
+	elif "openai.azure.com" in low_u or "cognitiveservices.azure.com" in low_u or "services.ai.azure.com" in low_u:
+		detected_proto = "azure-openai"
+	elif low_u.ends_with("/responses"):
+		detected_proto = "openai-responses"
+	elif ":11434" in low_u or "ollama" in low_u:
 		detected_proto = "ollama"
 	var new_id: String = "custom_" + str(Time.get_ticks_msec())
 	var m_arr: Array = models_list.duplicate() if models_list.size() > 0 else ([model] if model != "" else [])

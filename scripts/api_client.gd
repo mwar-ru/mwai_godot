@@ -23,17 +23,26 @@ signal stream_status_changed(status_text: String, elapsed_sec: float, token_coun
 signal stream_finished(narrative: String, thinking: String, stats: Dictionary)
 signal stream_error(error_message: String)
 signal model_context_limit_updated(limit_tokens: int)
+signal model_reasoning_capability_updated(capability: String, reason: String)
 
 const MODEL_CTX_CACHE_PATH: String = "user://model_ctx_cache.json"
+const REASONING_CACHE_PATH: String = "user://model_reasoning_cache.json"
+const REASONING_HYBRID: String = "hybrid"
+const REASONING_ONLY: String = "thinking_only"
+const REASONING_NONE: String = "no_thinking_only"
 const DEFAULT_CONTEXT_WINDOW: int = 128000
 var _model_ctx_cache: Dictionary = {}
 var _ctx_cache_loaded: bool = false
+var _model_reasoning_cache: Dictionary = {}
+var _reasoning_cache_loaded: bool = false
+var _no_think_streak: Dictionary = {}
 var _last_partial_narrative: String = ""
 var _last_partial_thinking: String = ""
 var _stream_partial_emitted: bool = false
 
 func _init() -> void:
 	_load_ctx_cache()
+	_load_reasoning_cache()
 
 static func _ctx_cache_key(p_url: String, p_model: String) -> String:
 	var u: String = p_url.strip_edges().to_lower().trim_suffix("/")
@@ -59,6 +68,151 @@ func _save_ctx_cache() -> void:
 	if f != null:
 		f.store_string(JSON.stringify(_model_ctx_cache))
 		f.close()
+func _load_reasoning_cache() -> void:
+	if _reasoning_cache_loaded:
+		return
+	_reasoning_cache_loaded = true
+	if not FileAccess.file_exists(REASONING_CACHE_PATH):
+		return
+	var f: FileAccess = FileAccess.open(REASONING_CACHE_PATH, FileAccess.READ)
+	if f == null:
+		return
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	f.close()
+	if parsed is Dictionary:
+		_model_reasoning_cache = parsed as Dictionary
+
+func _save_reasoning_cache() -> void:
+	var f: FileAccess = FileAccess.open(REASONING_CACHE_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(_model_reasoning_cache))
+		f.close()
+
+static func _reasoning_source_priority(src: String) -> int:
+	match src:
+		"manual": return 5
+		"props": return 4
+		"metadata": return 3
+		"runtime": return 3
+		"heuristic": return 1
+		_: return 0
+
+static func infer_reasoning_from_model_info(p_model: String, meta_dict: Dictionary = {}) -> Dictionary:
+	var m_low: String = p_model.strip_edges().to_lower()
+	var aliases: Array[String] = []
+	if meta_dict.has("meta") and meta_dict["meta"] is Dictionary:
+		var meta_obj: Dictionary = meta_dict["meta"] as Dictionary
+		if meta_obj.has("llamaswap") and meta_obj["llamaswap"] is Dictionary:
+			var ls_obj: Dictionary = meta_obj["llamaswap"] as Dictionary
+			var al_v: Variant = ls_obj.get("aliases", [])
+			if al_v is Array:
+				for a in (al_v as Array):
+					var as_s: String = str(a).strip_edges().to_lower()
+					if as_s != "":
+						aliases.append(as_s)
+	# 1) Ollama /api/show capabilities
+	if meta_dict.has("capabilities") and meta_dict["capabilities"] is Array:
+		var caps: Array = meta_dict["capabilities"] as Array
+		if caps.size() > 0:
+			var has_th_cap: bool = false
+			for c in caps:
+				var cs: String = str(c).strip_edges().to_lower()
+				if cs == "thinking" or cs == "reasoning":
+					has_th_cap = true
+					break
+			if not has_th_cap:
+				return {"mode": REASONING_NONE, "source": "metadata", "reason": "Ollama: модель не поддерживает размышления"}
+	# 2) OpenRouter / OpenAI-compatible supported_parameters & required_parameters
+	if meta_dict.has("required_parameters") and meta_dict["required_parameters"] is Array:
+		for rp in (meta_dict["required_parameters"] as Array):
+			var rps: String = str(rp).strip_edges().to_lower()
+			if rps == "reasoning" or rps == "include_reasoning":
+				return {"mode": REASONING_ONLY, "source": "metadata", "reason": "Провайдер требует режим размышлений для этой модели"}
+	if meta_dict.has("supported_parameters") and meta_dict["supported_parameters"] is Array:
+		var sp: Array = meta_dict["supported_parameters"] as Array
+		if sp.size() > 0:
+			var sp_has_r: bool = false
+			for p in sp:
+				var ps: String = str(p).strip_edges().to_lower()
+				if ps == "reasoning" or ps == "include_reasoning" or ps == "reasoning_effort":
+					sp_has_r = true
+					break
+			if not sp_has_r:
+				return {"mode": REASONING_NONE, "source": "metadata", "reason": "Провайдер не поддерживает размышления для этой модели"}
+	# 3) Консервативные эвристики по ID модели и алиасам llama-swap
+	var all_names: Array[String] = [m_low]
+	for a in aliases:
+		all_names.append(a)
+	for nm in all_names:
+		var base_nm: String = nm.split("/")[-1]
+		if base_nm.ends_with("-nothink") or base_nm.ends_with("_nothink") or base_nm.ends_with("-no-think") or base_nm.ends_with("-nonthinking") or "nothink" in base_nm or "no-think" in base_nm or "no_think" in base_nm:
+			return {"mode": REASONING_NONE, "source": "heuristic", "reason": "Модель настроена без размышлений (%s)" % p_model}
+		if base_nm == "fast" or base_nm.ends_with("-fast") or base_nm.ends_with("_fast") or base_nm == "openai-fast":
+			return {"mode": REASONING_NONE, "source": "heuristic", "reason": "Быстрый профиль без размышлений (%s)" % p_model}
+	for nm in all_names:
+		var base_nm: String = nm.split("/")[-1]
+		if base_nm == "thinking" or base_nm == "reasoning" or base_nm == "reasoner" or base_nm.ends_with("-thinking") or base_nm.ends_with("_thinking") or base_nm.ends_with(":thinking") or base_nm.ends_with("-reasoner") or base_nm.ends_with("_reasoner"):
+			return {"mode": REASONING_ONLY, "source": "heuristic", "reason": "Модель работает только с размышлениями (%s)" % p_model}
+		if "deepseek-r1" in base_nm or "deepseek-reasoner" in base_nm or base_nm.begins_with("qwq") or base_nm == "o1" or base_nm.begins_with("o1-") or base_nm == "o3" or base_nm.begins_with("o3-") or base_nm.begins_with("o4-mini") or "gemini-2.5-pro" in base_nm or "kimi-k2-thinking" in base_nm or "minimax-m1" in base_nm:
+			return {"mode": REASONING_ONLY, "source": "heuristic", "reason": "Модель всегда использует размышления (%s)" % p_model}
+	var core_m: String = m_low.split("/")[-1]
+	if core_m.begins_with("gpt-4o") or core_m.begins_with("gpt-4.1") or core_m.begins_with("gpt-3.5") or core_m.begins_with("codestral") or core_m.begins_with("mistral-nemo") or core_m.begins_with("llama-3") or core_m.begins_with("llama3") or core_m.begins_with("gemma-2") or core_m.begins_with("gemma2") or core_m.begins_with("gemma-3") or core_m.begins_with("gemma3") or core_m.begins_with("qwen2.5") or core_m.begins_with("qwen2") or core_m.begins_with("claude-3-5") or core_m.begins_with("claude-3.5") or core_m.begins_with("gemini-1.5") or (core_m.begins_with("gemini-2.0-flash") and not ("thinking" in core_m)):
+		return {"mode": REASONING_NONE, "source": "heuristic", "reason": "Классическая модель без режима размышлений (%s)" % p_model}
+	return {"mode": REASONING_HYBRID, "source": "heuristic", "reason": ""}
+
+func record_model_reasoning_capability(p_url: String, p_model: String, cap_mode: String, source: String, reason: String = "", save_now: bool = true) -> void:
+	if p_model.strip_edges() == "":
+		return
+	_load_reasoning_cache()
+	var key: String = _ctx_cache_key(p_url, p_model)
+	var prev: Dictionary = _model_reasoning_cache.get(key, {}) if (_model_reasoning_cache.get(key, {}) is Dictionary) else {}
+	var prev_src: String = str(prev.get("source", ""))
+	var prev_mode: String = str(prev.get("mode", ""))
+	if prev_src == "manual" and source != "manual":
+		return
+	if not prev.is_empty() and _reasoning_source_priority(source) < _reasoning_source_priority(prev_src):
+		return
+	var changed: bool = (prev_mode != cap_mode) or (prev_src != source)
+	_model_reasoning_cache[key] = {"mode": cap_mode, "source": source, "reason": reason}
+	if save_now and changed:
+		_save_reasoning_cache()
+	if changed and _ctx_cache_key(base_url, model_name) == key:
+		model_reasoning_capability_updated.emit(cap_mode, reason)
+
+func set_model_reasoning_manual_override(p_url: String, p_model: String) -> void:
+	record_model_reasoning_capability(p_url, p_model, REASONING_HYBRID, "manual", "Ручное управление пользователем", true)
+
+func get_model_reasoning_capability(p_url: String, p_model: String) -> Dictionary:
+	_load_reasoning_cache()
+	var key: String = _ctx_cache_key(p_url, p_model)
+	if _model_reasoning_cache.has(key) and _model_reasoning_cache[key] is Dictionary:
+		var entry: Dictionary = _model_reasoning_cache[key] as Dictionary
+		if str(entry.get("source", "")) == "manual":
+			return {"mode": REASONING_HYBRID, "source": "manual", "reason": "Ручное управление"}
+		var cm: String = str(entry.get("mode", REASONING_HYBRID))
+		if cm == REASONING_ONLY or cm == REASONING_NONE or cm == REASONING_HYBRID:
+			return entry
+	return infer_reasoning_from_model_info(p_model, {})
+
+func _apply_llama_props_dict(props: Dictionary) -> int:
+	var found_ctx: int = 0
+	var dgs: Variant = props.get("default_generation_settings", {})
+	if dgs is Dictionary:
+		var dgs_d: Dictionary = dgs as Dictionary
+		var n_ctx_v: int = int(dgs_d.get("n_ctx", 0))
+		if n_ctx_v >= 1024:
+			found_ctx = n_ctx_v
+		var params_v: Variant = dgs_d.get("params", {})
+		if params_v is Dictionary:
+			var pd: Dictionary = params_v as Dictionary
+			if pd.has("reasoning_budget") and int(pd["reasoning_budget"]) == 0:
+				record_model_reasoning_capability(base_url, model_name, REASONING_NONE, "props", "llama-server: --reasoning off (reasoning_budget = 0)", true)
+	var caps_v: Variant = props.get("chat_template_caps", {})
+	if caps_v is Dictionary:
+		var cd: Dictionary = caps_v as Dictionary
+		if cd.has("supports_thinking") and not bool(cd["supports_thinking"]):
+			record_model_reasoning_capability(base_url, model_name, REASONING_NONE, "props", "llama-server: шаблон модели без размышлений", true)
+	return found_ctx
 
 func record_model_context_limit(p_url: String, p_model: String, limit_tokens: int, save_now: bool = true) -> void:
 	if limit_tokens < 1024 or p_model.strip_edges() == "":
@@ -189,19 +343,38 @@ func fetch_active_model_context_limit(tree: SceneTree) -> int:
 							if ps_ctx >= 1024:
 								found_ctx = ps_ctx
 								break
-		# 1б) Если сервер не Ollama, но локальный (например LM Studio) — пробуем /api/v0/models (loaded_context_length)
-		if found_ctx < 1024 and not is_ollama_alive and is_local_srv:
-			var lms_parsed: Variant = await _http_json_get(tree, origin + "/api/v0/models", _get_headers(prov), 3.0)
-			if lms_parsed is Dictionary and (lms_parsed as Dictionary).get("data") is Array:
-				for lms_var in ((lms_parsed as Dictionary)["data"] as Array):
-					if lms_var is Dictionary:
-						var lms_m: Dictionary = lms_var as Dictionary
-						var lms_id: String = str(lms_m.get("id", ""))
-						if _ollama_model_matches(lms_id, model_name):
-							var lms_ctx: int = _extract_ctx_limit_from_dict(lms_m)
-							if lms_ctx >= 1024:
-								found_ctx = lms_ctx
-								break
+		# 1б) Если сервер не Ollama, но локальный — пробуем llama-swap /running -> /upstream/<m>/props (без автозагрузки модели!), llama-server /props и LM Studio /api/v0/models
+		if not is_ollama_alive and is_local_srv:
+			var props_checked: bool = false
+			var running_parsed: Variant = await _http_json_get(tree, origin + "/running", _get_headers(prov), 2.0)
+			if running_parsed is Dictionary and (running_parsed as Dictionary).get("running") is Array:
+				for rm in ((running_parsed as Dictionary)["running"] as Array):
+					if rm is Dictionary and _ollama_model_matches(str((rm as Dictionary).get("model", "")), model_name):
+						var up_props: Variant = await _http_json_get(tree, origin + "/upstream/" + model_name.uri_encode() + "/props", _get_headers(prov), 2.5)
+						if up_props is Dictionary:
+							props_checked = true
+							var p_ctx: int = _apply_llama_props_dict(up_props as Dictionary)
+							if p_ctx >= 1024:
+								found_ctx = p_ctx
+						break
+			if not props_checked:
+				var direct_props: Variant = await _http_json_get(tree, origin + "/props", _get_headers(prov), 2.0)
+				if direct_props is Dictionary and (direct_props as Dictionary).has("default_generation_settings"):
+					var dp_ctx: int = _apply_llama_props_dict(direct_props as Dictionary)
+					if dp_ctx >= 1024:
+						found_ctx = dp_ctx
+			if found_ctx < 1024:
+				var lms_parsed: Variant = await _http_json_get(tree, origin + "/api/v0/models", _get_headers(prov), 2.5)
+				if lms_parsed is Dictionary and (lms_parsed as Dictionary).get("data") is Array:
+					for lms_var in ((lms_parsed as Dictionary)["data"] as Array):
+						if lms_var is Dictionary:
+							var lms_m: Dictionary = lms_var as Dictionary
+							var lms_id: String = str(lms_m.get("id", ""))
+							if _ollama_model_matches(lms_id, model_name):
+								var lms_ctx: int = _extract_ctx_limit_from_dict(lms_m)
+								if lms_ctx >= 1024:
+									found_ctx = lms_ctx
+									break
 		# 1в) Если Ollama запущена на этом же ПК, а модель ещё не загружена в VRAM — проверяем OLLAMA_CONTEXT_LENGTH
 		if found_ctx < 1024 and is_ollama_alive:
 			var hl_env: String = host_s.strip_edges().to_lower()
@@ -224,6 +397,9 @@ func fetch_active_model_context_limit(tree: SceneTree) -> int:
 					var parsed: Variant = JSON.parse_string((res[3] as PackedByteArray).get_string_from_utf8())
 					if parsed is Dictionary:
 						var d: Dictionary = parsed as Dictionary
+						var show_inf: Dictionary = infer_reasoning_from_model_info(model_name, d)
+						if str(show_inf.get("source", "")) == "metadata":
+							record_model_reasoning_capability(base_url, model_name, str(show_inf["mode"]), "metadata", str(show_inf.get("reason", "")), true)
 						var params_str: String = str(d.get("parameters", ""))
 						if params_str != "":
 							var re_ctx: RegEx = RegEx.create_from_string("(?im)^\\s*num_ctx\\s+(\\d+)")
@@ -341,20 +517,18 @@ func detect_provider() -> String:
 		return "anthropic"
 	elif "generativelanguage.googleapis.com" in host:
 		return "gemini"
-	elif "openrouter.ai" in host:
-		return "openai-compatible"
-	elif "api.deepseek.com" in host:
-		return "openai-compatible"
-	elif "api.groq.com" in host:
-		return "openai-compatible"
-	elif "api.together.xyz" in host:
-		return "openai-compatible"
-	elif "api.mistral.ai" in host:
+	elif "openai.azure.com" in host or "cognitiveservices.azure.com" in host or "services.ai.azure.com" in host:
+		return "azure-openai"
+	elif host.ends_with("/responses"):
+		return "openai-responses"
+	elif "openrouter.ai" in host or "api.deepseek.com" in host or "api.groq.com" in host or "api.together.xyz" in host or "api.mistral.ai" in host:
 		return "openai-compatible"
 	elif "api.openai.com" in host:
-		return "openai"
+		return "openai-compatible"
 	elif ":11434" in host or "ollama" in host:
 		return "ollama"
+	elif "/v1" in host:
+		return "openai-compatible"
 	elif "localhost" in host or "127.0.0.1" in host or host.begins_with("http://192.168.") or host.begins_with("http://10.") or host.begins_with("http://172."):
 		return "ollama"
 	return "openai-compatible"
@@ -367,6 +541,11 @@ func _mask_endpoint(ep: String) -> String:
 
 func _parse_url(url: String) -> Dictionary:
 	var clean: String = url.strip_edges()
+	var query_str: String = ""
+	var q_pos: int = clean.find("?")
+	if q_pos != -1:
+		query_str = clean.substr(q_pos + 1)
+		clean = clean.substr(0, q_pos)
 	var is_ssl: bool = clean.begins_with("https://")
 	var without_proto: String = clean.replace("https://", "").replace("http://", "")
 	var host_part: String = without_proto
@@ -385,7 +564,36 @@ func _parse_url(url: String) -> Dictionary:
 		port = int(p[1])
 	elif not is_ssl and ("11434" in clean or host == "localhost"):
 		port = 11434
-	return {"is_ssl": is_ssl, "host": host, "port": port, "path_prefix": path_prefix}
+	return {"is_ssl": is_ssl, "host": host, "port": port, "path_prefix": path_prefix, "query": query_str}
+
+func _connect_client(tree: SceneTree, u: Dictionary) -> Dictionary:
+	var hosts_to_try: Array[String] = [str(u["host"])]
+	if str(u["host"]).to_lower() == "localhost":
+		hosts_to_try.append("127.0.0.1")
+	var port_i: int = int(u["port"])
+	var last_err_msg: String = "Сбой соединения с %s:%d" % [str(u["host"]), port_i]
+	for h_idx in range(hosts_to_try.size()):
+		var try_host: String = hosts_to_try[h_idx]
+		var client: HTTPClient = HTTPClient.new()
+		var err: int = client.connect_to_host(try_host, port_i, _get_tls_options(u))
+		if err != OK:
+			client.close()
+			last_err_msg = "Ошибка подключения к %s:%d (код %d)" % [try_host, port_i, err]
+			continue
+		var conn_start: int = Time.get_ticks_msec()
+		var try_timeout: float = 4.0 if (h_idx == 0 and hosts_to_try.size() > 1) else CONNECTION_TIMEOUT_SEC
+		while client.get_status() == HTTPClient.STATUS_CONNECTING or client.get_status() == HTTPClient.STATUS_RESOLVING:
+			client.poll()
+			if (Time.get_ticks_msec() - conn_start) / 1000.0 > try_timeout:
+				client.close()
+				last_err_msg = "Таймаут соединения с %s:%d" % [try_host, port_i]
+				break
+			await tree.process_frame
+		if client.get_status() == HTTPClient.STATUS_CONNECTED:
+			return {"client": client, "error": ""}
+		last_err_msg = "Сбой соединения с %s:%d (Статус %d)" % [try_host, port_i, client.get_status()]
+		client.close()
+	return {"client": null, "error": last_err_msg}
 
 func _get_tls_options(u: Dictionary) -> TLSOptions:
 	if not bool(u.get("is_ssl", false)):
@@ -413,6 +621,8 @@ func _get_headers(active_provider: String) -> PackedStringArray:
 				h.append("anthropic-version: 2023-06-01")
 			"gemini":
 				pass
+			"azure-openai":
+				h.append("api-key: " + tok)
 			"f5ai":
 				h.append("X-Auth-Token: " + tok)
 			_:
@@ -562,9 +772,43 @@ func _build_anthropic_request(effective_msgs: Array, is_game: bool) -> Dictionar
 		payload["system"] = "\n\n".join(sys_parts)
 	return payload
 
+func _build_openai_responses_request(messages: Array, is_game: bool, req_fast_mode: bool) -> Dictionary:
+	var sys_parts: Array[String] = []
+	var input_msgs: Array = []
+	for m in messages:
+		if not (m is Dictionary):
+			continue
+		var role_s: String = str(m.get("role", "user"))
+		var txt_s: String = str(m.get("content", ""))
+		if role_s == "system":
+			sys_parts.append(txt_s)
+		else:
+			input_msgs.append({"role": ("assistant" if role_s == "assistant" else "user"), "content": txt_s})
+	if input_msgs.is_empty():
+		input_msgs.append({"role": "user", "content": "Выполни системную инструкцию и верни ответ в JSON." if is_game else "Продолжи."})
+	var payload: Dictionary = {
+		"model": model_name.strip_edges(),
+		"input": input_msgs,
+		"stream": true
+	}
+	if not sys_parts.is_empty():
+		payload["instructions"] = "\n\n".join(sys_parts)
+	if not req_fast_mode:
+		payload["reasoning"] = {"summary": "auto"}
+	return payload
+
 func _extract_delta(json: Dictionary) -> Dictionary:
 	var r_chunk: String = ""
 	var c_chunk: String = ""
+	var ev_type: String = str(json.get("type", ""))
+	if ev_type == "response.output_text.delta":
+		c_chunk = str(json.get("delta", ""))
+		return {"r": r_chunk, "c": c_chunk}
+	elif ev_type == "response.reasoning_summary_text.delta" or ev_type == "response.reasoning_text.delta":
+		r_chunk = str(json.get("delta", ""))
+		return {"r": r_chunk, "c": c_chunk}
+	elif ev_type == "response.completed" or ev_type == "response.created" or ev_type == "response.in_progress" or ev_type == "response.output_item.added" or ev_type == "response.output_item.done" or ev_type == "response.content_part.added" or ev_type == "response.content_part.done" or ev_type == "response.output_text.done" or ev_type == "response.reasoning_summary_part.added" or ev_type == "response.reasoning_summary_part.done":
+		return {"r": "", "c": ""}
 	if json.has("choices") and json["choices"] is Array and json["choices"].size() > 0:
 		var ch0: Dictionary = json["choices"][0]
 		var delta_obj: Dictionary = ch0.get("delta", ch0.get("message", {}))
@@ -578,7 +822,7 @@ func _extract_delta(json: Dictionary) -> Dictionary:
 			c_chunk = str(msg_obj.get("content", ""))
 		elif msg_obj is String:
 			c_chunk = msg_obj
-	elif json.has("response"):
+	elif json.has("response") and json["response"] is String:
 		c_chunk = str(json["response"])
 	elif json.has("candidates") and json["candidates"] is Array and json["candidates"].size() > 0:
 		var cand0: Dictionary = json["candidates"][0]
@@ -607,6 +851,7 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 	if r_chunk != "":
 		state["is_in_reasoning_field"] = true
 		state["thinking_tokens"] = int(state["thinking_tokens"]) + int(ceil(r_chunk.length() / 3.0))
+		state["raw_thinking_text"] = str(state.get("raw_thinking_text", "")) + r_chunk
 		if not req_fast_mode:
 			state["thinking_text"] = str(state["thinking_text"]) + r_chunk
 			thinking_token_received.emit(r_chunk)
@@ -632,6 +877,7 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 				var post_part: String = parts[1] if parts.size() > 1 else ""
 
 				state["thinking_tokens"] = int(state["thinking_tokens"]) + int(ceil(th_part.length() / 3.0))
+				state["raw_thinking_text"] = str(state.get("raw_thinking_text", "")) + th_part
 				if not req_fast_mode:
 					state["thinking_text"] = str(state["thinking_text"]) + th_part
 					thinking_token_received.emit(th_part)
@@ -642,6 +888,7 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 				c_chunk = post_part
 			else:
 				state["thinking_tokens"] = int(state["thinking_tokens"]) + int(ceil(c_chunk.length() / 3.0))
+				state["raw_thinking_text"] = str(state.get("raw_thinking_text", "")) + c_chunk
 				if not req_fast_mode:
 					state["thinking_text"] = str(state["thinking_text"]) + c_chunk
 					thinking_token_received.emit(c_chunk)
@@ -654,6 +901,8 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 				token_received.emit(c_chunk)
 
 	var usage: Variant = json.get("usage", {})
+	if (not (usage is Dictionary) or (usage as Dictionary).is_empty()) and json.has("response") and json["response"] is Dictionary:
+		usage = (json["response"] as Dictionary).get("usage", {})
 	if usage is Dictionary:
 		var u_d: Dictionary = usage
 		if u_d.has("prompt_tokens") and int(u_d["prompt_tokens"]) > 0:
@@ -668,7 +917,7 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 		if u_d.has("output_tokens") and int(u_d["output_tokens"]) > 0:
 			state["api_output_tokens"] = int(u_d["output_tokens"])
 			state["usage_exact"] = true
-		var c_det: Variant = u_d.get("completion_tokens_details", {})
+		var c_det: Variant = u_d.get("completion_tokens_details", u_d.get("output_tokens_details", {}))
 		if c_det is Dictionary and (c_det as Dictionary).has("reasoning_tokens"):
 			state["api_thinking_tokens"] = int((c_det as Dictionary)["reasoning_tokens"])
 		elif u_d.has("reasoning_tokens"):
@@ -716,26 +965,12 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	var req_fast_mode: bool = fast_mode
 	var active_prov: String = detect_provider()
 	var u: Dictionary = _parse_url(base_url)
-	var client: HTTPClient = HTTPClient.new()
-	var err: int = client.connect_to_host(str(u["host"]), int(u["port"]), _get_tls_options(u))
-	if err != OK:
-		stream_error.emit("Ошибка подключения к %s:%d (код %d)" % [str(u["host"]), int(u["port"]), err])
-		client.close()
+	var conn_res: Dictionary = await _connect_client(tree, u)
+	if conn_res.get("client", null) == null:
+		stream_error.emit(str(conn_res.get("error", "Сбой соединения")))
 		return
-
-	var conn_start: int = Time.get_ticks_msec()
-	while client.get_status() == HTTPClient.STATUS_CONNECTING or client.get_status() == HTTPClient.STATUS_RESOLVING:
-		client.poll()
-		if (Time.get_ticks_msec() - conn_start) / 1000.0 > CONNECTION_TIMEOUT_SEC:
-			stream_error.emit("Таймаут соединения с %s:%d" % [str(u["host"]), int(u["port"])])
-			client.close()
-			return
-		await tree.process_frame
-
-	if client.get_status() != HTTPClient.STATUS_CONNECTED:
-		stream_error.emit("Сбой соединения с %s (Статус %d)" % [str(u["host"]), client.get_status()])
-		client.close()
-		return
+	var client: HTTPClient = conn_res["client"] as HTTPClient
+	var err: int = OK
 
 	var endpoint: String = ""
 	var payload_dict: Dictionary = {}
@@ -755,7 +990,8 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		QuestMasterPromptScript.enhance_game_messages(effective_msgs, is_compact_qm)
 	if is_pollinations_host and (auth_token.strip_edges() == "" or auth_token.strip_edges().to_lower() == "public"):
 		_enforce_pollinations_char_limit(effective_msgs, 11000)
-	if req_fast_mode and (active_prov == "ollama" or (is_local_srv and active_prov != "gemini" and active_prov != "anthropic")):
+	var active_r_cap: String = str(get_model_reasoning_capability(base_url, model_name).get("mode", REASONING_HYBRID))
+	if req_fast_mode and active_r_cap != REASONING_NONE and (active_prov == "ollama" or (is_local_srv and active_prov != "gemini" and active_prov != "anthropic")):
 		var sys_found: bool = false
 		for m in effective_msgs:
 			if m is Dictionary and str(m.get("role", "")) == "system":
@@ -802,11 +1038,39 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			if auth_token.strip_edges() != "":
 				endpoint += "&key=" + auth_token.strip_edges().uri_encode()
 			payload_dict = _build_gemini_request(effective_msgs, use_json_mode)
-		_:
-			_ensure_has_user_message(effective_msgs, use_json_mode)
-			endpoint = path_prefix + "/chat/completions"
+		"openai-responses":
+			var resp_base: String = path_prefix if path_prefix != "" else "/v1"
+			endpoint = resp_base if resp_base.ends_with("/responses") else (resp_base + "/responses")
 			if not endpoint.begins_with("/"):
 				endpoint = "/" + endpoint
+			var resp_q: String = str(u.get("query", "")).strip_edges()
+			if resp_q != "":
+				endpoint += "?" + resp_q
+			payload_dict = _build_openai_responses_request(effective_msgs, is_game, req_fast_mode)
+		"azure-openai":
+			_ensure_has_user_message(effective_msgs, use_json_mode)
+			endpoint = path_prefix if path_prefix.ends_with("/chat/completions") else (path_prefix + "/chat/completions")
+			if not endpoint.begins_with("/"):
+				endpoint = "/" + endpoint
+			var az_q: String = str(u.get("query", "")).strip_edges()
+			if az_q == "" and "/deployments/" in endpoint:
+				az_q = "api-version=2024-10-21"
+			if az_q != "":
+				endpoint += "?" + az_q
+			payload_dict = {
+				"model": req_model_name,
+				"messages": effective_msgs,
+				"stream": true,
+				"temperature": 0.4 if is_game else 0.7
+			}
+		_:
+			_ensure_has_user_message(effective_msgs, use_json_mode)
+			endpoint = path_prefix if path_prefix.ends_with("/chat/completions") else (path_prefix + "/chat/completions")
+			if not endpoint.begins_with("/"):
+				endpoint = "/" + endpoint
+			var oai_q: String = str(u.get("query", "")).strip_edges()
+			if oai_q != "":
+				endpoint += "?" + oai_q
 			payload_dict = {
 				"model": req_model_name,
 				"messages": effective_msgs,
@@ -820,6 +1084,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 					payload_dict["thinking"] = {"type": "disabled"}
 				elif is_local_srv:
 					payload_dict["think"] = false
+					payload_dict["chat_template_kwargs"] = {"enable_thinking": false}
 
 	err = client.request(HTTPClient.METHOD_POST, endpoint, _get_headers(active_prov), JSON.stringify(payload_dict))
 	if err != OK:
@@ -1048,7 +1313,29 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	else:
 		final_total_tok = final_think_tok + final_cont_tok
 
-	if req_fast_mode:
+	var raw_think_str: String = str(state.get("raw_thinking_text", "")).strip_edges()
+	if raw_think_str == "" and extracted_think.strip_edges() != "":
+		raw_think_str = extracted_think.strip_edges()
+	var raw_had_thinking: bool = (raw_think_str != "" or est_think_tok > 0 or api_th_tok > 0)
+	var r_key: String = _ctx_cache_key(base_url, model_name)
+	if req_fast_mode and raw_had_thinking:
+		# Сервер проигнорировал быстрый режим и всё равно выполнил размышления — фиксируем thinking_only и не теряем мысли
+		_no_think_streak[r_key] = 0
+		if thinking_str == "" and raw_think_str != "":
+			thinking_str = raw_think_str
+		record_model_reasoning_capability(base_url, model_name, REASONING_ONLY, "runtime", "Сервер выполнил размышления несмотря на быстрый режим", true)
+	elif not req_fast_mode:
+		if raw_had_thinking:
+			_no_think_streak[r_key] = 0
+			var cur_cap: Dictionary = get_model_reasoning_capability(base_url, model_name)
+			if str(cur_cap.get("mode", "")) == REASONING_NONE and str(cur_cap.get("source", "")) != "manual":
+				record_model_reasoning_capability(base_url, model_name, REASONING_HYBRID, "runtime", "Модель вернула размышления", true)
+		elif final_cont_tok >= 35:
+			var st_cnt: int = int(_no_think_streak.get(r_key, 0)) + 1
+			_no_think_streak[r_key] = st_cnt
+			if st_cnt >= 2:
+				record_model_reasoning_capability(base_url, model_name, REASONING_NONE, "runtime", "Модель не возвращает размышления на уровне провайдера", true)
+	if req_fast_mode and not raw_had_thinking:
 		thinking_str = ""
 		# Если API реально потратил скрытые токены размышлений — сохраняем их в total_tokens, чтобы счётчик был 100% честным
 		if api_out_tok <= 0:
@@ -1146,30 +1433,19 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 	var req_fast_mode: bool = fast_mode
 	var active_prov: String = detect_provider()
 	var u: Dictionary = _parse_url(base_url)
-	var client: HTTPClient = HTTPClient.new()
-	var err: int = client.connect_to_host(str(u["host"]), int(u["port"]), _get_tls_options(u))
-	if err != OK:
-		client.close()
-		return {"error": "Connection error"}
-
-	var conn_start: int = Time.get_ticks_msec()
-	while client.get_status() == HTTPClient.STATUS_CONNECTING or client.get_status() == HTTPClient.STATUS_RESOLVING:
-		client.poll()
-		if (Time.get_ticks_msec() - conn_start) / 1000.0 > CONNECTION_TIMEOUT_SEC:
-			client.close()
-			return {"error": "Connect timeout"}
-		await tree.process_frame
-
-	if client.get_status() != HTTPClient.STATUS_CONNECTED:
-		client.close()
-		return {"error": "Connect failed"}
+	var conn_res: Dictionary = await _connect_client(tree, u)
+	if conn_res.get("client", null) == null:
+		return {"error": str(conn_res.get("error", "Connect failed"))}
+	var client: HTTPClient = conn_res["client"] as HTTPClient
+	var err: int = OK
 
 	var effective_msgs: Array = messages.duplicate(true)
 	_inject_current_datetime(effective_msgs)
 	var host_l: String = str(u.get("host", "")).to_lower()
 	var is_local_srv: bool = is_local_host(host_l)
 	var is_zai_host: bool = ("z.ai" in host_l) or ("bigmodel.cn" in host_l)
-	if req_fast_mode and (active_prov == "ollama" or (is_local_srv and active_prov != "gemini" and active_prov != "anthropic")):
+	var active_r_cap: String = str(get_model_reasoning_capability(base_url, model_name).get("mode", REASONING_HYBRID))
+	if req_fast_mode and active_r_cap != REASONING_NONE and (active_prov == "ollama" or (is_local_srv and active_prov != "gemini" and active_prov != "anthropic")):
 		var sys_found: bool = false
 		for m in effective_msgs:
 			if m is Dictionary and str(m.get("role", "")) == "system":
@@ -1210,6 +1486,28 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 			if req_fast_mode:
 				payload["think"] = false
 				payload["options"]["think"] = false
+		"openai-responses":
+			var r_base: String = path_prefix if path_prefix != "" else "/v1"
+			endpoint = r_base if r_base.ends_with("/responses") else (r_base + "/responses")
+			if not endpoint.begins_with("/"):
+				endpoint = "/" + endpoint
+			payload = _build_openai_responses_request(effective_msgs, expect_json, req_fast_mode)
+		"azure-openai":
+			_ensure_has_user_message(effective_msgs, expect_json)
+			endpoint = path_prefix if path_prefix.ends_with("/chat/completions") else (path_prefix + "/chat/completions")
+			if not endpoint.begins_with("/"):
+				endpoint = "/" + endpoint
+			var bg_az_q: String = str(u.get("query", "")).strip_edges()
+			if bg_az_q == "" and "/deployments/" in endpoint:
+				bg_az_q = "api-version=2024-10-21"
+			if bg_az_q != "":
+				endpoint += "?" + bg_az_q
+			payload = {
+				"model": model_name,
+				"messages": effective_msgs,
+				"temperature": 0.5,
+				"stream": true
+			}
 		"f5ai":
 			_ensure_has_user_message(effective_msgs, expect_json)
 			endpoint = path_prefix + "/chat/completions"
@@ -1220,7 +1518,7 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 			}
 		_:
 			_ensure_has_user_message(effective_msgs, expect_json)
-			endpoint = path_prefix + "/chat/completions"
+			endpoint = path_prefix if path_prefix.ends_with("/chat/completions") else (path_prefix + "/chat/completions")
 			if not endpoint.begins_with("/"):
 				endpoint = "/" + endpoint
 			var bg_model: String = model_name.strip_edges().trim_prefix("opencode/") if ("opencode.ai" in host_l) else model_name.strip_edges()
@@ -1233,6 +1531,9 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 			if req_fast_mode:
 				if is_zai_host:
 					payload["thinking"] = {"type": "disabled"}
+				elif is_local_srv:
+					payload["think"] = false
+					payload["chat_template_kwargs"] = {"enable_thinking": false}
 				elif is_local_srv:
 					payload["think"] = false
 
@@ -1323,23 +1624,11 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 func fetch_models(tree: SceneTree) -> Dictionary:
 	var active_prov: String = detect_provider()
 	var u: Dictionary = _parse_url(base_url)
-	var client: HTTPClient = HTTPClient.new()
-	var err: int = client.connect_to_host(str(u["host"]), int(u["port"]), _get_tls_options(u))
-	if err != OK:
-		client.close()
-		return {"error": "Не удалось подключиться к %s:%d (код %d)" % [str(u["host"]), int(u["port"]), err]}
-
-	var conn_start: int = Time.get_ticks_msec()
-	while client.get_status() == HTTPClient.STATUS_CONNECTING or client.get_status() == HTTPClient.STATUS_RESOLVING:
-		client.poll()
-		if (Time.get_ticks_msec() - conn_start) / 1000.0 > CONNECTION_TIMEOUT_SEC:
-			client.close()
-			return {"error": "Таймаут подключения к %s" % str(u["host"])}
-		await tree.process_frame
-
-	if client.get_status() != HTTPClient.STATUS_CONNECTED:
-		client.close()
-		return {"error": "Ошибка TCP/SSL соединения с %s" % str(u["host"])}
+	var conn_res: Dictionary = await _connect_client(tree, u)
+	if conn_res.get("client", null) == null:
+		return {"error": str(conn_res.get("error", "Ошибка TCP/SSL соединения"))}
+	var client: HTTPClient = conn_res["client"] as HTTPClient
+	var err: int = OK
 
 	var path_prefix: String = str(u.get("path_prefix", ""))
 	var endpoints_to_try: Array[String] = []
@@ -1358,15 +1647,32 @@ func fetch_models(tree: SceneTree) -> Dictionary:
 			endpoints_to_try.append(ep)
 		"anthropic":
 			endpoints_to_try.append(path_prefix.trim_suffix("/v1") + "/v1/models?limit=1000")
+		"azure-openai":
+			var az_mq: String = str(u.get("query", "")).strip_edges()
+			var q_sfx: String = ("?" + az_mq) if az_mq != "" else "?api-version=2024-10-21"
+			endpoints_to_try.append("/openai/models" + q_sfx)
+			endpoints_to_try.append(path_prefix + "/models" + q_sfx)
+			endpoints_to_try.append("/v1/models")
+		"openai-responses":
+			var rp_base: String = path_prefix.trim_suffix("/responses")
+			endpoints_to_try.append((rp_base if rp_base != "" else "/v1") + "/models")
+			endpoints_to_try.append("/v1/models")
 		_:
-			endpoints_to_try.append(path_prefix + "/models")
-			endpoints_to_try.append(path_prefix + "/v1/models")
+			var op_clean: String = path_prefix.trim_suffix("/chat/completions")
+			endpoints_to_try.append(op_clean + "/models")
+			endpoints_to_try.append(op_clean + "/v1/models")
 			endpoints_to_try.append("/v1/models")
 			endpoints_to_try.append("/models")
 
 	var response_body: String = ""
 	var response_code: int = 0
 	for ep in endpoints_to_try:
+		if client.get_status() != HTTPClient.STATUS_CONNECTED:
+			client.close()
+			var rc: Dictionary = await _connect_client(tree, u)
+			if rc.get("client", null) == null:
+				break
+			client = rc["client"] as HTTPClient
 		err = client.request(HTTPClient.METHOD_GET, ep, _get_headers(active_prov))
 		if err != OK:
 			continue
@@ -1416,6 +1722,9 @@ func fetch_models(tree: SceneTree) -> Dictionary:
 				if ctx_lim >= 1024:
 					record_model_context_limit(base_url, m_id, ctx_lim, false)
 					ctx_updated = true
+				var r_inf: Dictionary = infer_reasoning_from_model_info(m_id, m_dict)
+				if str(r_inf.get("mode", REASONING_HYBRID)) != REASONING_HYBRID or str(r_inf.get("source", "")) == "metadata":
+					record_model_reasoning_capability(base_url, m_id, str(r_inf["mode"]), str(r_inf.get("source", "heuristic")), str(r_inf.get("reason", "")), false)
 				if not list.has(m_id):
 					list.append(m_id)
 		elif m is String:
@@ -1424,6 +1733,7 @@ func fetch_models(tree: SceneTree) -> Dictionary:
 				list.append(s_id)
 	if ctx_updated:
 		_save_ctx_cache()
+	_save_reasoning_cache()
 
 	if list.size() == 0:
 		return {"error": "Список моделей пуст"}

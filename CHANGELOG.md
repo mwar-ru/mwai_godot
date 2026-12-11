@@ -2,6 +2,16 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.6.4]
+### Added
+- Automatic reasoning / fast-mode detection and switching for provider-locked models (`thinking_only` and `no_thinking_only`): reads `llama-swap` `meta.llamaswap.aliases`, `llama-server` `/props` (`reasoning_budget == 0` and `n_ctx` via `/running` without triggering unintended model loads), Ollama `/api/show` `capabilities`, OpenRouter `supported_parameters`, conservative model-ID heuristics, and runtime observation, with lock badge UI (`🔒⚡` / `🔒🧠`), preserved preferred mode for hybrid models, and one-click manual unlock.
+- Full support for **OpenAI Responses API** (`/v1/responses`) and **Azure OpenAI** (`api-key` header + `api-version` query handling), bringing the protocol picker to 7 standard API types alongside OpenAI Chat, Ollama, Anthropic, Google Gemini, and F5AI, plus a disabled built-in `llama-swap / llama.cpp` preset.
+- Automatic `localhost -> 127.0.0.1` IPv4 connection fallback and `chat_template_kwargs: {"enable_thinking": false}` support for local OpenAI-compatible servers (`llama-server --jinja`, vLLM, LM Studio).
+
+### Fixed
+- Fixed protocol `OptionButton` dropdowns inside `VendorsModal` sometimes closing immediately upon click by switching option buttons to `ACTION_MODE_BUTTON_RELEASE`, removing redundant `PopupMenu` size overrides during `about_to_popup`, and pausing deferred modal resizing while a dropdown is open.
+- Synced active vendor `base_url`, `protocol`, and `auth_token` immediately when edited inside `VendorsModal` without requiring re-selection of the model.
+
 ## [0.6.3]
 ### Added
 - `SoundManager` (`scripts/sound_manager.gd`) with 5 distinct procedural notification sounds: plain chat reply, thinking chat reply, MCP-assisted chat reply, Game scene / Sandbox game generation & edit completion, and a sharper error alert.
