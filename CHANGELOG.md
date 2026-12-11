@@ -2,6 +2,16 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.6.5]
+### Added
+- Slash command system (`scripts/slash_command_manager.gd`, `scripts/ui/slash_command_popup.gd`, `scripts/ui/slash_commands_modal.gd`) with live `/` autocomplete above the chat input (`Up`/`Down`/`Tab`/`Enter`/`Esc` navigation) and 25 built-in non-deletable commands (`/help`, `/compact`, `/clear`, `/status`, `/context`, `/model`, `/think`, `/fast`, `/nocontext`, `/temp`, `/search`, `/commands`, `/providers`, `/mcp`, `/settings`, `/find`, `/copy`, `/export`, `/import`, `/theme`, `/chat`, `/game`, `/sandbox`, `/stop`, `/quit`).
+- Desktop-only custom shell commands persisted in `user://slash_commands.json`, automatically detecting PowerShell 7 (`pwsh`) / Windows PowerShell on Windows or Bash/Zsh on Linux/macOS, sourcing `$PROFILE` / `~/.bashrc` / `~/.zshrc`, supporting full multi-line scripts, and explicitly disabling shell history persistence (`PSReadLine SaveNothing` / `unset HISTFILE`).
+- Dual execution modes for custom commands: non-blocking background one-shot execution with timeout protection and chat output capture (default), plus an optional **"Выполнение в терминале"** toggle to launch long-running interactive commands in a visible Windows Terminal / PowerShell / OS terminal window.
+- OS-aware PowerShell and Bash/Zsh `CodeHighlighter` syntax highlighting and mode limitation guidance inside `SlashCommandsModal`, plus `ApiClient.cancel_active_stream()` to power `/stop`.
+
+### Fixed
+- Fixed local context-window detection on `llama-swap` and `llama-server` staying stuck at stale cached values (e.g. `64k` after updating `-c 131072`): added `localhost -> 127.0.0.1` fallback to `_http_json_get`, handled all `/running` and `/v1/models` `status.value`/alias formats, added fallback probes to `/props?model=` and `/slots`, and triggered live refresh on local HTTP 200 stream start, model refresh, and `/status` / `/context`.
+
 ## [0.6.4]
 ### Added
 - Automatic reasoning / fast-mode detection and switching for provider-locked models (`thinking_only` and `no_thinking_only`): reads `llama-swap` `meta.llamaswap.aliases`, `llama-server` `/props` (`reasoning_budget == 0` and `n_ctx` via `/running` without triggering unintended model loads), Ollama `/api/show` `capabilities`, OpenRouter `supported_parameters`, conservative model-ID heuristics, and runtime observation, with lock badge UI (`🔒⚡` / `🔒🧠`), preserved preferred mode for hybrid models, and one-click manual unlock.

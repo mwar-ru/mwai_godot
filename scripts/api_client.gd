@@ -39,6 +39,14 @@ var _no_think_streak: Dictionary = {}
 var _last_partial_narrative: String = ""
 var _last_partial_thinking: String = ""
 var _stream_partial_emitted: bool = false
+var _cancel_requested: bool = false
+var _active_stream_client: HTTPClient = null
+
+func cancel_active_stream() -> void:
+	_cancel_requested = true
+	if _active_stream_client != null:
+		_active_stream_client.close()
+		_active_stream_client = null
 
 func _init() -> void:
 	_load_ctx_cache()
@@ -205,14 +213,118 @@ func _apply_llama_props_dict(props: Dictionary) -> int:
 		var params_v: Variant = dgs_d.get("params", {})
 		if params_v is Dictionary:
 			var pd: Dictionary = params_v as Dictionary
+			if found_ctx < 1024:
+				var p_n_ctx: int = int(pd.get("n_ctx", 0))
+				if p_n_ctx >= 1024:
+					found_ctx = p_n_ctx
 			if pd.has("reasoning_budget") and int(pd["reasoning_budget"]) == 0:
 				record_model_reasoning_capability(base_url, model_name, REASONING_NONE, "props", "llama-server: --reasoning off (reasoning_budget = 0)", true)
+	if found_ctx < 1024:
+		for tk in ["n_ctx", "total_ctx", "n_ctx_train", "context_length"]:
+			if props.has(tk):
+				var tv: int = int(props[tk])
+				if tv >= 1024:
+					found_ctx = tv
+					break
 	var caps_v: Variant = props.get("chat_template_caps", {})
 	if caps_v is Dictionary:
 		var cd: Dictionary = caps_v as Dictionary
 		if cd.has("supports_thinking") and not bool(cd["supports_thinking"]):
 			record_model_reasoning_capability(base_url, model_name, REASONING_NONE, "props", "llama-server: шаблон модели без размышлений", true)
 	return found_ctx
+
+static func _extract_ctx_limit_from_slots(parsed: Variant) -> int:
+	var arr: Array = []
+	if parsed is Array:
+		arr = parsed as Array
+	elif parsed is Dictionary:
+		var sv: Variant = (parsed as Dictionary).get("slots", (parsed as Dictionary).get("data", []))
+		if sv is Array:
+			arr = sv as Array
+	for item in arr:
+		if item is Dictionary:
+			var n_ctx: int = int((item as Dictionary).get("n_ctx", 0))
+			if n_ctx >= 1024:
+				return n_ctx
+	return 0
+
+static func _find_loaded_llama_swap_model_id(running_parsed: Variant, models_parsed: Variant, target_model: String) -> String:
+	var target_low: String = target_model.strip_edges().to_lower()
+	if target_low == "":
+		return ""
+	var canonical_id: String = target_model.strip_edges()
+	var aliases_for_target: Array = [target_low]
+	var loaded_from_models: String = ""
+	if models_parsed is Dictionary and (models_parsed as Dictionary).get("data") is Array:
+		for mv in ((models_parsed as Dictionary)["data"] as Array):
+			if not (mv is Dictionary):
+				continue
+			var md: Dictionary = mv as Dictionary
+			var mid: String = str(md.get("id", "")).strip_edges()
+			var mid_low: String = mid.to_lower()
+			var m_aliases: Array = []
+			var meta_v: Variant = md.get("meta", null)
+			if meta_v is Dictionary and (meta_v as Dictionary).get("llamaswap") is Dictionary:
+				var av: Variant = ((meta_v as Dictionary)["llamaswap"] as Dictionary).get("aliases", [])
+				if av is Array:
+					for a in (av as Array):
+						m_aliases.append(str(a).strip_edges().to_lower())
+			var is_match: bool = _ollama_model_matches(mid_low, target_low) or m_aliases.has(target_low)
+			if is_match and mid != "":
+				canonical_id = mid
+				if not aliases_for_target.has(mid_low):
+					aliases_for_target.append(mid_low)
+				for a in m_aliases:
+					if not aliases_for_target.has(a):
+						aliases_for_target.append(a)
+				var st_v: Variant = md.get("status", null)
+				var st_s: String = ""
+				if st_v is Dictionary:
+					st_s = str((st_v as Dictionary).get("value", (st_v as Dictionary).get("state", ""))).strip_edges().to_lower()
+				elif st_v is String:
+					st_s = str(st_v).strip_edges().to_lower()
+				if st_s == "loaded" or st_s == "ready" or st_s == "running":
+					loaded_from_models = mid
+				break
+
+	var run_candidates: Array = []
+	if running_parsed is Array:
+		run_candidates = running_parsed as Array
+	elif running_parsed is Dictionary:
+		var rd: Dictionary = running_parsed as Dictionary
+		if rd.get("running") is Array:
+			run_candidates = rd["running"] as Array
+		elif rd.get("models") is Array:
+			run_candidates = rd["models"] as Array
+		elif rd.get("models") is Dictionary:
+			var rmd: Dictionary = rd["models"] as Dictionary
+			for rk in rmd.keys():
+				var entry_v: Variant = rmd[rk]
+				if entry_v is Dictionary:
+					var copy_d: Dictionary = (entry_v as Dictionary).duplicate()
+					if not copy_d.has("model"):
+						copy_d["model"] = str(rk)
+					run_candidates.append(copy_d)
+				else:
+					run_candidates.append({"model": str(rk)})
+	for rc in run_candidates:
+		var rm_name: String = ""
+		var rm_state: String = ""
+		if rc is String:
+			rm_name = str(rc).strip_edges()
+		elif rc is Dictionary:
+			var rcd: Dictionary = rc as Dictionary
+			rm_name = str(rcd.get("model", rcd.get("modelId", rcd.get("id", rcd.get("name", ""))))).strip_edges()
+			rm_state = str(rcd.get("state", rcd.get("status", ""))).strip_edges().to_lower()
+		if rm_name == "" or rm_state == "stopped" or rm_state == "unloaded":
+			continue
+		var rm_low: String = rm_name.to_lower()
+		for alias_s in aliases_for_target:
+			if _ollama_model_matches(rm_low, str(alias_s)):
+				return rm_name
+	if loaded_from_models != "":
+		return loaded_from_models
+	return ""
 
 func record_model_context_limit(p_url: String, p_model: String, limit_tokens: int, save_now: bool = true) -> void:
 	if limit_tokens < 1024 or p_model.strip_edges() == "":
@@ -293,21 +405,36 @@ static func _ollama_model_matches(candidate: String, target: String) -> bool:
 		return true
 	return false
 
-func _http_json_get(tree: SceneTree, url_str: String, headers: PackedStringArray, timeout_sec: float = 6.0) -> Variant:
+func _http_json_get_once(tree: SceneTree, url_str: String, headers: PackedStringArray, timeout_sec: float = 6.0) -> Dictionary:
 	if tree == null or tree.root == null:
-		return null
+		return {"ok": false, "code": 0, "data": null}
 	var req: HTTPRequest = HTTPRequest.new()
 	req.timeout = timeout_sec
 	tree.root.add_child(req)
 	var err: int = req.request(url_str, headers, HTTPClient.METHOD_GET)
 	if err != OK:
 		req.queue_free()
-		return null
+		return {"ok": false, "code": 0, "data": null}
 	var res: Array = await req.request_completed
 	req.queue_free()
-	if int(res[0]) != HTTPRequest.RESULT_SUCCESS or int(res[1]) != 200:
-		return null
-	return JSON.parse_string((res[3] as PackedByteArray).get_string_from_utf8())
+	var r_code: int = int(res[0])
+	var http_code: int = int(res[1])
+	if r_code != HTTPRequest.RESULT_SUCCESS:
+		return {"ok": false, "code": 0, "data": null}
+	if http_code != 200:
+		return {"ok": true, "code": http_code, "data": null}
+	return {"ok": true, "code": 200, "data": JSON.parse_string((res[3] as PackedByteArray).get_string_from_utf8())}
+
+func _http_json_get(tree: SceneTree, url_str: String, headers: PackedStringArray, timeout_sec: float = 6.0) -> Variant:
+	var r1: Dictionary = await _http_json_get_once(tree, url_str, headers, timeout_sec)
+	if bool(r1.get("ok", false)):
+		return r1.get("data", null)
+	if url_str.begins_with("http://localhost:") or url_str.begins_with("http://localhost/"):
+		var alt_url: String = url_str.replace("http://localhost", "http://127.0.0.1")
+		var r2: Dictionary = await _http_json_get_once(tree, alt_url, headers, timeout_sec)
+		if bool(r2.get("ok", false)):
+			return r2.get("data", null)
+	return null
 
 func fetch_active_model_context_limit(tree: SceneTree) -> int:
 	var cached_before: int = get_model_context_limit(base_url, model_name)
@@ -343,26 +470,51 @@ func fetch_active_model_context_limit(tree: SceneTree) -> int:
 							if ps_ctx >= 1024:
 								found_ctx = ps_ctx
 								break
-		# 1б) Если сервер не Ollama, но локальный — пробуем llama-swap /running -> /upstream/<m>/props (без автозагрузки модели!), llama-server /props и LM Studio /api/v0/models
+		# 1б) Если сервер не Ollama, но локальный — безопасно опрашиваем llama-swap (/running + /v1/models -> /upstream/<m>/props, /props?model=, /slots), прямой llama-server (/props, /slots) и LM Studio (/api/v0/models)
 		if not is_ollama_alive and is_local_srv:
-			var props_checked: bool = false
 			var running_parsed: Variant = await _http_json_get(tree, origin + "/running", _get_headers(prov), 2.0)
-			if running_parsed is Dictionary and (running_parsed as Dictionary).get("running") is Array:
-				for rm in ((running_parsed as Dictionary)["running"] as Array):
-					if rm is Dictionary and _ollama_model_matches(str((rm as Dictionary).get("model", "")), model_name):
-						var up_props: Variant = await _http_json_get(tree, origin + "/upstream/" + model_name.uri_encode() + "/props", _get_headers(prov), 2.5)
-						if up_props is Dictionary:
-							props_checked = true
-							var p_ctx: int = _apply_llama_props_dict(up_props as Dictionary)
-							if p_ctx >= 1024:
-								found_ctx = p_ctx
+			var local_models_parsed: Variant = await _http_json_get(tree, origin + (path_prefix if path_prefix != "" else "/v1") + "/models", _get_headers(prov), 2.5)
+			var is_llama_swap: bool = (running_parsed != null)
+			if not is_llama_swap and local_models_parsed is Dictionary and (local_models_parsed as Dictionary).get("data") is Array:
+				for lm_item in ((local_models_parsed as Dictionary)["data"] as Array):
+					if lm_item is Dictionary and str((lm_item as Dictionary).get("owned_by", "")).to_lower().contains("llama-swap"):
+						is_llama_swap = true
 						break
-			if not props_checked:
+			var loaded_swap_id: String = _find_loaded_llama_swap_model_id(running_parsed, local_models_parsed, model_name)
+			if loaded_swap_id != "":
+				var enc_id: String = loaded_swap_id.uri_encode()
+				var up_props: Variant = await _http_json_get(tree, origin + "/upstream/" + enc_id + "/props", _get_headers(prov), 2.5)
+				if up_props is Dictionary:
+					var p_ctx: int = _apply_llama_props_dict(up_props as Dictionary)
+					if p_ctx >= 1024:
+						found_ctx = p_ctx
+				if found_ctx < 1024:
+					var q_props: Variant = await _http_json_get(tree, origin + "/props?model=" + enc_id, _get_headers(prov), 2.5)
+					if q_props is Dictionary:
+						var qp_ctx: int = _apply_llama_props_dict(q_props as Dictionary)
+						if qp_ctx >= 1024:
+							found_ctx = qp_ctx
+				if found_ctx < 1024:
+					var up_slots: Variant = await _http_json_get(tree, origin + "/upstream/" + enc_id + "/slots", _get_headers(prov), 2.5)
+					var sl_ctx: int = _extract_ctx_limit_from_slots(up_slots)
+					if sl_ctx >= 1024:
+						found_ctx = sl_ctx
+				if found_ctx < 1024:
+					var q_slots: Variant = await _http_json_get(tree, origin + "/slots?model=" + enc_id, _get_headers(prov), 2.5)
+					var qsl_ctx: int = _extract_ctx_limit_from_slots(q_slots)
+					if qsl_ctx >= 1024:
+						found_ctx = qsl_ctx
+			elif not is_llama_swap:
 				var direct_props: Variant = await _http_json_get(tree, origin + "/props", _get_headers(prov), 2.0)
-				if direct_props is Dictionary and (direct_props as Dictionary).has("default_generation_settings"):
+				if direct_props is Dictionary:
 					var dp_ctx: int = _apply_llama_props_dict(direct_props as Dictionary)
 					if dp_ctx >= 1024:
 						found_ctx = dp_ctx
+				if found_ctx < 1024:
+					var direct_slots: Variant = await _http_json_get(tree, origin + "/slots", _get_headers(prov), 2.0)
+					var ds_ctx: int = _extract_ctx_limit_from_slots(direct_slots)
+					if ds_ctx >= 1024:
+						found_ctx = ds_ctx
 			if found_ctx < 1024:
 				var lms_parsed: Variant = await _http_json_get(tree, origin + "/api/v0/models", _get_headers(prov), 2.5)
 				if lms_parsed is Dictionary and (lms_parsed as Dictionary).get("data") is Array:
@@ -1092,10 +1244,17 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		client.close()
 		return
 
+	_cancel_requested = false
+	_active_stream_client = client
 	var req_timeout: float = get_effective_request_timeout(u)
 	var start_time: int = Time.get_ticks_msec()
 	var req_last_emit_ms: int = 0
 	while client.get_status() == HTTPClient.STATUS_REQUESTING:
+		if _cancel_requested:
+			client.close()
+			_active_stream_client = null
+			stream_error.emit("Генерация остановлена пользователем (/stop).")
+			return
 		client.poll()
 		var now_r: int = Time.get_ticks_msec()
 		var elapsed: float = (now_r - start_time) / 1000.0
@@ -1129,6 +1288,8 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		stream_error.emit("HTTP %d от %s: %s" % [response_code, _mask_endpoint(endpoint), clean_err])
 		return
 
+	if is_local_srv:
+		fetch_active_model_context_limit(tree)
 	_last_partial_narrative = ""
 	_last_partial_thinking = ""
 	_stream_partial_emitted = false
@@ -1147,6 +1308,11 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	var last_status_key: String = ""
 
 	while client.get_status() == HTTPClient.STATUS_BODY:
+		if _cancel_requested:
+			client.close()
+			_active_stream_client = null
+			stream_error.emit("Генерация остановлена пользователем (/stop).")
+			return
 		var frame_start_ms: int = Time.get_ticks_msec()
 		var reads_this_frame: int = 0
 		while client.get_status() == HTTPClient.STATUS_BODY and reads_this_frame < 4:
@@ -1223,6 +1389,8 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 
 	var end_status: int = client.get_status()
 	client.close()
+	if _active_stream_client == client:
+		_active_stream_client = null
 	if (end_status == HTTPClient.STATUS_CONNECTION_ERROR or end_status == HTTPClient.STATUS_TLS_HANDSHAKE_ERROR or end_status == HTTPClient.STATUS_CANT_CONNECT) and (str(state["narrative_text"]).strip_edges() != "" or str(state["thinking_text"]).strip_edges() != ""):
 		_emit_partial_and_error(state, req_fast_mode, is_game, start_time, effective_msgs, "Соединение с сервером прервано до завершения ответа (статус %d)." % end_status)
 		return

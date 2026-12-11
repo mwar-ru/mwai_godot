@@ -16,6 +16,9 @@ var mcp_modal: McpModal
 var custom_api_manager: CustomApiManager
 var web_search_manager: WebSearchManager
 var sound_manager: SoundManager
+var slash_manager: SlashCommandManager
+var slash_popup: SlashCommandPopup
+var slash_modal: SlashCommandsModal
 var _user_preferred_fast_mode: bool = true
 
 var scroll_assist: ScrollAssist
@@ -318,9 +321,24 @@ func _finish_startup_async() -> void:
 	if OS.has_feature("android") and sound_manager.android_notifications_enabled and sound_manager.mode != SoundManager.MODE_OFF:
 		sound_manager.request_android_notification_permission()
 
+	slash_manager = SlashCommandManager.new()
+	add_child(slash_manager)
+	slash_manager.shell_command_started.connect(func(cmd_name: String, in_term: bool):
+		if not in_term:
+			show_toast("⏳ Выполнение /%s..." % cmd_name)
+	)
+	slash_manager.shell_command_finished.connect(_on_shell_command_finished)
+	slash_manager.commands_changed.connect(func():
+		if settings_drawer != null:
+			if settings_drawer.is_open:
+				settings_drawer.build_ui()
+			else:
+				settings_drawer.mark_dirty()
+	)
+
 	settings_drawer = SettingsDrawer.new()
 	add_child(settings_drawer)
-	settings_drawer.setup(api, vendor_manager, sound_manager)
+	settings_drawer.setup(api, vendor_manager, sound_manager, slash_manager)
 	_user_preferred_fast_mode = api.fast_mode
 	if api.has_signal("model_reasoning_capability_updated"):
 		api.model_reasoning_capability_updated.connect(_on_model_reasoning_capability_updated)
@@ -328,6 +346,7 @@ func _finish_startup_async() -> void:
 	web_search_manager.enabled = settings_drawer.web_search_enabled
 	settings_drawer.open_vendors_requested.connect(_on_open_vendors_pressed)
 	settings_drawer.open_mcp_requested.connect(_on_open_mcp_pressed)
+	settings_drawer.open_slash_commands_requested.connect(_on_open_slash_commands_pressed)
 	settings_drawer.ui_scale_changed.connect(_on_ui_scale_changed)
 	settings_drawer.bg_pattern_changed.connect(_on_bg_pattern_changed)
 	if settings_drawer.has_signal("theme_mode_changed"):
@@ -376,6 +395,16 @@ func _finish_startup_async() -> void:
 	add_child(mcp_modal)
 	mcp_modal.setup(mcp_manager, custom_api_manager, web_search_manager)
 	mcp_modal.mcp_changed.connect(func(): update_smartbar_ui())
+
+	slash_modal = SlashCommandsModal.new()
+	add_child(slash_modal)
+	slash_modal.setup(slash_manager)
+	slash_modal.run_command_requested.connect(_execute_slash_command_by_name)
+
+	slash_popup = SlashCommandPopup.new()
+	add_child(slash_popup)
+	slash_popup.setup(slash_manager)
+	slash_popup.command_selected.connect(_on_slash_popup_selected)
 	scroll_assist = ScrollAssist.new()
 	add_child(scroll_assist)
 	scroll_assist.setup(self, ui)
@@ -673,6 +702,12 @@ func _handle_back_request() -> void:
 		return
 	if find_bar != null and find_bar.visible:
 		find_bar.close_find()
+		return
+	if slash_popup != null and slash_popup.is_open:
+		slash_popup.close()
+		return
+	if slash_modal != null and slash_modal.visible:
+		slash_modal.close_modal()
 		return
 	if model_switcher != null and model_switcher.is_open:
 		model_switcher.close()
@@ -1244,6 +1279,8 @@ func _on_input_text_changed() -> void:
 	if absf(te.custom_minimum_size.y - new_h) > 0.5:
 		te.custom_minimum_size.y = new_h
 		call_deferred("_sync_feed_spacers")
+	if slash_popup != null:
+		slash_popup.update_for_input(te)
 
 func _on_input_gui_input(event: InputEvent) -> void:
 	if _has_virtual_keyboard and CommonStyle.is_press_event(event):
@@ -1251,15 +1288,58 @@ func _on_input_gui_input(event: InputEvent) -> void:
 		if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD) and ui.has("input_text_edit"):
 			DisplayServer.virtual_keyboard_show((ui["input_text_edit"] as TextEdit).text)
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_ENTER or event.keycode == KEY_KP_ENTER:
+		var ke: InputEventKey = event as InputEventKey
+		if slash_popup != null and slash_popup.is_open:
+			if ke.keycode == KEY_UP:
+				slash_popup.move_selection(-1)
+				accept_event()
+				return
+			if ke.keycode == KEY_DOWN:
+				slash_popup.move_selection(1)
+				accept_event()
+				return
+			if ke.keycode == KEY_ESCAPE:
+				slash_popup.close()
+				accept_event()
+				return
+			if ke.keycode == KEY_TAB:
+				slash_popup.accept_selected(false)
+				accept_event()
+				return
+			if (ke.keycode == KEY_ENTER or ke.keycode == KEY_KP_ENTER) and not ke.shift_pressed:
+				slash_popup.accept_selected(true)
+				accept_event()
+				return
+		if ke.keycode == KEY_ENTER or ke.keycode == KEY_KP_ENTER:
 			# Enter всегда переносит строку (чинит вставку многострочного текста на мобильных); на ПК отправка по Ctrl+Enter / Cmd+Enter
-			if not _has_virtual_keyboard and (event.ctrl_pressed or event.meta_pressed):
+			if not _has_virtual_keyboard and (ke.ctrl_pressed or ke.meta_pressed):
 				accept_event()
 				_submit_input()
 
 func _submit_input() -> void:
-	var text = ui["input_text_edit"].text.strip_edges()
+	var text: String = ui["input_text_edit"].text.strip_edges()
 	if text == "": return
+	if slash_popup != null and slash_popup.is_open:
+		slash_popup.close()
+
+	if slash_manager != null:
+		var parsed_slash: Dictionary = SlashCommandManager.parse_slash_input(text)
+		if bool(parsed_slash.get("is_slash", false)):
+			var cmd_name: String = str(parsed_slash.get("name", ""))
+			var cmd_args: String = str(parsed_slash.get("args", ""))
+			var resolved: Dictionary = slash_manager.resolve_command(cmd_name)
+			if not resolved.is_empty():
+				if is_generating and not bool(resolved.get("allow_while_generating", false)):
+					show_toast("⏳ Дождитесь завершения генерации или введите /stop")
+					return
+				ui["input_text_edit"].text = ""
+				_on_input_text_changed()
+				_execute_slash_command(resolved, cmd_args)
+				return
+			ui["input_text_edit"].text = ""
+			_on_input_text_changed()
+			_append_system_notice_to_chat("⌨️ Команда /" + cmd_name, "Неизвестная команда **/%s**.\n\nВведите `/help` чтобы посмотреть все доступные команды, или `/commands` чтобы настроить свои." % cmd_name)
+			return
 
 	if is_generating:
 		if story.current_mode == "chat":
@@ -1612,6 +1692,8 @@ func _on_stream_error(msg: String) -> void:
 func _on_models_loaded(count: int, err: String) -> void:
 	if count > 0:
 		story.add_story_entry("", "[color=#38bdf8]🟢 Список моделей обновлен (%d шт.)[/color]" % count)
+		if api != null and api.has_method("fetch_active_model_context_limit"):
+			api.fetch_active_model_context_limit(get_tree())
 	else:
 		_tray_has_error = true
 		_update_tray_indicator()
@@ -2352,6 +2434,10 @@ func _reposition_open_overlays() -> void:
 		settings_drawer.call_deferred("_position_drawer", false)
 	if find_bar != null and find_bar.visible:
 		find_bar.reposition()
+	if slash_modal != null and slash_modal.visible:
+		slash_modal.reposition()
+	if slash_popup != null and slash_popup.is_open:
+		slash_popup.reposition()
 
 func _request_rebuild_narrative() -> void:
 	if _narrative_rebuild_pending:
@@ -3239,6 +3325,312 @@ func _on_open_mcp_pressed() -> void:
 	if mcp_modal != null:
 		mcp_modal.open_modal()
 
+func _on_open_slash_commands_pressed() -> void:
+	if settings_drawer != null and settings_drawer.is_open:
+		settings_drawer.close()
+	if slash_modal != null:
+		slash_modal.open_modal()
+
+func _on_slash_popup_selected(cmd_data: Dictionary, execute_now: bool) -> void:
+	var cmd_name: String = str(cmd_data.get("name", ""))
+	if cmd_name == "":
+		return
+	if not execute_now:
+		var te: TextEdit = ui.get("input_text_edit", null) as TextEdit
+		if te != null:
+			var suffix: String = " " if bool(cmd_data.get("takes_args", false)) else ""
+			te.text = "/" + cmd_name + suffix
+			te.set_caret_line(0)
+			te.set_caret_column(te.text.length())
+			te.grab_focus()
+			_on_input_text_changed()
+		return
+	if is_generating and not bool(cmd_data.get("allow_while_generating", false)):
+		show_toast("⏳ Дождитесь завершения генерации или введите /stop")
+		return
+	if ui.has("input_text_edit"):
+		ui["input_text_edit"].text = ""
+		_on_input_text_changed()
+	_execute_slash_command(cmd_data, "")
+
+func _execute_slash_command_by_name(cmd_name: String) -> void:
+	if slash_manager == null:
+		return
+	var resolved: Dictionary = slash_manager.resolve_command(cmd_name)
+	if not resolved.is_empty():
+		_execute_slash_command(resolved, "")
+
+func _append_system_notice_to_chat(title_badge: String, markdown_body: String) -> void:
+	if story == null:
+		return
+	var entry: Dictionary = {
+		"action": "",
+		"narrative": markdown_body,
+		"model": title_badge,
+		"assistant_in_context": false,
+		"assistant_temp_context": false,
+		"user_in_context": false,
+		"user_temp_context": false,
+		"timestamp": _format_now_timestamp()
+	}
+	story.chat_story_log.append(entry)
+	_recalculate_chat_context_tokens()
+	if story.current_mode == "chat":
+		append_latest_narrative_entry()
+		_refresh_context_ui_light()
+	else:
+		NarrativeManager.invalidate_mode_cache(ui)
+		show_toast(title_badge + " (вывод добавлен в Чат)")
+	_trigger_auto_save(true)
+
+func _on_shell_command_finished(cmd_name: String, exit_code: int, output_text: String, timed_out: bool, in_terminal: bool) -> void:
+	if in_terminal:
+		_append_system_notice_to_chat("🖥️ /" + cmd_name, "🖥️ **Команда `/%s` запущена в отдельном окне терминала.**\n\n%s" % [cmd_name, output_text])
+		return
+	if timed_out:
+		var hint_md: String = "⏱️ **Команда `/%s` прервана по таймауту.**\n\nВ фоновом режиме работают только разовые команды, которые сами завершаются (или запускают процесс в фоне, например `Start-Process ... -WindowStyle Hidden`).\nЕсли команда должна держать терминал открытым, включите галочку **«🖥️ Выполнение в терминале»** в `/commands`." % cmd_name
+		if output_text != "":
+			hint_md += "\n\nЧастичный вывод:\n```text\n%s\n```" % output_text
+		_append_system_notice_to_chat("⏱️ /" + cmd_name, hint_md)
+		_notify_ai_event(SoundManager.SOUND_ERROR, "Таймаут команды /" + cmd_name)
+		return
+	var ok: bool = (exit_code == 0)
+	var status_hdr: String = "✅ **Команда `/%s` выполнена**" % cmd_name if ok else "❌ **Команда `/%s` завершилась с кодом %d**" % [cmd_name, exit_code]
+	var body: String = status_hdr
+	if output_text != "":
+		body += "\n\n```text\n%s\n```" % output_text
+	else:
+		body += "\n\n_(Вывод пуст)_"
+	_append_system_notice_to_chat(("💻 /" if ok else "❌ /") + cmd_name, body)
+	if not ok:
+		_notify_ai_event(SoundManager.SOUND_ERROR, "Ошибка команды /" + cmd_name)
+
+func _format_slash_help_markdown() -> String:
+	var lines: PackedStringArray = PackedStringArray()
+	lines.append("📖 **Доступные слэш-команды**")
+	if SlashCommandManager.is_desktop_shell_supported() and slash_manager != null and not slash_manager.custom_commands.is_empty():
+		lines.append("")
+		lines.append("**💻 Пользовательские shell-команды (ПК):**")
+		for c in slash_manager.custom_commands:
+			if c is Dictionary and bool((c as Dictionary).get("enabled", true)):
+				var cd: Dictionary = c as Dictionary
+				var mode_tag: String = "🖥️ терминал" if bool(cd.get("run_in_terminal", false)) else "⚡ фон"
+				lines.append("- `/%s` _(%s)_ — %s" % [str(cd.get("name", "")), mode_tag, str(cd.get("description", ""))])
+	lines.append("")
+	lines.append("**🔒 Встроенные команды:**")
+	for b in SlashCommandManager.BUILTIN_COMMANDS:
+		var bd: Dictionary = b as Dictionary
+		var ah: String = str(bd.get("arg_hint", ""))
+		var sig: String = "/%s%s" % [str(bd.get("name", "")), (" " + ah) if ah != "" else ""]
+		lines.append("- %s `%s` — %s" % [str(bd.get("icon", "⚡")), sig, str(bd.get("description", ""))])
+	lines.append("")
+	lines.append("_Начните ввод с `/` для автодополнения. Настройка команд: `/commands`._")
+	return "\n".join(lines)
+
+func _show_live_slash_info(kind: String) -> void:
+	if api != null and ApiClient.is_local_host(str(api._parse_url(api.base_url).get("host", ""))):
+		await api.fetch_active_model_context_limit(get_tree())
+		update_smartbar_ui()
+	if kind == "status":
+		_append_system_notice_to_chat("📊 /status", _format_slash_status_markdown())
+	else:
+		_append_system_notice_to_chat("📚 /context", _format_slash_context_markdown())
+
+func _format_slash_status_markdown() -> String:
+	var app_ver: String = str(ProjectSettings.get_setting("application/config/version", "0.6.5"))
+	var cur_v: Dictionary = vendor_manager.find_vendor_by_url(api.base_url) if vendor_manager != null else {}
+	var v_name: String = str(cur_v.get("name", api.base_url)) if not cur_v.is_empty() else api.base_url
+	var proto: String = api.detect_provider()
+	var r_info: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
+	var r_mode: String = str(r_info.get("mode", ApiClient.REASONING_HYBRID))
+	var mode_str: String = "⚡ Быстро" if api.fast_mode else "🧠 Мысли"
+	if r_mode == ApiClient.REASONING_NONE:
+		mode_str += " (🔒 только без размышлений)"
+	elif r_mode == ApiClient.REASONING_ONLY:
+		mode_str += " (🔒 только с размышлениями)"
+	var stats: Dictionary = _count_context_stats()
+	var main_tok: int = story.chat_context_tokens if story != null else 0
+	var ctx_lim: int = _get_active_context_limit()
+	var mcp_active: int = mcp_manager.get_connected_server_count() if (mcp_manager != null and mcp_manager.has_method("get_connected_server_count")) else (1 if (mcp_manager != null and mcp_manager.has_active_tools()) else 0)
+	var lines: PackedStringArray = PackedStringArray([
+		"📊 **Статус сессии (v%s)**" % app_ver,
+		"- **Провайдер:** %s (`%s`, протокол `%s`)" % [v_name, api.base_url, proto],
+		"- **Модель:** `%s`" % api.model_name,
+		"- **Режим ответа:** %s" % mode_str,
+		"- **Контекст:** ~%s / %s токенов (основной: %d сообщ., временный: %d сообщ.)" % [_format_compact_num(main_tok), _format_ctx_limit(ctx_lim), int(stats.get("main_on", 0)), int(stats.get("temp_on", 0))],
+		"- **Веб-поиск:** %s · **MCP:** %s" % ["Вкл" if (web_search_manager != null and web_search_manager.enabled) else "Выкл", "Активен (%d)" % mcp_active if mcp_active > 0 else "Не подключён"],
+	])
+	if slash_manager != null and SlashCommandManager.is_desktop_shell_supported():
+		var sh: Dictionary = slash_manager.detect_default_shell()
+		lines.append("- **Оболочка ПК:** %s · пользовательских команд: %d" % [str(sh.get("label", "Shell")), slash_manager.custom_commands.size()])
+	return "\n".join(lines)
+
+func _format_slash_context_markdown() -> String:
+	var stats: Dictionary = _count_context_stats()
+	var main_tok: int = story.chat_context_tokens if story != null else 0
+	var temp_tok: int = int(stats.get("temp_tokens", 0))
+	var main_cnt: int = int(stats.get("main_on", 0))
+	var temp_cnt: int = int(stats.get("temp_on", 0))
+	var total_msgs: int = int(stats.get("total", 0))
+	var lim: int = _get_active_context_limit()
+	var pct: float = (float(main_tok) / float(maxi(1, lim))) * 100.0
+	var mode_flag: String = "Без контекста" if no_context_mode else ("Временный контекст" if temp_context_mode else "Основной контекст")
+	var can_compact: bool = settings_drawer != null and settings_drawer.compress_context_available
+	return "📚 **Статистика контекста чата**\n- **Активный режим отправки:** %s\n- **Основной контекст:** %d сообщ. (~%s токенов, %.1f%% от окна %s)\n- **Временный контекст:** %d сообщ. (~%s токенов)\n- **Всего сообщений в чате:** %d\n- **Сжатие `/compact`:** %s" % [
+		mode_flag,
+		main_cnt, _format_compact_num(main_tok), pct, _format_ctx_limit(lim),
+		temp_cnt, _format_compact_num(temp_tok),
+		total_msgs,
+		"Доступно (введите `/compact`)" if can_compact else "Пока недоступно"
+	]
+
+func _try_switch_model_by_query(query: String) -> bool:
+	var q: String = query.strip_edges().to_lower()
+	if q == "" or vendor_manager == null:
+		return false
+	var best_vendor: Dictionary = {}
+	var best_model: String = ""
+	var best_rank: int = 99
+	for v in vendor_manager.vendors:
+		if not (v is Dictionary) or not bool((v as Dictionary).get("enabled", true)):
+			continue
+		var vd: Dictionary = v as Dictionary
+		var models_v: Variant = vd.get("models", [])
+		if not (models_v is Array):
+			continue
+		for m in (models_v as Array):
+			var ms: String = str(m)
+			var ml: String = ms.to_lower()
+			var rank: int = 99
+			if ml == q:
+				rank = 0
+			elif ml.begins_with(q):
+				rank = 1
+			elif ml.contains(q):
+				rank = 2
+			if rank < best_rank:
+				best_rank = rank
+				best_vendor = vd
+				best_model = ms
+				if rank == 0:
+					break
+		if best_rank == 0:
+			break
+	if best_model != "" and not best_vendor.is_empty():
+		_on_vendor_applied(best_vendor, best_model)
+		show_toast("🤖 Модель переключена: %s" % best_model)
+		return true
+	return false
+
+func _execute_slash_command(cmd: Dictionary, args_str: String = "") -> void:
+	var is_builtin: bool = bool(cmd.get("builtin", true))
+	var cmd_name: String = str(cmd.get("name", ""))
+	if not is_builtin:
+		if slash_manager == null:
+			return
+		var res: Dictionary = slash_manager.execute_custom_command(cmd, args_str)
+		if not bool(res.get("ok", false)):
+			_append_system_notice_to_chat("❌ /" + cmd_name, "❌ " + str(res.get("message", "Не удалось запустить команду.")))
+		return
+
+	match cmd_name:
+		"help":
+			_append_system_notice_to_chat("📖 /help", _format_slash_help_markdown())
+		"compact":
+			var is_sb_act: bool = (story.current_mode == "game") and sandbox_manager != null and sandbox_manager.is_active
+			if story.current_mode != "chat" and not is_sb_act:
+				show_toast("Сжатие контекста работает в режиме «Чат» и в Песочнице")
+				return
+			if settings_drawer != null and not settings_drawer.compress_context_available:
+				show_toast(settings_drawer.compress_context_tooltip if settings_drawer.compress_context_tooltip != "" else "Сжатие контекста сейчас недоступно")
+				return
+			_on_compress_context_requested()
+		"clear":
+			_on_clear_mode_pressed()
+			show_toast("🧹 История очищена")
+		"status":
+			_show_live_slash_info("status")
+		"context":
+			_show_live_slash_info("context")
+		"model":
+			if args_str != "":
+				if not _try_switch_model_by_query(args_str):
+					show_toast("Модель «%s» не найдена. Открываю список моделей..." % args_str)
+					if model_switcher != null and ui.has("smart_bar_panel") and ui.has("smart_bar_button"):
+						model_switcher.toggle_below(ui["smart_bar_panel"], ui["smart_bar_button"])
+			else:
+				if model_switcher != null and ui.has("smart_bar_panel") and ui.has("smart_bar_button"):
+					model_switcher.toggle_below(ui["smart_bar_panel"], ui["smart_bar_button"])
+		"think":
+			api.set_model_reasoning_manual_override(api.base_url, api.model_name)
+			api.fast_mode = false
+			_user_preferred_fast_mode = false
+			_update_fast_mode_btn_ui()
+			if settings_drawer != null:
+				settings_drawer.save_settings()
+			show_toast("🧠 Включён режим с размышлениями")
+		"fast":
+			api.set_model_reasoning_manual_override(api.base_url, api.model_name)
+			api.fast_mode = true
+			_user_preferred_fast_mode = true
+			_update_fast_mode_btn_ui()
+			if settings_drawer != null:
+				settings_drawer.save_settings()
+			show_toast("⚡ Включён быстрый режим без размышлений")
+		"nocontext":
+			_on_no_context_toggled()
+			show_toast("🧼 Режим «Без контекста»: %s" % ("Вкл" if no_context_mode else "Выкл"))
+		"temp":
+			_on_temp_context_toggled()
+			show_toast("🧪 Временный контекст: %s" % ("Вкл" if temp_context_mode else "Выкл"))
+		"search":
+			_on_web_search_toggled()
+			show_toast("🌐 Веб-поиск: %s" % ("Вкл" if (web_search_manager != null and web_search_manager.enabled) else "Выкл"))
+		"commands":
+			_on_open_slash_commands_pressed()
+		"providers":
+			_on_open_vendors_pressed()
+		"mcp":
+			_on_open_mcp_pressed()
+		"settings":
+			if settings_drawer != null and ui.has("smart_bar_panel") and ui.has("settings_btn"):
+				settings_drawer.toggle_below(ui["smart_bar_panel"], ui["settings_btn"])
+		"find":
+			open_find_in_page()
+		"copy":
+			_on_copy_all_pressed()
+		"export":
+			if session_manager != null:
+				session_manager.export_session(story.current_mode, story.get_active_log(), quest, api)
+		"import":
+			if session_manager != null:
+				session_manager.open_session_picker()
+		"theme":
+			var a_low: String = args_str.strip_edges().to_lower()
+			if a_low == "dark" or a_low == "темная" or a_low == "тёмная":
+				_on_theme_mode_selected(ThemeManager.ThemeMode.DARK)
+			elif a_low == "light" or a_low == "светлая":
+				_on_theme_mode_selected(ThemeManager.ThemeMode.LIGHT)
+			elif a_low == "system" or a_low == "auto" or a_low == "системная":
+				_on_theme_mode_selected(ThemeManager.ThemeMode.SYSTEM)
+			else:
+				_on_theme_button_pressed()
+			show_toast("🎨 Тема обновлена")
+		"chat":
+			set_mode("chat")
+		"game":
+			set_mode("game")
+		"sandbox":
+			_on_open_last_sandbox_requested()
+		"stop":
+			if is_generating:
+				api.cancel_active_stream()
+				show_toast("⏹️ Остановка генерации...")
+			else:
+				show_toast("Сейчас ничего не генерируется")
+		"quit":
+			_quit_application()
+
 func _on_vendor_applied(vendor: Dictionary, model_name: String) -> void:
 	if settings_drawer != null:
 		settings_drawer.apply_vendor_selection(vendor, model_name)
@@ -3550,6 +3942,10 @@ func _apply_theme_to_ui() -> void:
 		sandbox_manager.apply_theme()
 	if find_bar != null:
 		find_bar.apply_theme()
+	if slash_popup != null:
+		slash_popup.apply_theme()
+	if slash_modal != null:
+		slash_modal.apply_theme()
 	if quest != null and quest.is_game_active:
 		update_character_ui()
 		refresh_choices()

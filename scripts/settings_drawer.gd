@@ -8,6 +8,7 @@ signal export_session_requested
 signal import_session_requested
 signal open_vendors_requested
 signal open_mcp_requested
+signal open_slash_commands_requested
 signal ui_scale_changed
 signal bg_pattern_changed
 signal install_update_requested
@@ -31,6 +32,7 @@ var vendor_manager: VendorManager = VendorManager.new()
 var mcp_manager: McpManager = null
 var custom_api_manager: CustomApiManager = null
 var sound_manager: SoundManager = null
+var slash_manager: SlashCommandManager = null
 var _sounds_expanded: bool = false
 var _sound_file_dialog: FileDialog = null
 var _picking_sound_id: String = ""
@@ -63,12 +65,14 @@ func _init() -> void:
 	top_level = true
 	z_index = 100
 
-func setup(api_client: ApiClient, shared_vendor_manager: VendorManager = null, shared_sound_manager: SoundManager = null) -> void:
+func setup(api_client: ApiClient, shared_vendor_manager: VendorManager = null, shared_sound_manager: SoundManager = null, shared_slash_manager: SlashCommandManager = null) -> void:
 	api = api_client
 	if shared_vendor_manager != null:
 		vendor_manager = shared_vendor_manager
 	if shared_sound_manager != null:
 		sound_manager = shared_sound_manager
+	if shared_slash_manager != null:
+		slash_manager = shared_slash_manager
 	load_settings()
 	vendor_manager.ensure_vendor_from_api(api.base_url, api.provider, api.auth_token, api.model_name, available_models, int(api.request_timeout_sec))
 	if api.request_timeout_sec < 15.0:
@@ -194,7 +198,7 @@ func build_ui() -> void:
 	var small_f: int = CommonStyle.caption_font_size()
 	var is_port: bool = _is_current_portrait()
 	_last_built_is_portrait = 1 if is_port else 0
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.6.4"))
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.6.5"))
 	add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 14, 12, 10, 14, 0.34 if dark else 0.16))
 
 	var outer_vbox: VBoxContainer = VBoxContainer.new()
@@ -329,6 +333,21 @@ func build_ui() -> void:
 	)
 	_compress_btn = compress_btn
 	ai_grid.add_child(compress_btn)
+
+	var slash_open_btn: Button = Button.new()
+	var custom_cnt: int = slash_manager.custom_commands.size() if (slash_manager != null and SlashCommandManager.is_desktop_shell_supported()) else 0
+	slash_open_btn.text = "⌨️ Команды (%d)" % custom_cnt if custom_cnt > 0 else "⌨️ Команды /"
+	slash_open_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slash_open_btn.custom_minimum_size = Vector2(0, 36)
+	slash_open_btn.clip_text = true
+	slash_open_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	slash_open_btn.tooltip_text = "Встроенные команды / и пользовательские shell-команды (ПК)"
+	CommonStyle.apply_accent_button_style(slash_open_btn, custom_cnt > 0, 8, 10, 4)
+	slash_open_btn.pressed.connect(func():
+		close()
+		open_slash_commands_requested.emit()
+	)
+	ai_grid.add_child(slash_open_btn)
 
 	var timeout_row: HBoxContainer = HBoxContainer.new()
 	timeout_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
