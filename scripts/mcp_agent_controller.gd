@@ -10,6 +10,7 @@ var story: StoryController
 var mcp_manager: McpManager
 var custom_api_manager: CustomApiManager
 var web_search_manager: WebSearchManager
+var slash_manager: SlashCommandManager = null
 
 var _on_rebuild: Callable
 var _on_toast: Callable
@@ -20,6 +21,7 @@ var _on_stamp_latest: Callable
 
 var _active: bool = false
 var _paused: bool = false
+var _canceled_by_user: bool = false
 var _step: int = 0
 var _step_budget: int = MAX_STEPS
 var _messages: Array = []
@@ -77,6 +79,9 @@ func setup(
 	_on_format_now = p_on_format_now
 	_on_stamp_latest = p_on_stamp_latest
 	_setup_banner()
+
+func set_slash_manager(p_slash: SlashCommandManager) -> void:
+	slash_manager = p_slash
 
 func is_active() -> bool:
 	return _active
@@ -250,6 +255,12 @@ func _on_cancel_pressed() -> void:
 	_on_rebuild.call()
 	_on_autosave.call()
 	ui["live_status_label"].text = "Запрос к инструментам отменён и удалён из контекста."
+	if host != null and host.has_method("_dispatch_next_queued_request"):
+		host.call_deferred("_dispatch_next_queued_request")
+
+func cancel_by_user() -> Dictionary:
+	_canceled_by_user = true
+	return export_interrupted_snapshot()
 
 func set_banner_visible_for_mode(mode: String) -> void:
 	if _banner != null:
@@ -266,6 +277,7 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 		clear_result_buffer()
 	_active = true
 	_paused = false
+	_canceled_by_user = false
 	_step = 0
 	_step_budget = MAX_STEPS
 	_traces.clear()
@@ -289,6 +301,7 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 		_banner.visible = false
 
 	var is_keyless_pollinations: bool = api != null and ("pollinations.ai" in api.base_url.to_lower()) and (api.auth_token.strip_edges() == "" or api.auth_token.strip_edges().to_lower() == "public")
+	var is_chat_mode: bool = true
 	var tool_prompts: Array[String] = []
 	if is_keyless_pollinations:
 		if web_search_manager != null and web_search_manager.enabled:
@@ -305,6 +318,10 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 				ap_c = ap_c.substr(0, 1000)
 			if ap_c != "":
 				tool_prompts.append(ap_c)
+		if is_chat_mode and slash_manager != null and slash_manager.has_agent_commands():
+			var sp_c: String = slash_manager.build_agent_system_prompt(true)
+			if sp_c != "":
+				tool_prompts.append(sp_c)
 	else:
 		if web_search_manager != null and web_search_manager.enabled:
 			var wp: String = web_search_manager.build_agent_system_prompt()
@@ -318,6 +335,10 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 			var ap: String = custom_api_manager.build_agent_system_prompt()
 			if ap != "":
 				tool_prompts.append(ap)
+		if is_chat_mode and slash_manager != null and slash_manager.has_agent_commands():
+			var sp: String = slash_manager.build_agent_system_prompt(false)
+			if sp != "":
+				tool_prompts.append(sp)
 		if not tool_prompts.is_empty():
 			tool_prompts.append(ToolResultProcessor.build_system_prompt())
 
@@ -416,6 +437,8 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				host.call("set_live_stream_status", st_web)
 			var w_t0: int = Time.get_ticks_msec()
 			var w_res: Dictionary = await web_search_manager.execute_tool(host.get_tree(), clean_t, args_dict)
+			if _canceled_by_user:
+				return
 			var w_dt: int = maxi(1, Time.get_ticks_msec() - w_t0)
 			var w_err: bool = bool(w_res.get("is_error", false))
 			var w_out: String = str(w_res.get("output", "")).strip_edges()
@@ -442,6 +465,29 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			results_blocks.append(str(w_fmt.get("agent_text", "")))
 			continue
 
+		if slash_manager != null and SlashCommandManager.is_slash_call(srv_id, tool_name):
+			var allowed_cmd: Dictionary = slash_manager.resolve_agent_command(tool_name)
+			if allowed_cmd.is_empty():
+				had_errors = true
+				var denied_msg: String = "Команда «%s» не разрешена для вызова ИИ-агентом. Включите галочку «🤖 Агенту» в /commands." % tool_name
+				_traces.append({
+					"server_name": "⌨️ Команда",
+					"tool_name": "/" + tool_name.trim_prefix("/"),
+					"arguments": args_dict.duplicate(true),
+					"output": denied_msg,
+					"is_error": true,
+					"elapsed_ms": 1,
+					"expanded": false
+				})
+				results_blocks.append("Результат [Команда /%s] (ОШИБКА):\n%s" % [tool_name.trim_prefix("/"), denied_msg])
+				continue
+			var slash_err: bool = await _run_agent_slash_command(allowed_cmd, args_dict, extract_dict, results_blocks)
+			if _canceled_by_user:
+				return
+			if slash_err:
+				had_errors = true
+			continue
+
 		var is_explicit_api: bool = srv_id.begins_with("api:")
 		var api_match: Dictionary = {}
 		if custom_api_manager != null and is_explicit_api:
@@ -462,6 +508,8 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				host.call("set_live_stream_status", st_api)
 			var t0_api: int = Time.get_ticks_msec()
 			var api_res: Dictionary = await custom_api_manager.execute_endpoint(host.get_tree(), api_id, str(ep_d.get("id", ep_label)), args_dict)
+			if _canceled_by_user:
+				return
 			var dt_api: int = maxi(1, Time.get_ticks_msec() - t0_api)
 			var is_err_api: bool = bool(api_res.get("is_error", true))
 			if is_err_api:
@@ -487,6 +535,15 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			continue
 
 		if matched_mcp.is_empty():
+			if slash_manager != null and slash_manager.has_agent_commands():
+				var fb_cmd: Dictionary = slash_manager.resolve_agent_command(tool_name)
+				if not fb_cmd.is_empty():
+					var fb_err: bool = await _run_agent_slash_command(fb_cmd, args_dict, extract_dict, results_blocks)
+					if _canceled_by_user:
+						return
+					if fb_err:
+						had_errors = true
+					continue
 			had_errors = true
 			results_blocks.append("Инструмент %s: активный MCP-сервер или Custom API не найден." % tool_name)
 			continue
@@ -499,6 +556,8 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			host.call("set_live_stream_status", st_mcp)
 		var t0: int = Time.get_ticks_msec()
 		var res: Dictionary = await mcp_manager.call_tool(host.get_tree(), target_id, tool_name, args_dict)
+		if _canceled_by_user:
+			return
 		var dt_ms: int = maxi(1, Time.get_ticks_msec() - t0)
 		var is_err: bool = (not bool(res.get("ok", false))) or bool(res.get("is_error", false))
 		var out_text: String = str(res.get("output", res.get("error", ""))).strip_edges()
@@ -525,6 +584,8 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 		})
 		results_blocks.append(str(mcp_fmt.get("agent_text", "")))
 
+	if _canceled_by_user:
+		return
 	_messages.append({"role": "assistant", "content": narrative})
 	var err_hint: String = " Часть вызовов завершилась ошибкой — проверь точную схему параметров инструмента (типы, enum, имена полей) перед повторным вызовом." if had_errors else ""
 	_messages.append({
@@ -533,7 +594,9 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 	})
 	var next_status: String = "🤖 Формирую ответ по данным инструментов (шаг %d)..." % _step
 	ui["live_status_label"].text = next_status
-	if host != null and host.has_method("set_live_stream_status"):
+	if host != null and host.has_method("reset_live_stream_turn"):
+		host.call("reset_live_stream_turn", next_status)
+	elif host != null and host.has_method("set_live_stream_status"):
 		host.call("set_live_stream_status", next_status)
 	else:
 		ui["narrative_box"].clear()
@@ -542,7 +605,55 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 		ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [fs, CommonStyle.escape_bbcode(_user_text)])
 	api.send_chat(_messages, host.get_tree(), false)
 
+func _run_agent_slash_command(cmd_d: Dictionary, args_dict: Dictionary, extract_dict: Dictionary, results_blocks: Array[String]) -> bool:
+	var c_name: String = str(cmd_d.get("name", ""))
+	var is_builtin: bool = bool(cmd_d.get("builtin", false))
+	var arg_s: String = ""
+	for k in ["args", "arg", "value", "query", "model", "theme"]:
+		if args_dict.has(k) and str(args_dict.get(k, "")).strip_edges() != "":
+			arg_s = str(args_dict.get(k, "")).strip_edges()
+			break
+	var st_cmd: String = "⌨️ Выполняю команду /%s..." % c_name
+	ui["live_status_label"].text = st_cmd
+	if host != null and host.has_method("set_live_stream_status"):
+		host.call("set_live_stream_status", st_cmd)
+	var t0_s: int = Time.get_ticks_msec()
+	var s_res: Dictionary = {}
+	if is_builtin:
+		if host != null and host.has_method("execute_builtin_command_for_agent"):
+			var raw_r: Variant = await host.call("execute_builtin_command_for_agent", c_name, arg_s)
+			if raw_r is Dictionary:
+				s_res = raw_r as Dictionary
+			else:
+				s_res = {"is_error": false, "output": str(raw_r)}
+		else:
+			s_res = {"is_error": true, "output": "Встроенные команды недоступны для агента."}
+	else:
+		s_res = await slash_manager.execute_custom_command_async(cmd_d, arg_s)
+	var dt_s: int = maxi(1, Time.get_ticks_msec() - t0_s)
+	var s_err: bool = bool(s_res.get("is_error", false))
+	var s_out: String = str(s_res.get("output", "")).strip_edges()
+	if s_out == "":
+		s_out = "(вывод пуст)"
+	var s_fmt: Dictionary = result_processor.format_tool_output("Команда /" + c_name, "/" + c_name, s_out, s_err, extract_dict)
+	var s_trace_args: Dictionary = args_dict.duplicate(true)
+	if not extract_dict.is_empty():
+		s_trace_args["_extract"] = extract_dict.duplicate(true)
+	_traces.append({
+		"server_name": "⌨️ Команда" if is_builtin else "💻 Shell-команда",
+		"tool_name": "/" + c_name,
+		"arguments": s_trace_args,
+		"output": str(s_fmt.get("trace_text", "")),
+		"is_error": s_err,
+		"elapsed_ms": dt_s,
+		"expanded": false
+	})
+	results_blocks.append(str(s_fmt.get("agent_text", "")))
+	return s_err
+
 func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) -> void:
+	if _canceled_by_user:
+		return
 	if thinking.strip_edges() != "":
 		_thinking = (_thinking + "\n\n" + thinking.strip_edges()).strip_edges()
 	var step_cont: int = int(stats_data.get("content_tokens", 0))
@@ -655,16 +766,19 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		host.call("clear_live_stream")
 	if host.has_method("update_smartbar_ui"):
 		host.call("update_smartbar_ui")
-	_on_rebuild.call()
+	if story != null and story.current_mode == "chat":
+		_on_rebuild.call()
+	else:
+		NarrativeManager.invalidate_mode_cache(ui, "chat")
+		if _on_toast.is_valid():
+			_on_toast.call("💬 Ответ в Чате готов")
 	_on_set_locked.call(false)
 	if host != null and host.has_method("_notify_ai_event"):
 		var s_id: String = SoundManager.SOUND_CHAT_MCP if used_mcp_sound else (SoundManager.SOUND_CHAT_THINKING if used_thinking_sound else SoundManager.SOUND_CHAT_REPLY)
 		host.call("_notify_ai_event", s_id, clean_answer)
 	_on_autosave.call()
-	if story.chat_queue.size() > 0 and host.has_method("_submit_input"):
-		var next_text: String = story.chat_queue.pop_front()
-		ui["input_text_edit"].text = next_text
-		host.call("_submit_input")
+	if host != null and host.has_method("_dispatch_next_queued_request"):
+		host.call_deferred("_dispatch_next_queued_request")
 
 func export_interrupted_snapshot() -> Dictionary:
 	if not _active and not _paused and _traces.is_empty() and _thinking.strip_edges() == "" and _pending_narrative.strip_edges() == "":

@@ -462,8 +462,7 @@ func set_game_focus(captured: bool) -> void:
 				inp.focus_mode = Control.FOCUS_NONE
 			else:
 				inp.focus_mode = Control.FOCUS_ALL
-				var parent_gen: bool = bool(parent_control.get("is_generating")) if parent_control != null else false
-				inp.editable = (not is_generating_game and not parent_gen)
+				inp.editable = true
 
 	if captured and game_mount != null and is_instance_valid(game_mount):
 		game_mount.grab_focus()
@@ -1048,6 +1047,13 @@ func compress_context() -> Dictionary:
 func on_stream_error(msg: String) -> void:
 	is_generating_game = false
 	_append_chat_card("Ошибка API", "❌ " + msg, "error", false)
+	_switch_tab("chat")
+	capture_state_snapshot()
+	state_changed.emit()
+
+func on_stream_canceled(_partial_text: String = "") -> void:
+	is_generating_game = false
+	_append_chat_card("⏹️ Остановлено", "⏹️ Генерация игры остановлена пользователем.", "warn", false)
 	_switch_tab("chat")
 	capture_state_snapshot()
 	state_changed.emit()

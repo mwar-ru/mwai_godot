@@ -2,6 +2,19 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.6.6]
+### Added
+- Always-editable input during AI generation with a dynamic Send / Stop button (short click cleanly cancels the active stream and advances the queue; holding Stop for 3 seconds with a live countdown cancels generation and clears the entire queue).
+- Unified global FIFO request queue (`Main.request_queue`) spanning Chat, Game turns, and Sandbox creation/edits with inline queued user + assistant placeholder cards below the active stream, **⚡ Вклиниться** (clean interrupt + immediate promote) and **✕ Убрать** actions, plus `NarrativeManager.heal_partial_markdown()` and `ApiClient.stream_canceled` so canceled replies stay cleanly formatted in context.
+- Per-command opt-in **"🤖 Доступно агенту"** setting (disabled by default) in `SlashCommandManager` and `SlashCommandsModal` for both Desktop custom shell commands and safe built-in commands, with Chat-mode-only agent invocation in `McpAgentController`.
+
+### Fixed
+- Fixed MCP tool calls dropping mid-session with `HTTPRequest (result=5, HTTP 0)` until restart: added `Connection: close`, explicit `TLSOptions`, non-threaded retry, fresh `HTTPClient` fallback (with TLS fallback on persistent handshake errors), and automatic `Mcp-Session-Id` reset + re-initialization in `McpManager.call_tool()`.
+- Fixed live streaming Markdown glitches during multi-step MCP agent replies (glued step boundaries like `\`\`\`Text`, raw `\`\`\`mcp_call` tool blocks, stray trailing backticks, and unclosed inline formatting) via `Main.reset_live_stream_turn()`, `NarrativeManager.clean_live_stream_preview()`, and `_heal_live_inline_md()`.
+- Fixed feed scroll getting pinned to the bottom during streaming: `notify_user_scroll()` now immediately disables `auto_scroll` on mouse wheel up, drag, pan gesture, or scrollbar drag up, and only re-enables auto-follow when the user returns within 18 px of the bottom.
+- Fixed silent startup exit on Windows 11 builds where Hyper-V/WSL dynamic excluded port ranges reserve UDP port `49873`: single-instance detection now verifies a fresh foreign PID heartbeat before exiting and falls back cleanly to non-ephemeral/ephemeral ports (`38741..38743`, `0`) or file-based wakeup.
+- Fixed unsaved custom command form fields being wiped in `SlashCommandsModal` when expanding built-in commands or rebuilding UI, preserved custom audio path drafts in `SettingsDrawer`, and rendered crisp SDF `CheckBox` icons in `ThemeManager`.
+
 ## [0.6.5]
 ### Added
 - Slash command system (`scripts/slash_command_manager.gd`, `scripts/ui/slash_command_popup.gd`, `scripts/ui/slash_commands_modal.gd`) with live `/` autocomplete above the chat input (`Up`/`Down`/`Tab`/`Enter`/`Esc` navigation) and 25 built-in non-deletable commands (`/help`, `/compact`, `/clear`, `/status`, `/context`, `/model`, `/think`, `/fast`, `/nocontext`, `/temp`, `/search`, `/commands`, `/providers`, `/mcp`, `/settings`, `/find`, `/copy`, `/export`, `/import`, `/theme`, `/chat`, `/game`, `/sandbox`, `/stop`, `/quit`).

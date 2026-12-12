@@ -12,10 +12,12 @@ var _content_vbox: VBoxContainer = null
 var _is_opening: bool = false
 
 var _editing_id: String = ""
+var _draft: Dictionary = {}
 var _name_input: LineEdit = null
 var _desc_input: LineEdit = null
 var _script_edit: CodeEdit = null
 var _terminal_chk: CheckBox = null
+var _agent_chk: CheckBox = null
 var _terminal_hint_lbl: Label = null
 var _timeout_row: HBoxContainer = null
 var _timeout_spin: SpinBox = null
@@ -24,12 +26,52 @@ var _error_lbl: Label = null
 var _save_btn: Button = null
 var _cancel_edit_btn: Button = null
 var _builtin_expanded: bool = false
+var _builtin_host: VBoxContainer = null
 
 func _init() -> void:
 	visible = false
 	z_index = 120
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
+	_reset_draft()
+
+func _reset_draft() -> void:
+	_draft = {
+		"name": "",
+		"description": "",
+		"script": "",
+		"run_in_terminal": false,
+		"allow_agent": false,
+		"timeout_sec": SlashCommandManager.DEFAULT_TIMEOUT_SEC,
+		"working_dir": "",
+	}
+
+func _load_draft_from_entry(d: Dictionary) -> void:
+	_draft = {
+		"name": str(d.get("name", "")),
+		"description": str(d.get("description", "")),
+		"script": str(d.get("script", "")),
+		"run_in_terminal": bool(d.get("run_in_terminal", false)),
+		"allow_agent": bool(d.get("allow_agent", false)),
+		"timeout_sec": int(d.get("timeout_sec", SlashCommandManager.DEFAULT_TIMEOUT_SEC)),
+		"working_dir": str(d.get("working_dir", "")),
+	}
+
+func _capture_form_to_draft() -> void:
+	if _name_input != null and is_instance_valid(_name_input):
+		_draft["name"] = _name_input.text
+	if _desc_input != null and is_instance_valid(_desc_input):
+		_draft["description"] = _desc_input.text
+	if _script_edit != null and is_instance_valid(_script_edit):
+		_draft["script"] = _script_edit.text
+	if _terminal_chk != null and is_instance_valid(_terminal_chk):
+		_draft["run_in_terminal"] = _terminal_chk.button_pressed
+	if _agent_chk != null and is_instance_valid(_agent_chk):
+		_draft["allow_agent"] = _agent_chk.button_pressed
+	if _timeout_spin != null and is_instance_valid(_timeout_spin):
+		_draft["timeout_sec"] = int(_timeout_spin.value)
+	if _workdir_input != null and is_instance_valid(_workdir_input):
+		_draft["working_dir"] = _workdir_input.text
 
 func setup(manager: SlashCommandManager) -> void:
 	slash_manager = manager
@@ -57,7 +99,8 @@ func _build_shell() -> void:
 func open_modal() -> void:
 	if slash_manager == null:
 		return
-	_editing_id = ""
+	if _draft.is_empty():
+		_reset_draft()
 	_is_opening = true
 	visible = true
 	_apply_modal_frame()
@@ -71,6 +114,7 @@ func open_modal() -> void:
 func close_modal() -> void:
 	if not visible:
 		return
+	_capture_form_to_draft()
 	_is_opening = false
 	if _panel != null and is_instance_valid(_panel):
 		CommonStyle.animate_popup_close(_panel, func():
@@ -222,9 +266,24 @@ func _make_card(parent: VBoxContainer, title_text: String) -> VBoxContainer:
 func _rebuild_content() -> void:
 	if _panel == null or not is_instance_valid(_panel) or slash_manager == null:
 		return
+	_capture_form_to_draft()
 	var prev_scroll: int = _scroll.scroll_vertical if (_scroll != null and is_instance_valid(_scroll)) else 0
 	for c in _panel.get_children():
 		c.queue_free()
+
+	_name_input = null
+	_desc_input = null
+	_script_edit = null
+	_terminal_chk = null
+	_agent_chk = null
+	_terminal_hint_lbl = null
+	_timeout_row = null
+	_timeout_spin = null
+	_workdir_input = null
+	_error_lbl = null
+	_save_btn = null
+	_cancel_edit_btn = null
+	_builtin_host = null
 
 	var pal: Dictionary = ThemeManager.get_palette()
 	var main_f: int = CommonStyle.ui_font_size(-1, 13)
@@ -299,7 +358,10 @@ func _rebuild_content() -> void:
 		mob_lbl.add_theme_color_override("font_color", pal["text_muted"])
 		mob_card.add_child(mob_lbl)
 
-	_build_builtin_list_card(_content_vbox, small_f, tiny_f)
+	_builtin_host = VBoxContainer.new()
+	_builtin_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_content_vbox.add_child(_builtin_host)
+	_rebuild_builtin_list_only(small_f, tiny_f)
 
 	if prev_scroll > 0:
 		call_deferred("_restore_scroll_y", prev_scroll)
@@ -329,7 +391,7 @@ func _build_desktop_hint_banner(parent: VBoxContainer, shell_info: Dictionary, s
 
 	var prof_hint: String = str(shell_info.get("profile_hint", "$PROFILE"))
 	var body: Label = Label.new()
-	body.text = "• Можно писать как вызов функции/алиаса из профиля %s (подгружается автоматически), так и полноценный многострочный скрипт PowerShell / Bash — команды выполняются через временный скрипт и НЕ сохраняются в историю оболочки.\n• Без галочки «Выполнение в терминале» (фон): подходят ТОЛЬКО разовые команды, которые сами завершаются (или запускают процесс в фоне, например Start-Process ... -WindowStyle Hidden). Вывод вернётся прямо в чат. Если команда держит процесс открытым, она будет остановлена по таймауту.\n• С галочкой «Выполнение в терминале»: открывается отдельное видимое окно терминала и остаётся открытым — подходит для серверов с логами и долгих интерактивных команд.\n• Аргументы после команды (/cmd arg1) доступны в переменной окружения MWAI_ARGS и через {{args}}." % prof_hint
+	body.text = "• Можно писать как вызов функции/алиаса из профиля %s (подгружается автоматически), так и полноценный многострочный скрипт PowerShell / Bash — команды выполняются через временный скрипт и НЕ сохраняются в историю оболочки.\n• Без галочки «Выполнение в терминале» (фон): подходят ТОЛЬКО разовые команды, которые сами завершаются (или запускают процесс в фоне, например Start-Process ... -WindowStyle Hidden). Вывод вернётся прямо в чат. Если команда держит процесс открытым, она будет остановлена по таймауту.\n• С галочкой «Выполнение в терминале»: открывается отдельное видимое окно терминала и остаётся открытым — подходит для серверов с логами и долгих интерактивных команд.\n• Галочка «🤖 Доступно агенту» (по умолчанию выкл.) позволяет ИИ-агенту в режиме Чата самому запускать команду по вашей просьбе (например, «запусти llama»). В режимах Игра и Песочница команды агенту недоступны.\n• Аргументы после команды (/cmd arg1) доступны в переменной окружения MWAI_ARGS и через {{args}}." % prof_hint
 	body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.add_theme_font_size_override("font_size", tiny_f)
 	body.add_theme_color_override("font_color", pal["text_muted"])
@@ -338,14 +400,9 @@ func _build_desktop_hint_banner(parent: VBoxContainer, shell_info: Dictionary, s
 func _build_editor_card(parent: VBoxContainer, shell_info: Dictionary, main_f: int, small_f: int, tiny_f: int) -> void:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var is_edit: bool = _editing_id != ""
-	var editing_data: Dictionary = {}
-	if is_edit:
-		for c in slash_manager.custom_commands:
-			if c is Dictionary and str((c as Dictionary).get("id", "")) == _editing_id:
-				editing_data = c as Dictionary
-				break
+	var draft_name: String = str(_draft.get("name", ""))
 
-	var card_title: String = "✏️ Редактирование команды /%s" % str(editing_data.get("name", "")) if is_edit else "➕ Новая пользовательская команда"
+	var card_title: String = "✏️ Редактирование команды /%s" % draft_name if is_edit else "➕ Новая пользовательская команда"
 	var vb: VBoxContainer = _make_card(parent, card_title)
 
 	var top_row: HBoxContainer = HBoxContainer.new()
@@ -361,20 +418,22 @@ func _build_editor_card(parent: VBoxContainer, shell_info: Dictionary, main_f: i
 
 	_name_input = LineEdit.new()
 	_name_input.placeholder_text = "имя (напр. llama)"
-	_name_input.text = str(editing_data.get("name", ""))
+	_name_input.text = draft_name
 	_name_input.custom_minimum_size = Vector2(150, 34)
 	_name_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_name_input.size_flags_stretch_ratio = 0.38
 	_style_line_edit(_name_input)
+	_name_input.text_changed.connect(func(v: String): _draft["name"] = v)
 	top_row.add_child(_name_input)
 
 	_desc_input = LineEdit.new()
-	_desc_input.placeholder_text = "Краткое описание для подсказки в чате"
-	_desc_input.text = str(editing_data.get("description", ""))
+	_desc_input.placeholder_text = "Описание (для подсказки в чате и ИИ-агента)"
+	_desc_input.text = str(_draft.get("description", ""))
 	_desc_input.custom_minimum_size = Vector2(180, 34)
 	_desc_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_desc_input.size_flags_stretch_ratio = 0.62
 	_style_line_edit(_desc_input)
+	_desc_input.text_changed.connect(func(v: String): _draft["description"] = v)
 	top_row.add_child(_desc_input)
 
 	# Script label + syntax badge
@@ -413,21 +472,29 @@ func _build_editor_card(parent: VBoxContainer, shell_info: Dictionary, main_f: i
 		_script_edit.placeholder_text = "# Пример (вызов функции из $PROFILE или скрипт PowerShell):\nllama-bg"
 	else:
 		_script_edit.placeholder_text = "# Пример (вызов функции из %s или скрипт Bash):\nmy-service-bg" % str(shell_info.get("profile_hint", "~/.bashrc"))
-	_script_edit.text = str(editing_data.get("script", ""))
+	_script_edit.text = str(_draft.get("script", ""))
+	_script_edit.text_changed.connect(func():
+		if _script_edit != null and is_instance_valid(_script_edit):
+			_draft["script"] = _script_edit.text
+	)
 	vb.add_child(_script_edit)
 
-	# Mode checkbox + timeout + workdir
-	var opt_row: HBoxContainer = HBoxContainer.new()
+	# Mode checkbox + timeout
+	var opt_row: HFlowContainer = HFlowContainer.new()
 	opt_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	opt_row.add_theme_constant_override("separation", 12)
+	opt_row.add_theme_constant_override("h_separation", 14)
+	opt_row.add_theme_constant_override("v_separation", 6)
 	vb.add_child(opt_row)
 
 	_terminal_chk = CheckBox.new()
 	_terminal_chk.text = "🖥️ Выполнение в терминале (открывать видимое окно)"
-	_terminal_chk.button_pressed = bool(editing_data.get("run_in_terminal", false))
+	_terminal_chk.button_pressed = bool(_draft.get("run_in_terminal", false))
 	_terminal_chk.add_theme_font_size_override("font_size", small_f)
 	_terminal_chk.add_theme_color_override("font_color", pal["text"])
-	_terminal_chk.toggled.connect(_on_terminal_mode_toggled)
+	_terminal_chk.toggled.connect(func(v: bool):
+		_draft["run_in_terminal"] = v
+		_on_terminal_mode_toggled(v)
+	)
 	opt_row.add_child(_terminal_chk)
 
 	_timeout_row = HBoxContainer.new()
@@ -444,9 +511,19 @@ func _build_editor_card(parent: VBoxContainer, shell_info: Dictionary, main_f: i
 	_timeout_spin.min_value = SlashCommandManager.MIN_TIMEOUT_SEC
 	_timeout_spin.max_value = SlashCommandManager.MAX_TIMEOUT_SEC
 	_timeout_spin.step = 1
-	_timeout_spin.value = int(editing_data.get("timeout_sec", SlashCommandManager.DEFAULT_TIMEOUT_SEC))
+	_timeout_spin.value = int(_draft.get("timeout_sec", SlashCommandManager.DEFAULT_TIMEOUT_SEC))
 	_timeout_spin.custom_minimum_size = Vector2(76, 30)
+	_timeout_spin.value_changed.connect(func(val: float): _draft["timeout_sec"] = int(val))
 	_timeout_row.add_child(_timeout_spin)
+
+	_agent_chk = CheckBox.new()
+	_agent_chk.text = "🤖 Доступно агенту (только в режиме Чата)"
+	_agent_chk.button_pressed = bool(_draft.get("allow_agent", false))
+	_agent_chk.tooltip_text = "Разрешает ИИ-агенту в Чате вызывать эту команду как инструмент по вашей просьбе. По умолчанию выключено. Не работает в режимах Игра и Песочница."
+	_agent_chk.add_theme_font_size_override("font_size", small_f)
+	_agent_chk.add_theme_color_override("font_color", pal["text"])
+	_agent_chk.toggled.connect(func(v: bool): _draft["allow_agent"] = v)
+	vb.add_child(_agent_chk)
 
 	_terminal_hint_lbl = Label.new()
 	_terminal_hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -456,9 +533,10 @@ func _build_editor_card(parent: VBoxContainer, shell_info: Dictionary, main_f: i
 
 	_workdir_input = LineEdit.new()
 	_workdir_input.placeholder_text = "Рабочая папка (необязательно, по умолчанию домашняя/текущая)"
-	_workdir_input.text = str(editing_data.get("working_dir", ""))
+	_workdir_input.text = str(_draft.get("working_dir", ""))
 	_workdir_input.custom_minimum_size = Vector2(0, 32)
 	_style_line_edit(_workdir_input)
+	_workdir_input.text_changed.connect(func(v: String): _draft["working_dir"] = v)
 	vb.add_child(_workdir_input)
 
 	_error_lbl = Label.new()
@@ -487,6 +565,14 @@ func _build_editor_card(parent: VBoxContainer, shell_info: Dictionary, main_f: i
 		CommonStyle.apply_accent_button_style(_cancel_edit_btn, false, 8, 10, 4)
 		_cancel_edit_btn.pressed.connect(func():
 			_editing_id = ""
+			_reset_draft()
+			_name_input = null
+			_desc_input = null
+			_script_edit = null
+			_terminal_chk = null
+			_agent_chk = null
+			_timeout_spin = null
+			_workdir_input = null
 			_rebuild_content()
 		)
 		act_row.add_child(_cancel_edit_btn)
@@ -506,14 +592,16 @@ func _on_terminal_mode_toggled(in_term: bool) -> void:
 func _on_save_pressed() -> void:
 	if slash_manager == null or _name_input == null or _script_edit == null:
 		return
+	_capture_form_to_draft()
 	var payload: Dictionary = {
 		"id": _editing_id,
-		"name": _name_input.text,
-		"description": _desc_input.text if _desc_input != null else "",
-		"script": _script_edit.text,
-		"run_in_terminal": _terminal_chk.button_pressed if _terminal_chk != null else false,
-		"timeout_sec": int(_timeout_spin.value) if _timeout_spin != null else SlashCommandManager.DEFAULT_TIMEOUT_SEC,
-		"working_dir": _workdir_input.text if _workdir_input != null else "",
+		"name": str(_draft.get("name", "")),
+		"description": str(_draft.get("description", "")),
+		"script": str(_draft.get("script", "")),
+		"run_in_terminal": bool(_draft.get("run_in_terminal", false)),
+		"allow_agent": bool(_draft.get("allow_agent", false)),
+		"timeout_sec": int(_draft.get("timeout_sec", SlashCommandManager.DEFAULT_TIMEOUT_SEC)),
+		"working_dir": str(_draft.get("working_dir", "")),
 		"enabled": true,
 	}
 	var res: Dictionary = slash_manager.upsert_custom_command(payload)
@@ -523,6 +611,14 @@ func _on_save_pressed() -> void:
 			_error_lbl.visible = true
 		return
 	_editing_id = ""
+	_reset_draft()
+	_name_input = null
+	_desc_input = null
+	_script_edit = null
+	_terminal_chk = null
+	_agent_chk = null
+	_timeout_spin = null
+	_workdir_input = null
 	_rebuild_content()
 	call_deferred("_apply_modal_frame")
 
@@ -548,6 +644,7 @@ func _build_custom_list_card(parent: VBoxContainer, main_f: int, small_f: int, t
 		var cscript: String = str(d.get("script", ""))
 		var in_term: bool = bool(d.get("run_in_terminal", false))
 		var is_en: bool = bool(d.get("enabled", true))
+		var is_agent: bool = bool(d.get("allow_agent", false))
 
 		var row_panel: PanelContainer = PanelContainer.new()
 		row_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -599,6 +696,21 @@ func _build_custom_list_card(parent: VBoxContainer, main_f: int, small_f: int, t
 		desc_lbl.add_theme_color_override("font_color", pal["text_muted"])
 		info_v.add_child(desc_lbl)
 
+		var ag_chk: CheckBox = CheckBox.new()
+		ag_chk.text = "🤖 Агенту"
+		ag_chk.button_pressed = is_agent
+		ag_chk.tooltip_text = "Разрешить ИИ-агенту вызывать /%s как инструмент (только в режиме Чата)" % cname
+		ag_chk.add_theme_font_size_override("font_size", tiny_f)
+		ag_chk.add_theme_color_override("font_color", pal["text_muted"])
+		ag_chk.toggled.connect(func(v: bool):
+			slash_manager.set_custom_agent_allowed(cid, v)
+			if _editing_id == cid:
+				_draft["allow_agent"] = v
+				if _agent_chk != null and is_instance_valid(_agent_chk):
+					_agent_chk.set_pressed_no_signal(v)
+		)
+		row_h.add_child(ag_chk)
+
 		var run_btn: Button = Button.new()
 		run_btn.text = "▶"
 		run_btn.tooltip_text = "Запустить /%s прямо сейчас" % cname
@@ -615,8 +727,17 @@ func _build_custom_list_card(parent: VBoxContainer, main_f: int, small_f: int, t
 		edit_btn.tooltip_text = "Редактировать"
 		edit_btn.custom_minimum_size = Vector2(34, 32)
 		CommonStyle.apply_accent_button_style(edit_btn, false, 7, 6, 2)
+		var d_copy: Dictionary = d.duplicate(true)
 		edit_btn.pressed.connect(func():
 			_editing_id = cid
+			_load_draft_from_entry(d_copy)
+			_name_input = null
+			_desc_input = null
+			_script_edit = null
+			_terminal_chk = null
+			_agent_chk = null
+			_timeout_spin = null
+			_workdir_input = null
 			_rebuild_content()
 			if _scroll != null and is_instance_valid(_scroll):
 				_scroll.scroll_vertical = 0
@@ -631,22 +752,35 @@ func _build_custom_list_card(parent: VBoxContainer, main_f: int, small_f: int, t
 		del_btn.pressed.connect(func():
 			if _editing_id == cid:
 				_editing_id = ""
+				_reset_draft()
+				_name_input = null
+				_desc_input = null
+				_script_edit = null
+				_terminal_chk = null
+				_agent_chk = null
+				_timeout_spin = null
+				_workdir_input = null
 			slash_manager.delete_custom_command(cid)
 			_rebuild_content()
 		)
 		row_h.add_child(del_btn)
 
-func _build_builtin_list_card(parent: VBoxContainer, small_f: int, tiny_f: int) -> void:
+func _rebuild_builtin_list_only(small_f: int, tiny_f: int) -> void:
+	if _builtin_host == null or not is_instance_valid(_builtin_host) or slash_manager == null:
+		return
+	for c in _builtin_host.get_children():
+		c.queue_free()
 	var pal: Dictionary = ThemeManager.get_palette()
 	var builtins: Array = slash_manager.get_builtin_commands()
-	var vb: VBoxContainer = _make_card(parent, "")
+	var vb: VBoxContainer = _make_card(_builtin_host, "")
 
 	var hdr_row: HBoxContainer = HBoxContainer.new()
 	hdr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vb.add_child(hdr_row)
 
+	var allowed_cnt: int = slash_manager.agent_builtin_commands.size()
 	var lbl: Label = Label.new()
-	lbl.text = "🔒 Встроенные команды (%d, неудаляемые)" % builtins.size()
+	lbl.text = "🔒 Встроенные команды (%d, неудаляемые%s)" % [builtins.size(), (", агенту: %d" % allowed_cnt) if allowed_cnt > 0 else ""]
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(0, 14))
 	lbl.add_theme_color_override("font_color", pal["text"])
@@ -661,7 +795,8 @@ func _build_builtin_list_card(parent: VBoxContainer, small_f: int, tiny_f: int) 
 		CommonStyle.apply_accent_button_style(tog_btn, false, 7, 8, 2)
 		tog_btn.pressed.connect(func():
 			_builtin_expanded = not _builtin_expanded
-			_rebuild_content()
+			_rebuild_builtin_list_only(small_f, tiny_f)
+			call_deferred("_apply_modal_frame")
 		)
 		hdr_row.add_child(tog_btn)
 
@@ -674,8 +809,16 @@ func _build_builtin_list_card(parent: VBoxContainer, small_f: int, tiny_f: int) 
 		vb.add_child(summary_lbl)
 		return
 
+	var ag_hint: Label = Label.new()
+	ag_hint.text = "Отметьте «🤖 Агенту» рядом с нужными командами, чтобы ИИ-агент в режиме Чата мог вызывать их сам по вашей просьбе (по умолчанию все выключены)."
+	ag_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ag_hint.add_theme_font_size_override("font_size", tiny_f)
+	ag_hint.add_theme_color_override("font_color", pal["text_muted"])
+	vb.add_child(ag_hint)
+
 	for b in builtins:
 		var d: Dictionary = b as Dictionary
+		var bname: String = str(d.get("name", ""))
 		var row: HBoxContainer = HBoxContainer.new()
 		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_theme_constant_override("separation", 8)
@@ -683,7 +826,7 @@ func _build_builtin_list_card(parent: VBoxContainer, small_f: int, tiny_f: int) 
 
 		var nm: Label = Label.new()
 		var arg_h: String = str(d.get("arg_hint", ""))
-		nm.text = "%s /%s%s" % [str(d.get("icon", "⚡")), str(d.get("name", "")), (" " + arg_h) if arg_h != "" else ""]
+		nm.text = "%s /%s%s" % [str(d.get("icon", "⚡")), bname, (" " + arg_h) if arg_h != "" else ""]
 		nm.custom_minimum_size = Vector2(165, 0)
 		nm.add_theme_font_size_override("font_size", small_f)
 		nm.add_theme_color_override("font_color", pal["accent"])
@@ -696,6 +839,20 @@ func _build_builtin_list_card(parent: VBoxContainer, small_f: int, tiny_f: int) 
 		desc.add_theme_font_size_override("font_size", tiny_f)
 		desc.add_theme_color_override("font_color", pal["text_muted"])
 		row.add_child(desc)
+
+		if bool(d.get("agent_eligible", false)):
+			var b_chk: CheckBox = CheckBox.new()
+			b_chk.text = "🤖 Агенту"
+			b_chk.button_pressed = bool(d.get("allow_agent", false))
+			b_chk.tooltip_text = "Разрешить ИИ-агенту в Чате вызывать /%s" % bname
+			b_chk.add_theme_font_size_override("font_size", tiny_f)
+			b_chk.add_theme_color_override("font_color", pal["text_muted"])
+			b_chk.toggled.connect(func(v: bool):
+				slash_manager.set_builtin_agent_allowed(bname, v)
+				var cnt: int = slash_manager.agent_builtin_commands.size()
+				lbl.text = "🔒 Встроенные команды (%d, неудаляемые%s)" % [builtins.size(), (", агенту: %d" % cnt) if cnt > 0 else ""]
+			)
+			row.add_child(b_chk)
 
 func _input(event: InputEvent) -> void:
 	if not visible:

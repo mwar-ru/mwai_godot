@@ -35,6 +35,7 @@ static var _last_calibrated_scale: float = 1.0
 static var _cached_theme: Theme = null
 static var _cached_theme_font_size: int = -1
 static var _cached_theme_dark: bool = true
+static var _checkbox_icon_cache: Dictionary = {}
 
 const _DARK_PALETTE := {
 	"bg_canvas": Color("#0D121A"),
@@ -255,6 +256,77 @@ static func _make_crisp_system_font(names: PackedStringArray, weight: int, itali
 	sf.generate_mipmaps = false
 	return sf
 
+static func _dist_to_segment(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
+	var dx: float = bx - ax
+	var dy: float = by - ay
+	var len_sq: float = dx * dx + dy * dy
+	if len_sq <= 0.0001:
+		return sqrt((px - ax) * (px - ax) + (py - ay) * (py - ay))
+	var t: float = clampf(((px - ax) * dx + (py - ay) * dy) / len_sq, 0.0, 1.0)
+	var cx: float = ax + t * dx
+	var cy: float = ay + t * dy
+	return sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy))
+
+static func _get_checkbox_icon(checked: bool, dark: bool, disabled: bool, sz: int) -> ImageTexture:
+	var key: String = "%d_%d_%d_%d" % [1 if checked else 0, 1 if dark else 0, 1 if disabled else 0, sz]
+	if _checkbox_icon_cache.has(key):
+		return _checkbox_icon_cache[key] as ImageTexture
+	var img: Image = Image.create_empty(sz, sz, false, Image.FORMAT_RGBA8)
+	var half: float = float(sz) * 0.5
+	var inset: float = 1.5
+	var box_half: float = half - inset
+	var radius: float = clampf(float(sz) * 0.24, 3.0, 6.0)
+	var border_w: float = clampf(float(sz) * 0.10, 1.7, 2.4)
+	var alpha_mul: float = 0.45 if disabled else 1.0
+
+	var fill_col: Color
+	var border_col: Color
+	var tick_col: Color
+	if checked:
+		fill_col = Color("#38BDF8") if dark else Color("#2563EB")
+		border_col = Color("#7DD3FC") if dark else Color("#1D4ED8")
+		tick_col = Color("#08111E") if dark else Color("#FFFFFF")
+	else:
+		fill_col = Color("#1E293B") if dark else Color("#FFFFFF")
+		border_col = Color("#7C8EA8") if dark else Color("#64748B")
+		tick_col = Color(0, 0, 0, 0)
+
+	var p1x: float = float(sz) * 0.25
+	var p1y: float = float(sz) * 0.52
+	var p2x: float = float(sz) * 0.43
+	var p2y: float = float(sz) * 0.71
+	var p3x: float = float(sz) * 0.77
+	var p3y: float = float(sz) * 0.30
+	var tick_half_w: float = clampf(float(sz) * 0.095, 1.35, 2.1)
+
+	for y in range(sz):
+		var py: float = float(y) + 0.5
+		for x in range(sz):
+			var px: float = float(x) + 0.5
+			var qx: float = absf(px - half) - (box_half - radius)
+			var qy: float = absf(py - half) - (box_half - radius)
+			var out_d: float = sqrt(maxf(qx, 0.0) * maxf(qx, 0.0) + maxf(qy, 0.0) * maxf(qy, 0.0))
+			var in_d: float = minf(maxf(qx, qy), 0.0)
+			var sdf: float = out_d + in_d - radius
+			var cov: float = clampf(0.5 - sdf, 0.0, 1.0)
+			if cov <= 0.001:
+				continue
+			var border_t: float = clampf(sdf + border_w + 0.5, 0.0, 1.0)
+			var col: Color = fill_col.lerp(border_col, border_t)
+			if checked:
+				var d1: float = _dist_to_segment(px, py, p1x, p1y, p2x, p2y)
+				var d2: float = _dist_to_segment(px, py, p2x, p2y, p3x, p3y)
+				var td: float = minf(d1, d2)
+				var tick_cov: float = clampf(tick_half_w + 0.55 - td, 0.0, 1.0)
+				if tick_cov > 0.001:
+					col = col.lerp(tick_col, tick_cov)
+			col.a *= cov * alpha_mul
+			img.set_pixel(x, y, col)
+
+	var tex: ImageTexture = ImageTexture.create_from_image(img)
+	_checkbox_icon_cache[key] = tex
+	return tex
+
 static func create_theme(font_size: int = 16) -> Theme:
 	refresh_system_theme()
 	_ensure_desktop_fonts()
@@ -349,6 +421,17 @@ static func create_theme(font_size: int = 16) -> Theme:
 		th.set_stylebox("pressed", chk_ctrl, sb_check)
 		th.set_stylebox("hover_pressed", chk_ctrl, sb_check)
 		th.set_stylebox("focus", chk_ctrl, sb_check)
+
+	var chk_sz: int = clampi(roundi(float(font_size) * 1.18), 18, 26)
+	var ico_unchecked: ImageTexture = _get_checkbox_icon(false, _resolved_dark, false, chk_sz)
+	var ico_checked: ImageTexture = _get_checkbox_icon(true, _resolved_dark, false, chk_sz)
+	var ico_unchecked_dis: ImageTexture = _get_checkbox_icon(false, _resolved_dark, true, chk_sz)
+	var ico_checked_dis: ImageTexture = _get_checkbox_icon(true, _resolved_dark, true, chk_sz)
+	th.set_icon("unchecked", "CheckBox", ico_unchecked)
+	th.set_icon("checked", "CheckBox", ico_checked)
+	th.set_icon("unchecked_disabled", "CheckBox", ico_unchecked_dis)
+	th.set_icon("checked_disabled", "CheckBox", ico_checked_dis)
+	th.set_constant("h_separation", "CheckBox", 8)
 
 	var sb_input: StyleBoxFlat = CommonStyle.make_flat_stylebox(p["bg_canvas"], p["border"], 1, 11, 10, 6)
 	th.set_stylebox("normal", "LineEdit", sb_input)

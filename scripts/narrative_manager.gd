@@ -12,6 +12,8 @@ static var _re_web_url: RegEx = null
 static var _re_live_call: RegEx = null
 static var _re_live_learn: RegEx = null
 static var _re_live_think: RegEx = null
+static var _re_live_fence_mcp: RegEx = null
+static var _re_live_fence_mcp_open: RegEx = null
 
 static func _ensure_assets() -> void:
 	if _re_bbcode == null:
@@ -585,12 +587,7 @@ static func activate_cached_mode(ui: Dictionary, mode: String) -> void:
 		ui["_feed_render_job"] = rj
 	else:
 		ui.erase("_feed_render_job")
-	if top_sp != null and top_sp.get_parent() == list:
-		list.move_child(top_sp, 0)
-	if stream_box != null and stream_box.get_parent() == list:
-		list.move_child(stream_box, list.get_child_count() - 1)
-	if bot_sp != null and bot_sp.get_parent() == list:
-		list.move_child(bot_sp, list.get_child_count() - 1)
+	_enforce_feed_tail_order(ui)
 	ui["last_user_card"] = null
 	ui["_initial_snap_until_ms"] = Time.get_ticks_msec() + 260
 	smart_scroll(ui)
@@ -621,7 +618,7 @@ static func _find_first_visible_card(ui: Dictionary) -> Control:
 			return c
 	return fallback_card
 
-static func notify_user_scroll(ui: Dictionary) -> void:
+static func notify_user_scroll(ui: Dictionary, scrolled_up: bool = false) -> void:
 	# Мгновенно отменяем начальную автопрокрутку при любом ручном скролле колесом, свайпом или ползунком
 	ui["_initial_snap_until_ms"] = 0
 	var next_gen: int = int(ui.get("_smart_scroll_gen", 0)) + 1
@@ -629,7 +626,16 @@ static func notify_user_scroll(ui: Dictionary) -> void:
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
 	if sc != null and is_instance_valid(sc):
 		sc.set_meta("_mw_scroll_gen", next_gen)
-	ui["_user_scrolling_until_ms"] = Time.get_ticks_msec() + 180
+	ui["_user_scrolling_until_ms"] = Time.get_ticks_msec() + 320
+	if ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
+		var lst: Dictionary = ui["_live_stream_state"] as Dictionary
+		if scrolled_up:
+			lst["auto_scroll"] = false
+		elif sc != null and is_instance_valid(sc):
+			var dist_b: float = maxf(0.0, get_max_scroll(sc) - float(sc.scroll_vertical))
+			var last_pv: int = int(lst.get("last_pinned_v", -1))
+			if dist_b > 28.0 or (last_pv >= 0 and sc.scroll_vertical < last_pv - 2):
+				lst["auto_scroll"] = false
 
 static func capture_visible_scroll_anchor(ui: Dictionary) -> Dictionary:
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
@@ -708,10 +714,18 @@ static func _ensure_sort_children_hook(ui: Dictionary) -> void:
 	sc.gui_input.connect(func(ev: InputEvent):
 		if ev is InputEventMouseButton:
 			var mb: InputEventMouseButton = ev as InputEventMouseButton
-			if mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN or mb.pressed:
-				NarrativeManager.notify_user_scroll(ui)
-		elif ev is InputEventScreenDrag or ev is InputEventScreenTouch or ev is InputEventPanGesture:
-			NarrativeManager.notify_user_scroll(ui)
+			if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+				NarrativeManager.notify_user_scroll(ui, true)
+			elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN or mb.pressed:
+				NarrativeManager.notify_user_scroll(ui, false)
+		elif ev is InputEventScreenDrag:
+			var sd: InputEventScreenDrag = ev as InputEventScreenDrag
+			NarrativeManager.notify_user_scroll(ui, sd.relative.y > 1.0)
+		elif ev is InputEventPanGesture:
+			var pg: InputEventPanGesture = ev as InputEventPanGesture
+			NarrativeManager.notify_user_scroll(ui, pg.delta.y < -0.05)
+		elif ev is InputEventScreenTouch:
+			NarrativeManager.notify_user_scroll(ui, false)
 	)
 	if ui.has("feed_vscrollbar") and ui["feed_vscrollbar"] is VScrollBar:
 		var fvb: VScrollBar = ui["feed_vscrollbar"] as VScrollBar
@@ -1033,6 +1047,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 	var bot_sp: Control = ui.get("feed_bottom_spacer", null) as Control
 	var live_u: Control = ui.get("live_stream_user_wrap", null) as Control
 	var live_a: Control = ui.get("live_stream_wrap", null) as Control
+	var queue_box: Control = ui.get("queue_cards_box", null) as Control
 
 	var cards_box: VBoxContainer = _get_or_create_mode_box(ui, current_mode)
 	ui["_active_cards_mode"] = current_mode
@@ -1044,7 +1059,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 
 	# Чистим только посторонние осиротевшие узлы в корне list (не трогая кэш-контейнеры других режимов)
 	for child in list.get_children():
-		if child == stream_box or child == top_sp or child == bot_sp or child == live_u or child == live_a:
+		if child == stream_box or child == top_sp or child == bot_sp or child == live_u or child == live_a or child == queue_box:
 			continue
 		var is_mode_box: bool = false
 		for b_val in mode_boxes.values():
@@ -1092,10 +1107,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 	ui["last_user_card"] = null
 	if top_sp != null and top_sp.get_parent() == list:
 		list.move_child(top_sp, 0)
-	if stream_box != null and stream_box.get_parent() == list:
-		list.move_child(stream_box, list.get_child_count() - 1)
-	if bot_sp != null and bot_sp.get_parent() == list:
-		list.move_child(bot_sp, list.get_child_count() - 1)
+	_enforce_feed_tail_order(ui)
 
 	ui["_initial_snap_until_ms"] = Time.get_ticks_msec() + 260
 	smart_scroll(ui)
@@ -1291,12 +1303,7 @@ static func append_entry_cards(ui: Dictionary, log_arr: Array, entry_idx: int, c
 	ce["gen"] = int(ui.get("_feed_render_gen", 1))
 	cur_cache[current_mode] = ce
 
-	if top_sp != null and top_sp.get_parent() == list:
-		list.move_child(top_sp, 0)
-	if stream_box != null and stream_box.get_parent() == list:
-		list.move_child(stream_box, list.get_child_count() - 1)
-	if bot_sp != null and bot_sp.get_parent() == list:
-		list.move_child(bot_sp, list.get_child_count() - 1)
+	_enforce_feed_tail_order(ui)
 
 	if not preserve_sc:
 		smart_scroll(ui)
@@ -1651,31 +1658,134 @@ static func scroll_to_bottom(ui: Dictionary) -> void:
 	smart_scroll(ui)
 
 static func clean_live_stream_preview(raw_text: String) -> String:
-	if raw_text.find("<") == -1:
-		return raw_text.strip_edges()
-	var cleaned: String = raw_text
-	if _re_live_call == null:
-		_re_live_call = RegEx.create_from_string("(?s)<mcp_call>.*?</mcp_call>")
-	if _re_live_learn == null:
-		_re_live_learn = RegEx.create_from_string("(?s)<mcp_learn>.*?</mcp_learn>")
-	if _re_live_think == null:
-		_re_live_think = RegEx.create_from_string("(?s)<think>.*?</think>")
-	cleaned = _re_live_call.sub(cleaned, "", true)
-	cleaned = _re_live_learn.sub(cleaned, "", true)
-	cleaned = _re_live_think.sub(cleaned, "", true)
-	var open_call: int = cleaned.find("<mcp_call")
-	if open_call != -1:
-		cleaned = cleaned.substr(0, open_call)
-	var open_learn: int = cleaned.find("<mcp_learn")
-	if open_learn != -1:
-		cleaned = cleaned.substr(0, open_learn)
-	var open_think: int = cleaned.find("<think")
-	if open_think != -1:
-		cleaned = cleaned.substr(0, open_think)
+	if raw_text == "":
+		return ""
+	var cleaned: String = raw_text.replace("\r\n", "\n")
+	if cleaned.find("<") != -1:
+		if _re_live_call == null:
+			_re_live_call = RegEx.create_from_string("(?si)<mcp_call>.*?</mcp_call>")
+		if _re_live_learn == null:
+			_re_live_learn = RegEx.create_from_string("(?si)<mcp_learn>.*?</mcp_learn>")
+		if _re_live_think == null:
+			_re_live_think = RegEx.create_from_string("(?si)<think>.*?</think>")
+		cleaned = _re_live_call.sub(cleaned, "", true)
+		cleaned = _re_live_learn.sub(cleaned, "", true)
+		cleaned = _re_live_think.sub(cleaned, "", true)
+		for open_xml in ["<mcp_call", "<mcp_learn", "<think", "<tool_call"]:
+			var ox: int = cleaned.to_lower().find(open_xml)
+			if ox != -1:
+				cleaned = cleaned.substr(0, ox)
+	if cleaned.find("```") != -1:
+		if _re_live_fence_mcp == null:
+			_re_live_fence_mcp = RegEx.create_from_string("(?si)(?:^|\n)[ \t]*```[ \t]*(?:mcp_call|mcp_learn|tool_call|function_call)[^\n]*\n.*?\n[ \t]*```")
+		if _re_live_fence_mcp_open == null:
+			_re_live_fence_mcp_open = RegEx.create_from_string("(?si)(?:^|\n)[ \t]*```[ \t]*(?:mcp_call|mcp_learn|tool_call|function_call)[\s\S]*$")
+		cleaned = _re_live_fence_mcp.sub(cleaned, "\n", true)
+		cleaned = _re_live_fence_mcp_open.sub(cleaned, "", true)
+	# Убираем на хвосте недописанный маркер кодового блока (`, ``, ```mcp...), чтобы не мелькали обрывки кавычек
+	var last_nl_p: int = cleaned.rfind("\n")
+	var tail_ln_p: String = (cleaned.substr(last_nl_p + 1) if last_nl_p != -1 else cleaned).strip_edges()
+	if tail_ln_p == "`" or tail_ln_p == "``" or tail_ln_p == "```":
+		cleaned = cleaned.substr(0, last_nl_p) if last_nl_p != -1 else ""
+	elif tail_ln_p.begins_with("```"):
+		var tag_low: String = tail_ln_p.substr(3).strip_edges().to_lower()
+		if "mcp_call".begins_with(tag_low) or "mcp_learn".begins_with(tag_low) or "tool_call".begins_with(tag_low):
+			cleaned = cleaned.substr(0, last_nl_p) if last_nl_p != -1 else ""
 	return cleaned.strip_edges()
 
 static func _clean_live_stream_preview(raw_text: String) -> String:
 	return clean_live_stream_preview(raw_text)
+
+static func heal_partial_markdown(raw_text: String) -> String:
+	var txt: String = clean_live_stream_preview(raw_text)
+	if txt == "":
+		return ""
+	# Убираем оборванные служебные теги на самом хвосте
+	for open_tag in ["<tool_call", "<function_call", "[UPDATE_STATE", "[CHOICES"]:
+		var t_idx: int = txt.find(open_tag)
+		if t_idx != -1:
+			var close_ch: String = ">" if open_tag.begins_with("<") else "]"
+			if txt.find(close_ch, t_idx) == -1:
+				txt = txt.substr(0, t_idx)
+	txt = txt.strip_edges()
+	if txt == "":
+		return ""
+
+	# 1. Закрываем незакрытые блоки кода (triple backticks / tildes)
+	var lines: PackedStringArray = txt.split("\n")
+	var in_fence: bool = false
+	var fence_delim: String = "```"
+	var fence_start_line: int = -1
+	for li in range(lines.size()):
+		var tr: String = lines[li].strip_edges()
+		if not in_fence:
+			if tr.begins_with("```") or tr.begins_with("~~~"):
+				in_fence = true
+				fence_delim = "```" if tr.begins_with("```") else "~~~"
+				fence_start_line = li
+		else:
+			if tr.begins_with(fence_delim):
+				in_fence = false
+				fence_start_line = -1
+	if in_fence:
+		# Если открывающий блок кода оказался на самой последней строке без содержимого — убираем пустой огрызок
+		if fence_start_line == lines.size() - 1:
+			lines.remove_at(lines.size() - 1)
+			return "\n".join(lines).strip_edges()
+		return (txt + "\n" + fence_delim).strip_edges()
+
+	# 2. Чиним незакрытый инлайн-код и базовое форматирование в последнем абзаце вне code fence
+	var last_para_idx: int = txt.rfind("\n\n")
+	var prefix_part: String = txt.substr(0, last_para_idx + 2) if last_para_idx != -1 else ""
+	var tail_part: String = txt.substr(last_para_idx + 2) if last_para_idx != -1 else txt
+	# Считаем одинарные обратные кавычки в последнем абзаце
+	var inline_ticks: int = 0
+	var bold_count: int = 0
+	var strike_count: int = 0
+	var i: int = 0
+	var in_code_span: bool = false
+	while i < tail_part.length():
+		var ch: String = tail_part.substr(i, 1)
+		if ch == "\\":
+			i += 2
+			continue
+		if ch == "`":
+			inline_ticks += 1
+			in_code_span = not in_code_span
+			i += 1
+			continue
+		if not in_code_span and i + 1 < tail_part.length():
+			var pair: String = tail_part.substr(i, 2)
+			if pair == "**":
+				bold_count += 1
+				i += 2
+				continue
+			if pair == "~~":
+				strike_count += 1
+				i += 2
+				continue
+		i += 1
+	if inline_ticks % 2 == 1:
+		tail_part += "`"
+	else:
+		if bold_count % 2 == 1:
+			if tail_part.ends_with("*"):
+				tail_part += "*"
+			else:
+				tail_part += "**"
+		if strike_count % 2 == 1:
+			if tail_part.ends_with("~"):
+				tail_part += "~"
+			else:
+				tail_part += "~~"
+	# Убираем оборванную незакрытую Markdown-ссылку вида [текст](https://...
+	var open_link_idx: int = tail_part.rfind("](")
+	if open_link_idx != -1 and tail_part.find(")", open_link_idx + 2) == -1:
+		var open_br_idx: int = tail_part.rfind("[", open_link_idx)
+		if open_br_idx != -1:
+			var link_label: String = tail_part.substr(open_br_idx + 1, open_link_idx - open_br_idx - 1)
+			tail_part = tail_part.substr(0, open_br_idx) + link_label
+	return (prefix_part + tail_part).strip_edges()
 
 static func _has_md_syntax_char(s: String) -> bool:
 	for i in range(s.length()):
@@ -1774,6 +1884,30 @@ static func _reset_live_stream_body(body_box: VBoxContainer, state: Dictionary) 
 	state["active_can_fast_append"] = false
 	state["wait_lbl"] = null
 
+static func _enforce_feed_tail_order(ui: Dictionary) -> void:
+	if not ui.has("messages_list"):
+		return
+	var list: VBoxContainer = ui["messages_list"] as VBoxContainer
+	if list == null or not is_instance_valid(list):
+		return
+	var top_sp: Control = ui.get("feed_top_spacer", null) as Control
+	if top_sp != null and is_instance_valid(top_sp) and top_sp.get_parent() == list:
+		list.move_child(top_sp, 0)
+	for tail_key in ["narrative_box", "live_stream_user_wrap", "live_stream_wrap", "queue_cards_box", "feed_bottom_spacer"]:
+		if ui.has(tail_key):
+			var n_var: Variant = ui[tail_key]
+			if n_var is Node and is_instance_valid(n_var) and (n_var as Node).get_parent() == list:
+				list.move_child(n_var as Node, list.get_child_count() - 1)
+
+static func set_live_stream_visible_for_mode(ui: Dictionary, visible_mode: String) -> void:
+	var stream_mode: String = str(ui.get("live_stream_mode", ""))
+	var should_show: bool = (stream_mode != "" and stream_mode == visible_mode)
+	for k in ["live_stream_user_wrap", "live_stream_wrap"]:
+		if ui.has(k):
+			var n: Variant = ui[k]
+			if n is Control and is_instance_valid(n):
+				(n as Control).visible = should_show
+
 static func clear_live_stream_card(ui: Dictionary) -> void:
 	for k in ["live_stream_user_wrap", "live_stream_wrap"]:
 		if ui.has(k):
@@ -1783,9 +1917,10 @@ static func clear_live_stream_card(ui: Dictionary) -> void:
 			ui.erase(k)
 	ui.erase("live_stream_body")
 	ui.erase("live_stream_status_lbl")
+	ui.erase("live_stream_mode")
 	ui.erase("_live_stream_state")
 
-static func begin_live_stream_card(ui: Dictionary, user_text: String, status_text: String, current_mode: String, current_font_size: int) -> void:
+static func begin_live_stream_card(ui: Dictionary, user_text: String, status_text: String, current_mode: String, current_font_size: int, visible_mode: String = "") -> void:
 	ui.erase("_prepend_lock")
 	clear_live_stream_card(ui)
 	if not ui.has("messages_list"):
@@ -1795,7 +1930,8 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 		ui["narrative_box"].clear()
 		ui["narrative_box"].visible = false
 	var pal: Dictionary = ThemeManager.get_palette()
-	var bot_sp: Control = ui.get("feed_bottom_spacer", null) as Control
+	var show_now: bool = (visible_mode == "" or visible_mode == current_mode)
+	ui["live_stream_mode"] = current_mode
 
 	var user_wrap: MarginContainer = null
 	if user_text.strip_edges() != "":
@@ -1808,6 +1944,7 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 		user_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		user_wrap.add_theme_constant_override("margin_left", 18)
 		user_wrap.add_theme_constant_override("margin_right", 0)
+		user_wrap.visible = show_now
 		user_wrap.add_child(u_panel)
 		list.add_child(user_wrap)
 		ui["live_stream_user_wrap"] = user_wrap
@@ -1825,7 +1962,7 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 	var hdr_row: HBoxContainer = HBoxContainer.new()
 	hdr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr_row.add_theme_constant_override("separation", 8)
-	var hdr_bb: String = ChatStyle.format_assistant_header(current_font_size).strip_edges()
+	var hdr_bb: String = ("[color=%s][b]🎭 Мастер[/b][/color]" % ("#c084fc" if ThemeManager.is_dark() else "#7c3aed")) if current_mode == "game" else ChatStyle.format_assistant_header(current_font_size).strip_edges()
 	var hdr_rtl: RichTextLabel = _make_rich_label(hdr_bb, current_font_size)
 	hdr_rtl.autowrap_mode = TextServer.AUTOWRAP_OFF
 	hdr_rtl.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
@@ -1846,7 +1983,7 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 	body_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body_box.add_theme_constant_override("separation", 6)
 	var wait_lbl: Label = Label.new()
-	wait_lbl.text = "⏳ Формирую ответ..."
+	wait_lbl.text = "⏳ Мастер готовит сцену..." if current_mode == "game" else "⏳ Формирую ответ..."
 	wait_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	wait_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.90))))
 	body_box.add_child(wait_lbl)
@@ -1857,11 +1994,9 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 	asst_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	asst_wrap.add_theme_constant_override("margin_left", 0)
 	asst_wrap.add_theme_constant_override("margin_right", 0)
+	asst_wrap.visible = show_now
 	asst_wrap.add_child(asst_panel)
 	list.add_child(asst_wrap)
-
-	if bot_sp != null and bot_sp.get_parent() == list:
-		list.move_child(bot_sp, list.get_child_count() - 1)
 
 	ui["live_stream_wrap"] = asst_wrap
 	ui["live_stream_body"] = body_box
@@ -1878,17 +2013,289 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 		"wait_lbl": wait_lbl,
 		"auto_scroll": true
 	}
-	ui["last_user_card"] = user_wrap if user_wrap != null else asst_wrap
-	smart_scroll(ui)
+	_enforce_feed_tail_order(ui)
+	if show_now:
+		ui["last_user_card"] = user_wrap if user_wrap != null else asst_wrap
+		smart_scroll(ui)
+
+static func clear_queued_placeholders(ui: Dictionary) -> void:
+	if ui.has("queue_cards_box"):
+		var qb: Variant = ui["queue_cards_box"]
+		if qb is Node and is_instance_valid(qb):
+			(qb as Node).queue_free()
+		ui.erase("queue_cards_box")
+
+static func render_queued_placeholders(
+	ui: Dictionary,
+	queue_items: Array,
+	current_mode: String,
+	active_gen_mode: String,
+	current_font_size: int,
+	on_interrupt: Callable,
+	on_remove: Callable,
+	interrupting_id: String = ""
+) -> void:
+	if not ui.has("messages_list"):
+		return
+	var list: VBoxContainer = ui["messages_list"] as VBoxContainer
+	if list == null or not is_instance_valid(list):
+		return
+
+	var matching: Array[Dictionary] = []
+	for gi in range(queue_items.size()):
+		var raw_it: Variant = queue_items[gi]
+		if raw_it is Dictionary and str((raw_it as Dictionary).get("mode", "")) == current_mode:
+			var copy_it: Dictionary = (raw_it as Dictionary).duplicate()
+			copy_it["_global_pos"] = gi + 1
+			matching.append(copy_it)
+
+	if matching.is_empty():
+		clear_queued_placeholders(ui)
+		return
+
+	var q_box: VBoxContainer = null
+	if ui.has("queue_cards_box") and ui["queue_cards_box"] is VBoxContainer and is_instance_valid(ui["queue_cards_box"]):
+		q_box = ui["queue_cards_box"] as VBoxContainer
+		for ch in q_box.get_children():
+			q_box.remove_child(ch)
+			ch.queue_free()
+	else:
+		q_box = VBoxContainer.new()
+		q_box.name = "QueueCardsBox"
+		q_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		q_box.add_theme_constant_override("separation", 8)
+		list.add_child(q_box)
+		ui["queue_cards_box"] = q_box
+
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var badge_fs: int = maxi(12, int(roundf(float(current_font_size) * 0.82)))
+	var btn_fs: int = maxi(12, int(roundf(float(current_font_size) * 0.84)))
+
+	for item in matching:
+		var item_id: String = str(item.get("id", ""))
+		var g_pos: int = int(item.get("_global_pos", 1))
+		var item_text: String = str(item.get("text", ""))
+		var target_kind: String = str(item.get("target_kind", current_mode))
+		var item_no_ctx: bool = bool(item.get("no_context", false))
+		var item_tmp_ctx: bool = bool(item.get("temp_context", false))
+		var is_steering_now: bool = (interrupting_id != "" and interrupting_id == item_id)
+
+		# 1. Запланированный запрос пользователя
+		var u_panel: PanelContainer = PanelContainer.new()
+		u_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var u_sb: StyleBoxFlat = _make_message_card_style(true)
+		u_sb.bg_color = Color(u_sb.bg_color.r, u_sb.bg_color.g, u_sb.bg_color.b, 0.78)
+		u_sb.border_color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.42)
+		u_panel.add_theme_stylebox_override("panel", u_sb)
+
+		var u_vbox: VBoxContainer = VBoxContainer.new()
+		u_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		u_vbox.add_theme_constant_override("separation", 4)
+
+		var u_hdr: HBoxContainer = HBoxContainer.new()
+		u_hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var u_tag_parts: PackedStringArray = PackedStringArray(["⏳ В очереди #%d" % g_pos])
+		if item_no_ctx:
+			u_tag_parts.append("🧹 без контекста")
+		elif item_tmp_ctx:
+			u_tag_parts.append("🧪 временный")
+		var u_badge: Label = Label.new()
+		u_badge.text = " · ".join(u_tag_parts)
+		u_badge.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		u_badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		u_badge.add_theme_color_override("font_color", pal["accent"])
+		u_badge.add_theme_font_size_override("font_size", badge_fs)
+		u_hdr.add_child(u_badge)
+		u_vbox.add_child(u_hdr)
+
+		var u_bb: String = GameStyle.format_player_action(item_text, current_font_size).strip_edges() if current_mode == "game" else ("[color=%s][b]Вы:[/b][/color] %s" % ["#38bdf8" if dark else "#1d4ed8", CommonStyle.linkify_user_bbcode(item_text)])
+		u_vbox.add_child(_make_rich_label(u_bb, current_font_size))
+		u_panel.add_child(u_vbox)
+
+		var u_wrap: MarginContainer = MarginContainer.new()
+		u_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		u_wrap.add_theme_constant_override("margin_left", 18)
+		u_wrap.add_theme_constant_override("margin_right", 0)
+		u_wrap.add_child(u_panel)
+		q_box.add_child(u_wrap)
+
+		# 2. Плейсхолдер ответа ИИ / Мастера с кнопками «⚡ Вклиниться» и «✕ Убрать»
+		var a_panel: PanelContainer = PanelContainer.new()
+		a_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var a_sb: StyleBoxFlat = _make_message_card_style(false)
+		a_sb.bg_color = Color(pal["bg_subtle"].r, pal["bg_subtle"].g, pal["bg_subtle"].b, 0.72 if dark else 0.88)
+		a_sb.border_color = Color(pal["border"].r, pal["border"].g, pal["border"].b, 0.85)
+		a_panel.add_theme_stylebox_override("panel", a_sb)
+
+		var a_vbox: VBoxContainer = VBoxContainer.new()
+		a_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		a_vbox.add_theme_constant_override("separation", 6)
+
+		var a_hdr: HBoxContainer = HBoxContainer.new()
+		a_hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		a_hdr.add_theme_constant_override("separation", 8)
+		var role_bb: String = ChatStyle.format_assistant_header(current_font_size).strip_edges()
+		if target_kind == "sandbox_new" or target_kind == "sandbox_edit":
+			role_bb = "[color=%s][b]🎮 Песочница[/b][/color]" % ("#34d399" if dark else "#059669")
+		elif current_mode == "game":
+			role_bb = "[color=%s][b]🎭 Мастер[/b][/color]" % ("#c084fc" if dark else "#7c3aed")
+		var r_rtl: RichTextLabel = _make_rich_label(role_bb, current_font_size)
+		r_rtl.autowrap_mode = TextServer.AUTOWRAP_OFF
+		r_rtl.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		a_hdr.add_child(r_rtl)
+
+		var q_st: Label = Label.new()
+		q_st.text = "⚡ Перехватываю генерацию..." if is_steering_now else ("⏳ Ответ в очереди (#%d)" % g_pos)
+		q_st.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		q_st.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		q_st.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		q_st.add_theme_color_override("font_color", pal["accent"] if is_steering_now else pal["text_muted"])
+		q_st.add_theme_font_size_override("font_size", badge_fs)
+		a_hdr.add_child(q_st)
+		a_vbox.add_child(a_hdr)
+
+		var info_lbl: Label = Label.new()
+		var cross_note: String = ""
+		if active_gen_mode != "" and active_gen_mode != current_mode:
+			var other_name: String = "Чате" if active_gen_mode == "chat" else "Игре"
+			cross_note = " — сейчас выполняется запрос в %s" % other_name
+		info_lbl.text = "⚡ Останавливаем текущий ответ и запускаем этот запрос..." if is_steering_now else ("⏳ Запрос запланирован (позиция #%d в общей очереди%s)." % [g_pos, cross_note])
+		info_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		info_lbl.add_theme_color_override("font_color", pal["text_muted"])
+		info_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.88))))
+		a_vbox.add_child(info_lbl)
+
+		var act_row: HFlowContainer = HFlowContainer.new()
+		act_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		act_row.add_theme_constant_override("h_separation", 8)
+		act_row.add_theme_constant_override("v_separation", 6)
+
+		var steer_btn: Button = Button.new()
+		steer_btn.text = "⚡ Вклиниться"
+		steer_btn.tooltip_text = "Остановить текущий ответ (сохранив написанное в контекст) и сразу выполнить этот запрос"
+		steer_btn.disabled = is_steering_now
+		steer_btn.custom_minimum_size = Vector2(0, 28)
+		steer_btn.add_theme_font_size_override("font_size", btn_fs)
+		_apply_compact_action_btn_style(steer_btn, pal, 10, 4)
+		var st_sb: StyleBoxFlat = steer_btn.get_theme_stylebox("normal").duplicate() as StyleBoxFlat
+		st_sb.bg_color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.16 if dark else 0.12)
+		st_sb.border_color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.55)
+		steer_btn.add_theme_stylebox_override("normal", st_sb)
+		steer_btn.add_theme_color_override("font_color", pal["accent"])
+		var cap_id: String = item_id
+		steer_btn.pressed.connect(func():
+			if on_interrupt.is_valid():
+				on_interrupt.call(cap_id)
+		)
+		act_row.add_child(steer_btn)
+
+		var rem_btn: Button = Button.new()
+		rem_btn.text = "✕ Убрать"
+		rem_btn.tooltip_text = "Удалить этот запрос из очереди"
+		rem_btn.disabled = is_steering_now
+		rem_btn.custom_minimum_size = Vector2(0, 28)
+		rem_btn.add_theme_font_size_override("font_size", btn_fs)
+		_apply_compact_action_btn_style(rem_btn, pal, 10, 4)
+		rem_btn.pressed.connect(func():
+			if on_remove.is_valid():
+				on_remove.call(cap_id)
+		)
+		act_row.add_child(rem_btn)
+
+		a_vbox.add_child(act_row)
+		a_panel.add_child(a_vbox)
+
+		var a_wrap: MarginContainer = MarginContainer.new()
+		a_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		a_wrap.add_theme_constant_override("margin_left", 0)
+		a_wrap.add_theme_constant_override("margin_right", 0)
+		a_wrap.add_child(a_panel)
+		q_box.add_child(a_wrap)
+
+	_enforce_feed_tail_order(ui)
+
+static func reset_live_stream_body_for_next_step(ui: Dictionary, status_text: String, current_font_size: int) -> void:
+	if ui.has("live_stream_status_lbl") and ui["live_stream_status_lbl"] is Label and is_instance_valid(ui["live_stream_status_lbl"]):
+		var st_l: Label = ui["live_stream_status_lbl"] as Label
+		st_l.text = status_text
+		st_l.visible = status_text.strip_edges() != ""
+	if not ui.has("live_stream_body"):
+		return
+	var body_var: Variant = ui["live_stream_body"]
+	if not (body_var is VBoxContainer) or not is_instance_valid(body_var):
+		return
+	var body_box: VBoxContainer = body_var as VBoxContainer
+	var st: Dictionary = ui.get("_live_stream_state", {}) as Dictionary
+	var keep_auto: bool = bool(st.get("auto_scroll", true))
+	_reset_live_stream_body(body_box, st)
+	st["auto_scroll"] = keep_auto
+	var pal: Dictionary = ThemeManager.get_palette()
+	var wait_lbl: Label = Label.new()
+	wait_lbl.text = status_text if status_text.strip_edges() != "" else "⏳ Формирую ответ..."
+	wait_lbl.add_theme_color_override("font_color", pal["text_muted"])
+	wait_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.90))))
+	body_box.add_child(wait_lbl)
+	st["wait_lbl"] = wait_lbl
+	ui["_live_stream_state"] = st
+
+static func _heal_live_inline_md(s: String) -> String:
+	if s == "":
+		return ""
+	var out: String = s
+	var ticks: int = 0
+	var bolds: int = 0
+	var strikes: int = 0
+	var in_code: bool = false
+	var i: int = 0
+	while i < out.length():
+		var ch: String = out.substr(i, 1)
+		if ch == "\\":
+			i += 2
+			continue
+		if ch == "`":
+			ticks += 1
+			in_code = not in_code
+			i += 1
+			continue
+		if not in_code and i + 1 < out.length():
+			var p: String = out.substr(i, 2)
+			if p == "**":
+				bolds += 1
+				i += 2
+				continue
+			if p == "~~":
+				strikes += 1
+				i += 2
+				continue
+		i += 1
+	if ticks % 2 == 1:
+		out += "`"
+	else:
+		if bolds % 2 == 1:
+			out += "*" if out.ends_with("*") else "**"
+		if strikes % 2 == 1:
+			out += "~" if out.ends_with("~") else "~~"
+	return out
 
 static func pin_live_stream_bottom_if_needed(ui: Dictionary) -> void:
 	if not ui.has("_live_stream_state") or not ui.has("messages_scroll"):
 		return
+	if Time.get_ticks_msec() < int(ui.get("_user_scrolling_until_ms", 0)):
+		return
 	var st_var: Variant = ui["_live_stream_state"]
-	if not (st_var is Dictionary) or not bool((st_var as Dictionary).get("auto_scroll", false)):
+	if not (st_var is Dictionary):
+		return
+	var st: Dictionary = st_var as Dictionary
+	if not bool(st.get("auto_scroll", false)):
 		return
 	var sc: ScrollContainer = ui["messages_scroll"] as ScrollContainer
 	if sc == null or not is_instance_valid(sc) or not sc.visible:
+		return
+	# Если пользователь сам прокрутил ленту вверх (колёсиком, пальцем или ползунком) — немедленно отпускаем скролл
+	var last_pv: int = int(st.get("last_pinned_v", -1))
+	if last_pv >= 0 and sc.scroll_vertical < last_pv - 3:
+		st["auto_scroll"] = false
 		return
 	var max_sc: float = get_max_scroll(sc)
 	if max_sc > float(sc.scroll_vertical) + 2.0:
@@ -1898,6 +2305,7 @@ static func pin_live_stream_bottom_if_needed(ui: Dictionary) -> void:
 			sc.scroll_vertical = target_v
 		else:
 			sc.scroll_vertical = int(roundf(lerpf(float(sc.scroll_vertical), max_sc, 0.45)))
+	st["last_pinned_v"] = sc.scroll_vertical
 
 static func update_live_stream_card(ui: Dictionary, raw_text: String, status_text: String, current_font_size: int, on_copy_text: Callable = Callable(), pre_cleaned: bool = false) -> void:
 	ui.erase("_prepend_lock")
@@ -1940,10 +2348,11 @@ static func update_live_stream_card(ui: Dictionary, raw_text: String, status_tex
 		var sc_chk: ScrollContainer = ui["messages_scroll"] as ScrollContainer
 		if sc_chk != null and is_instance_valid(sc_chk) and sc_chk.visible:
 			var dist_b: float = maxf(0.0, get_max_scroll(sc_chk) - float(sc_chk.scroll_vertical))
-			if dist_b <= 96.0:
-				state["auto_scroll"] = true
-			elif dist_b > 140.0:
+			var user_busy: bool = Time.get_ticks_msec() < int(ui.get("_user_scrolling_until_ms", 0))
+			if dist_b > 32.0:
 				state["auto_scroll"] = false
+			elif not user_busy and dist_b <= 18.0:
+				state["auto_scroll"] = true
 
 	var w_lbl_v: Variant = state.get("wait_lbl", null)
 	if w_lbl_v is Node and is_instance_valid(w_lbl_v):
@@ -1986,12 +2395,21 @@ static func update_live_stream_card(ui: Dictionary, raw_text: String, status_tex
 						break
 					var nl_after: int = preview.find("\n", cf + 4)
 					if nl_after == -1:
+						var rest_after: String = preview.substr(cf + 4)
+						if rest_after.strip_edges() != "":
+							# Модель забыла перенос строки после закрывающих ``` (например ```Текст)
+							close_idx = cf
+							close_end = cf + 4
 						break
-					if preview.substr(cf + 4, nl_after - (cf + 4)).strip_edges() == "":
+					var after_seg: String = preview.substr(cf + 4, nl_after - (cf + 4)).strip_edges()
+					if after_seg == "":
 						close_idx = cf
 						close_end = nl_after + 1
 						break
-					search_from = cf + 4
+					# Закрывающий ``` склеен с продолжением текста на той же строке
+					close_idx = cf
+					close_end = cf + 4
+					break
 			if close_idx != -1:
 				var final_code: String = preview.substr(pos, close_idx - pos)
 				var c_info: Dictionary = state.get("active_code_info", {}) as Dictionary
@@ -2076,12 +2494,18 @@ static func update_live_stream_card(ui: Dictionary, raw_text: String, status_tex
 			state["active_raw"] = tail
 	else:
 		var pending_fence: int = -1
-		if tail.begins_with("```"):
+		if tail.begins_with("```") or tail == "`" or tail == "``":
 			pending_fence = 0
 		else:
 			var pf: int = tail.find("\n```")
 			if pf != -1:
 				pending_fence = pf
+			else:
+				var last_nl_t: int = tail.rfind("\n")
+				if last_nl_t != -1:
+					var last_ln_t: String = tail.substr(last_nl_t + 1).strip_edges()
+					if last_ln_t == "`" or last_ln_t == "``":
+						pending_fence = last_nl_t
 		var render_tail: String = (tail.substr(0, pending_fence) if pending_fence != -1 else tail).strip_edges(true, false)
 		if render_tail != "":
 			var prev_prose: String = str(state.get("active_raw", ""))
@@ -2100,11 +2524,11 @@ static func update_live_stream_card(ui: Dictionary, raw_text: String, status_tex
 						a_rtl.append_text(d_txt)
 						state["active_raw"] = render_tail
 					else:
-						a_rtl.text = CommonStyle.markdown_to_bbcode(render_tail, current_font_size)
+						a_rtl.text = CommonStyle.markdown_to_bbcode(_heal_live_inline_md(render_tail), current_font_size)
 						state["active_raw"] = render_tail
 						state["active_can_fast_append"] = _can_fast_append_prose(render_tail)
 				else:
-					a_rtl.text = CommonStyle.markdown_to_bbcode(render_tail, current_font_size)
+					a_rtl.text = CommonStyle.markdown_to_bbcode(_heal_live_inline_md(render_tail), current_font_size)
 					state["active_raw"] = render_tail
 					state["active_can_fast_append"] = _can_fast_append_prose(render_tail)
 

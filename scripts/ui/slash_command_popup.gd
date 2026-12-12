@@ -225,11 +225,12 @@ func _rebuild_rows() -> void:
 		hbox.add_child(desc_lbl)
 
 		var tag_lbl: Label = Label.new()
+		var agent_mark: String = " 🤖" if bool(item.get("allow_agent", false)) else ""
 		if is_custom:
-			tag_lbl.text = "Терминал" if in_term else "Shell"
+			tag_lbl.text = ("Терминал" if in_term else "Shell") + agent_mark
 			tag_lbl.add_theme_color_override("font_color", Color("#f59e0b") if in_term else Color("#22c55e"))
 		else:
-			tag_lbl.text = str(item.get("category", "Встроенная"))
+			tag_lbl.text = str(item.get("category", "Встроенная")) + agent_mark
 			tag_lbl.add_theme_color_override("font_color", pal["text_muted"])
 		tag_lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-4, 10))
 		tag_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER

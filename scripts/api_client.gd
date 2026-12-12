@@ -22,6 +22,7 @@ signal thinking_token_received(delta: String)
 signal stream_status_changed(status_text: String, elapsed_sec: float, token_count: int)
 signal stream_finished(narrative: String, thinking: String, stats: Dictionary)
 signal stream_error(error_message: String)
+signal stream_canceled(partial_narrative: String, partial_thinking: String, stats: Dictionary)
 signal model_context_limit_updated(limit_tokens: int)
 signal model_reasoning_capability_updated(capability: String, reason: String)
 
@@ -40,7 +41,11 @@ var _last_partial_narrative: String = ""
 var _last_partial_thinking: String = ""
 var _stream_partial_emitted: bool = false
 var _cancel_requested: bool = false
+var _has_active_request: bool = false
 var _active_stream_client: HTTPClient = null
+
+func is_stream_active() -> bool:
+	return _has_active_request or _active_stream_client != null
 
 func cancel_active_stream() -> void:
 	_cancel_requested = true
@@ -718,13 +723,15 @@ func _parse_url(url: String) -> Dictionary:
 		port = 11434
 	return {"is_ssl": is_ssl, "host": host, "port": port, "path_prefix": path_prefix, "query": query_str}
 
-func _connect_client(tree: SceneTree, u: Dictionary) -> Dictionary:
+func _connect_client(tree: SceneTree, u: Dictionary, check_cancel: bool = false) -> Dictionary:
 	var hosts_to_try: Array[String] = [str(u["host"])]
 	if str(u["host"]).to_lower() == "localhost":
 		hosts_to_try.append("127.0.0.1")
 	var port_i: int = int(u["port"])
 	var last_err_msg: String = "Сбой соединения с %s:%d" % [str(u["host"]), port_i]
 	for h_idx in range(hosts_to_try.size()):
+		if check_cancel and _cancel_requested:
+			return {"client": null, "error": "", "canceled": true}
 		var try_host: String = hosts_to_try[h_idx]
 		var client: HTTPClient = HTTPClient.new()
 		var err: int = client.connect_to_host(try_host, port_i, _get_tls_options(u))
@@ -735,12 +742,18 @@ func _connect_client(tree: SceneTree, u: Dictionary) -> Dictionary:
 		var conn_start: int = Time.get_ticks_msec()
 		var try_timeout: float = 4.0 if (h_idx == 0 and hosts_to_try.size() > 1) else CONNECTION_TIMEOUT_SEC
 		while client.get_status() == HTTPClient.STATUS_CONNECTING or client.get_status() == HTTPClient.STATUS_RESOLVING:
+			if check_cancel and _cancel_requested:
+				client.close()
+				return {"client": null, "error": "", "canceled": true}
 			client.poll()
 			if (Time.get_ticks_msec() - conn_start) / 1000.0 > try_timeout:
 				client.close()
 				last_err_msg = "Таймаут соединения с %s:%d" % [try_host, port_i]
 				break
 			await tree.process_frame
+		if check_cancel and _cancel_requested:
+			client.close()
+			return {"client": null, "error": "", "canceled": true}
 		if client.get_status() == HTTPClient.STATUS_CONNECTED:
 			return {"client": client, "error": ""}
 		last_err_msg = "Сбой соединения с %s:%d (Статус %d)" % [try_host, port_i, client.get_status()]
@@ -1114,11 +1127,21 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 		state["usage_exact"] = true
 
 func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_json: bool = true) -> void:
+	_cancel_requested = false
+	_has_active_request = true
+	var req_start_ms: int = Time.get_ticks_msec()
 	var req_fast_mode: bool = fast_mode
 	var active_prov: String = detect_provider()
 	var u: Dictionary = _parse_url(base_url)
-	var conn_res: Dictionary = await _connect_client(tree, u)
+	var conn_res: Dictionary = await _connect_client(tree, u, true)
+	if bool(conn_res.get("canceled", false)) or _cancel_requested:
+		var c_cl: Variant = conn_res.get("client", null)
+		if c_cl is HTTPClient:
+			(c_cl as HTTPClient).close()
+		_emit_stream_canceled({}, req_fast_mode, req_start_ms, messages)
+		return
 	if conn_res.get("client", null) == null:
+		_has_active_request = false
 		stream_error.emit(str(conn_res.get("error", "Сбой соединения")))
 		return
 	var client: HTTPClient = conn_res["client"] as HTTPClient
@@ -1238,13 +1261,17 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 					payload_dict["think"] = false
 					payload_dict["chat_template_kwargs"] = {"enable_thinking": false}
 
+	if _cancel_requested:
+		client.close()
+		_emit_stream_canceled({}, req_fast_mode, req_start_ms, effective_msgs)
+		return
 	err = client.request(HTTPClient.METHOD_POST, endpoint, _get_headers(active_prov), JSON.stringify(payload_dict))
 	if err != OK:
+		_has_active_request = false
 		stream_error.emit("Ошибка запроса на %s (код %d)" % [_mask_endpoint(endpoint), err])
 		client.close()
 		return
 
-	_cancel_requested = false
 	_active_stream_client = client
 	var req_timeout: float = get_effective_request_timeout(u)
 	var start_time: int = Time.get_ticks_msec()
@@ -1252,13 +1279,14 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	while client.get_status() == HTTPClient.STATUS_REQUESTING:
 		if _cancel_requested:
 			client.close()
-			_active_stream_client = null
-			stream_error.emit("Генерация остановлена пользователем (/stop).")
+			_emit_stream_canceled({}, req_fast_mode, start_time, effective_msgs)
 			return
 		client.poll()
 		var now_r: int = Time.get_ticks_msec()
 		var elapsed: float = (now_r - start_time) / 1000.0
 		if elapsed > req_timeout:
+			_has_active_request = false
+			_active_stream_client = null
 			stream_error.emit("Таймаут ответа сервера (%.0fs). Увеличьте таймаут в «🔌 Провайдеры» или настройках." % req_timeout)
 			client.close()
 			return
@@ -1267,6 +1295,11 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			var wait_text: String = "⏳ Ожидание ответа..." if not is_game else "⏳ Ожидание мастера..."
 			stream_status_changed.emit(wait_text, elapsed, 0)
 		await tree.process_frame
+
+	if _cancel_requested:
+		client.close()
+		_emit_stream_canceled({}, req_fast_mode, start_time, effective_msgs)
+		return
 
 	var response_code: int = client.get_response_code()
 	if response_code >= 400:
@@ -1285,6 +1318,8 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			clean_err += "\n💡 Подсказка: бесплатный пул Pollinations AI без ключа разрешает 1 ответ в 45 секунд с одного IP. Подождите ~45 сек или добавьте бесплатный ключ БЕЗ карты (Groq / OpenRouter / Google Gemini) в «🔌 Провайдеры»."
 		elif is_llm7_host and (response_code == 429 or response_code == 402):
 			clean_err += "\n💡 Подсказка: анонимный пул LLM7 AI перегружен или требует пополнения баланса (https://dash.llm7.io/#/billing). Переключитесь на Pollinations AI (openai-fast, без ключа) или добавьте бесплатный ключ БЕЗ карты в Groq / OpenRouter / Google Gemini."
+		_has_active_request = false
+		_active_stream_client = null
 		stream_error.emit("HTTP %d от %s: %s" % [response_code, _mask_endpoint(endpoint), clean_err])
 		return
 
@@ -1310,8 +1345,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	while client.get_status() == HTTPClient.STATUS_BODY:
 		if _cancel_requested:
 			client.close()
-			_active_stream_client = null
-			stream_error.emit("Генерация остановлена пользователем (/stop).")
+			_emit_stream_canceled(state, req_fast_mode, start_time, effective_msgs)
 			return
 		var frame_start_ms: int = Time.get_ticks_msec()
 		var reads_this_frame: int = 0
@@ -1391,6 +1425,9 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	client.close()
 	if _active_stream_client == client:
 		_active_stream_client = null
+	if _cancel_requested:
+		_emit_stream_canceled(state, req_fast_mode, start_time, effective_msgs)
+		return
 	if (end_status == HTTPClient.STATUS_CONNECTION_ERROR or end_status == HTTPClient.STATUS_TLS_HANDSHAKE_ERROR or end_status == HTTPClient.STATUS_CANT_CONNECT) and (str(state["narrative_text"]).strip_edges() != "" or str(state["thinking_text"]).strip_edges() != ""):
 		_emit_partial_and_error(state, req_fast_mode, is_game, start_time, effective_msgs, "Соединение с сервером прервано до завершения ответа (статус %d)." % end_status)
 		return
@@ -1414,6 +1451,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		if parsed_fb is Dictionary:
 			var json_fb: Dictionary = parsed_fb
 			if json_fb.has("error"):
+				_has_active_request = false
 				stream_error.emit("Ошибка API: " + str(json_fb["error"]))
 				return
 			var extracted: String = str(_extract_delta(json_fb).get("c", ""))
@@ -1529,6 +1567,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		"prompt_tokens": int(state["prompt_tokens"]),
 		"usage_exact": bool(state["usage_exact"])
 	}
+	_has_active_request = false
 	_last_partial_narrative = narrative_str.strip_edges()
 	_last_partial_thinking = thinking_str
 	if not is_game and _last_partial_narrative == "" and _last_partial_thinking.strip_edges() == "":
@@ -1569,7 +1608,47 @@ static func _decode_utf8_stream_chunk(chunk: PackedByteArray, carry: PackedByteA
 	var rem_bytes: PackedByteArray = combined.slice(cut, total)
 	return {"text": ready_bytes.get_string_from_utf8() if ready_bytes.size() > 0 else "", "carry": rem_bytes}
 
+func _emit_stream_canceled(state: Dictionary, req_fast_mode: bool, start_time: int, effective_msgs: Array) -> void:
+	_cancel_requested = false
+	_has_active_request = false
+	_active_stream_client = null
+	var raw_n: String = str(state.get("narrative_text", ""))
+	var part_t: String = str(state.get("thinking_text", "")).strip_edges()
+	var part_n: String = LLMJsonParser.strip_think_tag(raw_n)
+	# Если поток остановлен прямо внутри незакрытого тега <think>...</think>
+	var open_th_idx: int = part_n.to_lower().find("<think>")
+	if open_th_idx != -1:
+		var tail_th: String = part_n.substr(open_th_idx + 7).strip_edges()
+		if not req_fast_mode and tail_th != "":
+			part_t = (part_t + ("\n" if part_t != "" else "") + tail_th).strip_edges()
+		part_n = part_n.substr(0, open_th_idx)
+	part_n = part_n.strip_edges()
+	if part_t == "" and not req_fast_mode:
+		part_t = LLMJsonParser.extract_think_tag(raw_n).strip_edges()
+	_last_partial_narrative = part_n
+	_last_partial_thinking = part_t
+	var elapsed_s: float = maxf(0.1, float(Time.get_ticks_msec() - start_time) / 1000.0)
+	var c_tok: int = maxi(int(state.get("content_tokens", 0)), estimate_tokens(part_n) if part_n != "" else 0)
+	var t_tok: int = maxi(int(state.get("thinking_tokens", 0)), estimate_tokens(part_t) if part_t != "" else 0)
+	var p_tok: int = int(state.get("prompt_tokens", 0))
+	if p_tok <= 0:
+		p_tok = estimate_messages_tokens(effective_msgs)
+	var st_d: Dictionary = {
+		"content_tokens": c_tok,
+		"content_time": elapsed_s,
+		"thinking_tokens": t_tok,
+		"thinking_time": 0.0,
+		"total_tokens": c_tok + t_tok,
+		"total_time": elapsed_s,
+		"prompt_tokens": p_tok,
+		"usage_exact": false,
+		"canceled_by_user": true
+	}
+	stream_canceled.emit(part_n, part_t, st_d)
+
 func _emit_partial_and_error(state: Dictionary, req_fast_mode: bool, is_game: bool, start_time: int, effective_msgs: Array, err_msg: String) -> void:
+	_has_active_request = false
+	_active_stream_client = null
 	var part_n: String = LLMJsonParser.strip_think_tag(str(state.get("narrative_text", ""))).strip_edges()
 	var part_t: String = str(state.get("thinking_text", "")).strip_edges()
 	if part_t == "" and not req_fast_mode:

@@ -829,6 +829,98 @@ func _parse_rpc_body(raw_text: String, content_type: String, expected_id: int) -
 					return d
 	return {}
 
+static func _is_local_or_lan_host(host: String) -> bool:
+	var h: String = host.strip_edges().to_lower()
+	return h == "localhost" or h == "127.0.0.1" or h == "::1" or h.begins_with("192.168.") or h.begins_with("10.") or h.begins_with("172.") or h.ends_with(".local")
+
+static func _parse_http_url(raw_url: String) -> Dictionary:
+	var s: String = raw_url.strip_edges()
+	var is_ssl: bool = s.begins_with("https://")
+	var rest: String = s.substr(8) if is_ssl else (s.substr(7) if s.begins_with("http://") else s)
+	var slash_i: int = rest.find("/")
+	var host_port: String = rest.substr(0, slash_i) if slash_i != -1 else rest
+	var path_s: String = rest.substr(slash_i) if slash_i != -1 else "/"
+	var host_s: String = host_port
+	var port_i: int = 443 if is_ssl else 80
+	var colon_i: int = host_port.rfind(":")
+	if colon_i != -1 and host_port.find("]") < colon_i:
+		host_s = host_port.substr(0, colon_i)
+		var p_str: String = host_port.substr(colon_i + 1)
+		if p_str.is_valid_int():
+			port_i = int(p_str)
+	return {"is_ssl": is_ssl, "host": host_s, "port": port_i, "path": path_s}
+
+func _send_rpc_via_httpclient(tree: SceneTree, clean_url: String, headers: PackedStringArray, body_str: String, unsafe_tls: bool = false) -> Dictionary:
+	var u: Dictionary = _parse_http_url(clean_url)
+	var host_s: String = str(u.get("host", ""))
+	var port_i: int = int(u.get("port", 443))
+	var path_s: String = str(u.get("path", "/"))
+	var is_ssl: bool = bool(u.get("is_ssl", false))
+	if host_s == "":
+		return {"ok": false, "result": HTTPRequest.RESULT_CANT_RESOLVE, "status": 0, "headers": PackedStringArray(), "body": PackedByteArray()}
+
+	var client: HTTPClient = HTTPClient.new()
+	var tls_opt: TLSOptions = null
+	if is_ssl:
+		tls_opt = TLSOptions.client_unsafe() if (unsafe_tls or _is_local_or_lan_host(host_s)) else TLSOptions.client()
+	var err: int = client.connect_to_host(host_s, port_i, tls_opt)
+	if err != OK:
+		client.close()
+		return {"ok": false, "result": HTTPRequest.RESULT_CANT_CONNECT, "status": 0, "headers": PackedStringArray(), "body": PackedByteArray()}
+
+	var t0: int = Time.get_ticks_msec()
+	var max_ms: int = int(REQUEST_TIMEOUT_SEC * 1000.0)
+	while client.get_status() == HTTPClient.STATUS_CONNECTING or client.get_status() == HTTPClient.STATUS_RESOLVING:
+		client.poll()
+		if Time.get_ticks_msec() - t0 > 15000:
+			client.close()
+			return {"ok": false, "result": HTTPRequest.RESULT_TIMEOUT, "status": 0, "headers": PackedStringArray(), "body": PackedByteArray()}
+		await tree.process_frame
+
+	var st_after_conn: int = client.get_status()
+	if st_after_conn != HTTPClient.STATUS_CONNECTED:
+		client.close()
+		var mapped_r: int = HTTPRequest.RESULT_TLS_HANDSHAKE_ERROR if st_after_conn == HTTPClient.STATUS_TLS_HANDSHAKE_ERROR else HTTPRequest.RESULT_CONNECTION_ERROR
+		return {"ok": false, "result": mapped_r, "status": 0, "headers": PackedStringArray(), "body": PackedByteArray()}
+
+	var hc_headers: PackedStringArray = headers.duplicate()
+	hc_headers.append("Accept-Encoding: identity")
+	err = client.request(HTTPClient.METHOD_POST, path_s, hc_headers, body_str)
+	if err != OK:
+		client.close()
+		return {"ok": false, "result": HTTPRequest.RESULT_CONNECTION_ERROR, "status": 0, "headers": PackedStringArray(), "body": PackedByteArray()}
+
+	while client.get_status() == HTTPClient.STATUS_REQUESTING:
+		client.poll()
+		if Time.get_ticks_msec() - t0 > max_ms:
+			client.close()
+			return {"ok": false, "result": HTTPRequest.RESULT_TIMEOUT, "status": 0, "headers": PackedStringArray(), "body": PackedByteArray()}
+		await tree.process_frame
+
+	if not client.has_response():
+		var st_no_resp: int = client.get_status()
+		client.close()
+		var r_nr: int = HTTPRequest.RESULT_TLS_HANDSHAKE_ERROR if st_no_resp == HTTPClient.STATUS_TLS_HANDSHAKE_ERROR else HTTPRequest.RESULT_CONNECTION_ERROR
+		return {"ok": false, "result": r_nr, "status": 0, "headers": PackedStringArray(), "body": PackedByteArray()}
+
+	var status_c: int = client.get_response_code()
+	var resp_h: PackedStringArray = client.get_response_headers()
+	var body_buf: PackedByteArray = PackedByteArray()
+	while client.get_status() == HTTPClient.STATUS_BODY:
+		client.poll()
+		var ch: PackedByteArray = client.read_response_body_chunk()
+		if ch.size() > 0:
+			if body_buf.size() + ch.size() <= MAX_RESPONSE_BYTES:
+				body_buf.append_array(ch)
+			else:
+				break
+		if Time.get_ticks_msec() - t0 > max_ms:
+			client.close()
+			return {"ok": false, "result": HTTPRequest.RESULT_TIMEOUT, "status": status_c, "headers": resp_h, "body": body_buf}
+		await tree.process_frame
+	client.close()
+	return {"ok": true, "result": HTTPRequest.RESULT_SUCCESS, "status": status_c, "headers": resp_h, "body": body_buf}
+
 func _send_rpc(tree: SceneTree, url_str: String, token: String, session_id: String, payload: Dictionary, protocol_version: String = "") -> Dictionary:
 	var clean_url: String = url_str.strip_edges()
 	if clean_url == "" or (not clean_url.begins_with("http://") and not clean_url.begins_with("https://")):
@@ -839,7 +931,8 @@ func _send_rpc(tree: SceneTree, url_str: String, token: String, session_id: Stri
 	var headers: PackedStringArray = PackedStringArray([
 		"Content-Type: application/json",
 		"Accept: application/json, text/event-stream",
-		"User-Agent: mwai-playground-mcp/0.5.7"
+		"Connection: close",
+		"User-Agent: mwai-playground-mcp/0.6.6"
 	])
 	var clean_tok: String = token.strip_edges()
 	if clean_tok != "":
@@ -852,26 +945,56 @@ func _send_rpc(tree: SceneTree, url_str: String, token: String, session_id: Stri
 	if protocol_version.strip_edges() != "":
 		headers.append("MCP-Protocol-Version: " + protocol_version.strip_edges())
 
-	var req: HTTPRequest = HTTPRequest.new()
-	req.accept_gzip = true
-	req.timeout = REQUEST_TIMEOUT_SEC
-	req.body_size_limit = MAX_RESPONSE_BYTES
-	req.max_redirects = 5
-	tree.root.add_child(req)
-
 	var body_str: String = JSON.stringify(normalize_json_numbers(payload))
-	var req_err: int = req.request(clean_url, headers, HTTPClient.METHOD_POST, body_str)
-	if req_err != OK:
-		req.queue_free()
-		return {"ok": false, "status": 0, "error": "Ошибка запуска HTTPRequest (код %d)" % req_err, "session_id": session_id, "rpc": {}, "raw_text": ""}
+	var u_info: Dictionary = _parse_http_url(clean_url)
+	var is_ssl_url: bool = bool(u_info.get("is_ssl", false))
+	var is_local_url: bool = _is_local_or_lan_host(str(u_info.get("host", "")))
 
-	var completed: Array = await req.request_completed
-	req.queue_free()
+	var result_code: int = HTTPRequest.RESULT_CONNECTION_ERROR
+	var status_code: int = 0
+	var resp_headers: PackedStringArray = PackedStringArray()
+	var body_bytes: PackedByteArray = PackedByteArray()
 
-	var result_code: int = int(completed[0])
-	var status_code: int = int(completed[1])
-	var resp_headers: PackedStringArray = completed[2]
-	var body_bytes: PackedByteArray = completed[3]
+	# Попытка 1 (и 2 при сетевом/TLS сбое): HTTPRequest с явными TLSOptions и Connection: close
+	for attempt in range(2):
+		var req: HTTPRequest = HTTPRequest.new()
+		req.accept_gzip = true
+		req.timeout = REQUEST_TIMEOUT_SEC
+		req.body_size_limit = MAX_RESPONSE_BYTES
+		req.max_redirects = 5
+		if attempt > 0:
+			req.use_threads = false
+		if is_ssl_url:
+			req.set_tls_options(TLSOptions.client_unsafe() if is_local_url else TLSOptions.client())
+		tree.root.add_child(req)
+		var req_err: int = req.request(clean_url, headers, HTTPClient.METHOD_POST, body_str)
+		if req_err != OK:
+			req.queue_free()
+			result_code = HTTPRequest.RESULT_CANT_CONNECT
+			status_code = 0
+		else:
+			var completed: Array = await req.request_completed
+			req.queue_free()
+			result_code = int(completed[0])
+			status_code = int(completed[1])
+			resp_headers = completed[2]
+			body_bytes = completed[3]
+		if result_code == HTTPRequest.RESULT_SUCCESS:
+			break
+		# Если сбой транспорта / TLS (например, result=5 после сна или разрыва сокета) — короткая пауза и повтор
+		if attempt == 0 and result_code != HTTPRequest.RESULT_TIMEOUT:
+			await tree.create_timer(0.25).timeout
+
+	# Попытка 3 (резервный чистый HTTPClient при стойком TLS/socket сбое HTTPRequest, например result=5 / result=4)
+	if result_code != HTTPRequest.RESULT_SUCCESS and result_code != HTTPRequest.RESULT_TIMEOUT:
+		var hc_res: Dictionary = await _send_rpc_via_httpclient(tree, clean_url, headers, body_str, false)
+		if not bool(hc_res.get("ok", false)) and is_ssl_url and int(hc_res.get("result", 0)) == HTTPRequest.RESULT_TLS_HANDSHAKE_ERROR:
+			hc_res = await _send_rpc_via_httpclient(tree, clean_url, headers, body_str, true)
+		if bool(hc_res.get("ok", false)):
+			result_code = HTTPRequest.RESULT_SUCCESS
+			status_code = int(hc_res.get("status", 0))
+			resp_headers = hc_res.get("headers", PackedStringArray()) as PackedStringArray
+			body_bytes = hc_res.get("body", PackedByteArray()) as PackedByteArray
 
 	if result_code != HTTPRequest.RESULT_SUCCESS:
 		var net_err: String = "Таймаут ожидания ответа MCP-сервера" if result_code == HTTPRequest.RESULT_TIMEOUT else ("Сетевая ошибка HTTPRequest (result=%d, HTTP %d)" % [result_code, status_code])
@@ -1058,7 +1181,12 @@ func call_tool(tree: SceneTree, server_id: String, tool_name: String, arguments:
 		}
 	}, proto_ver)
 
-	if not bool(call_res.get("ok", false)) and (int(call_res.get("status", 0)) == 400 or int(call_res.get("status", 0)) == 404):
+	var call_st: int = int(call_res.get("status", 0))
+	var should_reinit: bool = (not bool(call_res.get("ok", false))) and (call_st == 0 or call_st == 400 or call_st == 401 or call_st == 404 or call_st == 405 or call_st == 502 or call_st == 503)
+	if should_reinit:
+		_sessions.erase(server_id)
+		if call_st == 0:
+			await tree.create_timer(0.25).timeout
 		var reinit: Dictionary = await _initialize_session(tree, url_str, token)
 		if bool(reinit.get("ok", false)):
 			sid = str(reinit.get("session_id", ""))

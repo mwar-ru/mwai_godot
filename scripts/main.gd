@@ -19,6 +19,7 @@ var sound_manager: SoundManager
 var slash_manager: SlashCommandManager
 var slash_popup: SlashCommandPopup
 var slash_modal: SlashCommandsModal
+var _pending_post_agent_action: String = ""
 var _user_preferred_fast_mode: bool = true
 
 var scroll_assist: ScrollAssist
@@ -98,7 +99,20 @@ const TRAY_STATE_GENERATING: int = 1
 const TRAY_STATE_UNREAD_READY: int = 2
 const TRAY_STATE_ERROR: int = 3
 var _instance_udp: UDPServer = null
+var _instance_bound_port: int = SINGLE_INSTANCE_PORT
 var _instance_heartbeat_accum: float = 0.0
+var request_queue: Array = []
+var _queue_seq: int = 0
+var _active_gen_mode: String = ""
+var _active_gen_kind: String = ""
+var _active_gen_action: String = ""
+var _stop_holding: bool = false
+var _stop_hold_elapsed: float = 0.0
+var _stop_hold_triggered: bool = false
+var _clear_queue_on_cancel: bool = false
+var _interrupt_promote_id: String = ""
+var _suppress_story_entry_signal: bool = false
+const STOP_HOLD_CLEAR_QUEUE_SEC: float = 3.0
 var _tray_indicator: StatusIndicator = null
 var _tray_menu: PopupMenu = null
 var _tray_textures: Dictionary = {}
@@ -420,6 +434,7 @@ func _finish_startup_async() -> void:
 		self, ui, api, story, mcp_manager, custom_api_manager, web_search_manager,
 		append_latest_narrative_entry, show_toast, set_ui_locked, _trigger_auto_save, _format_now_timestamp, _stamp_latest_log_entry
 	)
+	mcp_agent.set_slash_manager(slash_manager)
 
 	model_switcher = ModelSwitcherPopup.new()
 	add_child(model_switcher)
@@ -506,13 +521,18 @@ func _bind_events() -> void:
 	api.thinking_token_received.connect(_on_thinking_token_received)
 	api.stream_status_changed.connect(_on_stream_status_changed)
 	api.stream_finished.connect(_on_stream_finished)
+	api.stream_canceled.connect(_on_stream_canceled)
 	api.stream_error.connect(_on_stream_error)
 	get_viewport().size_changed.connect(_schedule_viewport_resize.bind(false))
 	if get_viewport().has_signal("gui_focus_changed"):
 		get_viewport().gui_focus_changed.connect(_on_viewport_focus_changed)
 
 	story.ui_update_requested.connect(func(): update_smartbar_ui(); rebuild_narrative(); _trigger_auto_save())
-	story.story_entry_added.connect(func(): append_latest_narrative_entry(); _trigger_auto_save())
+	story.story_entry_added.connect(func():
+		if not _suppress_story_entry_signal:
+			append_latest_narrative_entry()
+		_trigger_auto_save()
+	)
 	story.choices_changed.connect(func(): refresh_choices(); _trigger_auto_save())
 
 	story.bg_expansion_state_changed.connect(func(running: bool, msg: String, _tok: int, _elapsed: float):
@@ -552,7 +572,9 @@ func _bind_events() -> void:
 		ui["no_context_btn"].pressed.connect(_on_no_context_toggled)
 	if ui.has("temp_context_btn"):
 		ui["temp_context_btn"].pressed.connect(_on_temp_context_toggled)
-	ui["send_button"].pressed.connect(_submit_input)
+	ui["send_button"].pressed.connect(_on_send_or_stop_pressed)
+	ui["send_button"].button_down.connect(_on_send_or_stop_down)
+	ui["send_button"].button_up.connect(_on_send_or_stop_up)
 
 	ui["input_text_edit"].gui_input.connect(_on_input_gui_input)
 	ui["input_text_edit"].text_changed.connect(_on_input_text_changed)
@@ -896,6 +918,22 @@ func _process(delta: float) -> void:
 				(ui["live_thinking_box"] as RichTextLabel).append_text(_live_thinking_pending)
 			_live_thinking_pending = ""
 
+	if _stop_holding:
+		var has_txt_hold: bool = ui.has("input_text_edit") and (ui["input_text_edit"] as TextEdit).text.strip_edges() != ""
+		if not is_generating or has_txt_hold:
+			_stop_holding = false
+			_stop_hold_elapsed = 0.0
+			_refresh_send_stop_button()
+		else:
+			_stop_hold_elapsed += delta
+			if _stop_hold_elapsed >= STOP_HOLD_CLEAR_QUEUE_SEC:
+				_stop_holding = false
+				_stop_hold_elapsed = 0.0
+				_stop_hold_triggered = true
+				_request_stop_generation(true)
+			elif _stop_hold_elapsed >= 0.22:
+				_refresh_send_stop_button()
+
 	if _live_stream_clean_text != "" and ui.has("live_stream_body"):
 		if _live_stream_shown_len > _live_stream_clean_text.length():
 			_live_stream_shown_len = _live_stream_clean_text.length()
@@ -912,7 +950,8 @@ func _process(delta: float) -> void:
 		if _live_stream_dirty:
 			_live_stream_dirty = false
 			NarrativeManager.update_live_stream_card(ui, _live_stream_clean_text.substr(0, _live_stream_shown_len), _live_stream_status, layout.current_font_size, Callable(self, "_on_live_code_copied"), true)
-		NarrativeManager.pin_live_stream_bottom_if_needed(ui)
+		if story != null and str(ui.get("live_stream_mode", "")) == story.current_mode:
+			NarrativeManager.pin_live_stream_bottom_if_needed(ui)
 
 	if is_generating or is_bg_expanding:
 		var pulse: float = 0.45 + 0.55 * (0.5 + 0.5 * sin(float(Time.get_ticks_msec()) * 0.006))
@@ -1145,7 +1184,11 @@ func _on_start_generate_campaign_pressed() -> void:
 	if ui.has("messages_scroll"): ui["messages_scroll"].visible = true
 	ui["live_status_label"].text = "🚀 Создание кампании и карты мира..."
 	_set_live_status_color(true)
+	_active_gen_mode = "game"
+	_active_gen_kind = "campaign"
+	_active_gen_action = s
 	set_ui_locked(true)
+	begin_live_stream(s, "🚀 Создание кампании и карты мира...", "game")
 	active_pending_task = {"type": "campaign", "content": s}
 	_trigger_auto_save()
 	story.start_campaign_generation(s, get_tree())
@@ -1281,6 +1324,7 @@ func _on_input_text_changed() -> void:
 		call_deferred("_sync_feed_spacers")
 	if slash_popup != null:
 		slash_popup.update_for_input(te)
+	_refresh_send_stop_button()
 
 func _on_input_gui_input(event: InputEvent) -> void:
 	if _has_virtual_keyboard and CommonStyle.is_press_event(event):
@@ -1316,6 +1360,271 @@ func _on_input_gui_input(event: InputEvent) -> void:
 				accept_event()
 				_submit_input()
 
+func _refresh_send_stop_button() -> void:
+	if not ui.has("send_button") or not (ui["send_button"] is Button):
+		return
+	var sb: Button = ui["send_button"] as Button
+	var has_text: bool = ui.has("input_text_edit") and (ui["input_text_edit"] as TextEdit).text.strip_edges() != ""
+	var is_stop_mode: bool = is_generating and not has_text
+	sb.disabled = false
+	var pal: Dictionary = ThemeManager.get_palette()
+	if is_stop_mode:
+		var holding_vis: bool = _stop_holding and _stop_hold_elapsed >= 0.22
+		if holding_vis:
+			var rem_s: float = maxf(0.0, STOP_HOLD_CLEAR_QUEUE_SEC - _stop_hold_elapsed)
+			sb.text = "⏹️ %.1f" % rem_s
+		else:
+			sb.text = "⏹️"
+		var q_cnt: int = request_queue.size()
+		if q_cnt > 0:
+			sb.tooltip_text = "Короткое нажатие: остановить текущий ответ\nУдерживайте 3 сек: остановить и очистить очередь (%d)" % q_cnt
+		else:
+			sb.tooltip_text = "Остановить текущий ответ (удерживайте 3 сек, чтобы также очистить очередь)"
+		var pct: float = clampf(_stop_hold_elapsed / STOP_HOLD_CLEAR_QUEUE_SEC, 0.0, 1.0) if holding_vis else 0.0
+		var red_n: StyleBoxFlat = StyleBoxFlat.new()
+		red_n.bg_color = Color(0.82 + 0.14 * pct, 0.18 - 0.06 * pct, 0.22 - 0.06 * pct, 0.92 + 0.08 * pct)
+		red_n.border_color = Color(1.0, 0.45, 0.48, 0.95) if holding_vis else Color(0.95, 0.35, 0.38, 0.78)
+		red_n.set_border_width_all(2 if holding_vis else 1)
+		red_n.set_corner_radius_all(12)
+		var red_h: StyleBoxFlat = red_n.duplicate() as StyleBoxFlat
+		red_h.bg_color = Color(0.90, 0.22, 0.26, 1.0)
+		var red_p: StyleBoxFlat = red_n.duplicate() as StyleBoxFlat
+		red_p.bg_color = Color(0.72, 0.14, 0.18, 1.0)
+		sb.add_theme_stylebox_override("normal", red_n)
+		sb.add_theme_stylebox_override("hover", red_h)
+		sb.add_theme_stylebox_override("pressed", red_p)
+		sb.add_theme_stylebox_override("focus", red_h)
+		sb.add_theme_color_override("font_color", Color.WHITE)
+		sb.add_theme_color_override("font_hover_color", Color.WHITE)
+		sb.add_theme_color_override("font_pressed_color", Color.WHITE)
+	else:
+		sb.text = "➤"
+		if is_generating:
+			sb.tooltip_text = "Добавить запрос в очередь (сейчас в очереди: %d)" % request_queue.size()
+		else:
+			sb.tooltip_text = "Отправить сообщение (Ctrl+Enter)"
+		var acc_n: StyleBoxFlat = StyleBoxFlat.new()
+		acc_n.bg_color = pal["accent"]
+		acc_n.border_color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.85)
+		acc_n.set_border_width_all(1)
+		acc_n.set_corner_radius_all(12)
+		var acc_h: StyleBoxFlat = acc_n.duplicate() as StyleBoxFlat
+		acc_h.bg_color = pal["accent"].lightened(0.12)
+		var acc_p: StyleBoxFlat = acc_n.duplicate() as StyleBoxFlat
+		acc_p.bg_color = pal["accent"].darkened(0.12)
+		sb.add_theme_stylebox_override("normal", acc_n)
+		sb.add_theme_stylebox_override("hover", acc_h)
+		sb.add_theme_stylebox_override("pressed", acc_p)
+		sb.add_theme_stylebox_override("focus", acc_h)
+		sb.add_theme_color_override("font_color", Color.WHITE)
+		sb.add_theme_color_override("font_hover_color", Color.WHITE)
+		sb.add_theme_color_override("font_pressed_color", Color.WHITE)
+
+func _on_send_or_stop_down() -> void:
+	var has_text: bool = ui.has("input_text_edit") and (ui["input_text_edit"] as TextEdit).text.strip_edges() != ""
+	if is_generating and not has_text:
+		_stop_holding = true
+		_stop_hold_elapsed = 0.0
+		_stop_hold_triggered = false
+
+func _on_send_or_stop_up() -> void:
+	if _stop_holding:
+		_stop_holding = false
+		_stop_hold_elapsed = 0.0
+		_refresh_send_stop_button()
+
+func _on_send_or_stop_pressed() -> void:
+	if _stop_hold_triggered:
+		_stop_hold_triggered = false
+		return
+	var has_text: bool = ui.has("input_text_edit") and (ui["input_text_edit"] as TextEdit).text.strip_edges() != ""
+	if is_generating and not has_text:
+		_request_stop_generation(false)
+	else:
+		_submit_input()
+
+func _refresh_queue_placeholders_ui() -> void:
+	if story == null or layout == null:
+		return
+	NarrativeManager.render_queued_placeholders(
+		ui,
+		request_queue,
+		story.current_mode,
+		_active_gen_mode,
+		layout.current_font_size,
+		Callable(self, "_on_queue_item_interrupt"),
+		Callable(self, "_on_queue_item_remove"),
+		_interrupt_promote_id
+	)
+	_refresh_send_stop_button()
+
+func _enqueue_request(mode: String, target_kind: String, text: String, req_no_ctx: bool, req_tmp_ctx: bool) -> void:
+	_queue_seq += 1
+	var q_item: Dictionary = {
+		"id": "q_%d_%d" % [Time.get_ticks_msec(), _queue_seq],
+		"mode": mode,
+		"target_kind": target_kind,
+		"text": text,
+		"timestamp": _format_now_timestamp(),
+		"no_context": req_no_ctx,
+		"temp_context": req_tmp_ctx
+	}
+	request_queue.append(q_item)
+	_refresh_queue_placeholders_ui()
+	if story != null and story.current_mode == mode:
+		NarrativeManager.smart_scroll(ui)
+	show_toast("⏳ Добавлено в очередь (#%d)" % request_queue.size())
+
+func _on_queue_item_remove(item_id: String) -> void:
+	for i in range(request_queue.size()):
+		var it: Variant = request_queue[i]
+		if it is Dictionary and str((it as Dictionary).get("id", "")) == item_id:
+			request_queue.remove_at(i)
+			break
+	if _interrupt_promote_id == item_id:
+		_interrupt_promote_id = ""
+	_refresh_queue_placeholders_ui()
+	show_toast("✕ Запрос удалён из очереди")
+
+func _on_queue_item_interrupt(item_id: String) -> void:
+	var found_idx: int = -1
+	for i in range(request_queue.size()):
+		var it: Variant = request_queue[i]
+		if it is Dictionary and str((it as Dictionary).get("id", "")) == item_id:
+			found_idx = i
+			break
+	if found_idx == -1:
+		return
+	if found_idx > 0:
+		var moved: Variant = request_queue[found_idx]
+		request_queue.remove_at(found_idx)
+		request_queue.insert(0, moved)
+	_interrupt_promote_id = item_id
+	_clear_queue_on_cancel = false
+	_refresh_queue_placeholders_ui()
+	if is_generating:
+		_request_stop_generation(false, true)
+	else:
+		_dispatch_next_queued_request()
+
+func _request_stop_generation(clear_all_queue: bool, is_steer_interrupt: bool = false) -> void:
+	_stop_holding = false
+	_stop_hold_elapsed = 0.0
+	if clear_all_queue:
+		request_queue.clear()
+		_interrupt_promote_id = ""
+		_refresh_queue_placeholders_ui()
+	if not is_generating:
+		if clear_all_queue:
+			show_toast("🧹 Очередь очищена")
+		_refresh_send_stop_button()
+		return
+	_clear_queue_on_cancel = clear_all_queue
+	if is_steer_interrupt:
+		show_toast("⚡ Останавливаю текущий ответ и вклиниваюсь...")
+	elif clear_all_queue:
+		show_toast("⏹️ Остановка и очистка очереди...")
+	else:
+		show_toast("⏹️ Остановка текущего ответа...")
+	if api != null and api.is_stream_active():
+		api.cancel_active_stream()
+	else:
+		# Остановка во время шага MCP/Shell инструмента (когда HTTP-поток к LLM ещё не открыт)
+		_on_stream_canceled(_live_stream_text, "", {"canceled_by_user": true})
+
+func _dispatch_next_queued_request() -> void:
+	if is_generating:
+		return
+	if request_queue.is_empty():
+		# Подбираем на всякий случай устаревший story.chat_queue, если он остался от старой сессии
+		if story != null and story.chat_queue.size() > 0:
+			var legacy_txt: String = str(story.chat_queue.pop_front()).strip_edges()
+			if legacy_txt != "":
+				_launch_chat_request(legacy_txt, no_context_mode, temp_context_mode)
+				return
+		_interrupt_promote_id = ""
+		_refresh_queue_placeholders_ui()
+		return
+	var next_var: Variant = request_queue.pop_front()
+	if not (next_var is Dictionary):
+		call_deferred("_dispatch_next_queued_request")
+		return
+	var item: Dictionary = next_var as Dictionary
+	if _interrupt_promote_id == str(item.get("id", "")):
+		_interrupt_promote_id = ""
+	_refresh_queue_placeholders_ui()
+	var q_mode: String = str(item.get("mode", "chat"))
+	var q_kind: String = str(item.get("target_kind", q_mode))
+	var q_text: String = str(item.get("text", "")).strip_edges()
+	var q_ts: String = str(item.get("timestamp", ""))
+	var q_no_ctx: bool = bool(item.get("no_context", false))
+	var q_tmp_ctx: bool = bool(item.get("temp_context", false))
+	if q_text == "":
+		call_deferred("_dispatch_next_queued_request")
+		return
+	if q_mode == "chat":
+		_launch_chat_request(q_text, q_no_ctx, q_tmp_ctx, q_ts)
+	elif q_kind == "sandbox_new" or q_kind == "sandbox_edit":
+		_launch_sandbox_request(q_kind, q_text, q_no_ctx)
+	else:
+		handle_choice(q_text)
+
+func _launch_sandbox_request(target_kind: String, text: String, req_no_ctx: bool) -> void:
+	_active_gen_mode = "game"
+	_active_gen_kind = target_kind
+	_active_gen_action = text
+	set_ui_locked(true)
+	if target_kind == "sandbox_new":
+		ui["live_status_label"].text = "🚀 Генерация игры по запросу..."
+		_set_live_status_color(true)
+		sandbox_manager.start_new_game(text)
+		if story.current_mode == "game":
+			layout.apply_mode_visibility("game", true, quest.is_game_active, true)
+	else:
+		ui["live_status_label"].text = "⚙️ Применение правок к игре..."
+		_set_live_status_color(true)
+		sandbox_manager.edit_game(text, req_no_ctx)
+
+func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, custom_ts: String = "") -> void:
+	if mcp_agent != null and mcp_agent.is_paused():
+		mcp_agent.clear_paused_state()
+	_active_gen_mode = "chat"
+	_active_gen_kind = "chat"
+	_active_gen_action = text
+	set_ui_locked(true)
+	ui["live_thinking_box"].clear()
+	active_pending_task = {"type": "chat_message", "content": text}
+	_trigger_auto_save()
+	_pending_user_timestamp = custom_ts if custom_ts != "" else _format_now_timestamp()
+	story.pending_user_action = text
+	_mode_scroll_from_bottom["chat"] = 0.0
+	if story.current_mode == "chat":
+		ui["_restore_scroll_from_bottom"] = 0.0
+	var has_tools: bool = (mcp_manager != null and mcp_manager.has_active_tools()) or (custom_api_manager != null and custom_api_manager.has_active_apis()) or (web_search_manager != null and web_search_manager.enabled) or (slash_manager != null and slash_manager.has_agent_commands())
+	if has_tools and mcp_agent != null:
+		_pending_plain_chat = {
+			"user_text": text,
+			"user_ts": _pending_user_timestamp,
+			"no_context": req_no_ctx,
+			"temp_context": req_tmp_ctx
+		}
+		begin_live_stream(text, "📡 Подготовка инструментов...", "chat")
+		mcp_agent.start_chat(text, _pending_user_timestamp, req_no_ctx, req_tmp_ctx)
+	else:
+		if mcp_agent != null:
+			mcp_agent.clear_paused_state()
+		begin_live_stream(text, "📡 Отправка запроса...", "chat")
+		var built: Dictionary = _build_chat_messages_for_llm(text, req_no_ctx, req_tmp_ctx)
+		_pending_plain_chat = {
+			"user_text": text,
+			"user_ts": _pending_user_timestamp,
+			"no_context": req_no_ctx,
+			"temp_context": req_tmp_ctx,
+			"est_prev_ctx": int(built["est_prev_ctx"]),
+			"est_msg": int(built["est_msg"])
+		}
+		api.send_chat(built["messages"], get_tree(), false)
+
 func _submit_input() -> void:
 	var text: String = ui["input_text_edit"].text.strip_edges()
 	if text == "": return
@@ -1341,69 +1650,37 @@ func _submit_input() -> void:
 			_append_system_notice_to_chat("⌨️ Команда /" + cmd_name, "Неизвестная команда **/%s**.\n\nВведите `/help` чтобы посмотреть все доступные команды, или `/commands` чтобы настроить свои." % cmd_name)
 			return
 
-	if is_generating:
-		if story.current_mode == "chat":
-			story.chat_queue.append(text)
-			ui["input_text_edit"].text = ""; _on_input_text_changed()
-			show_toast("Сообщение добавлено в очередь (%d)" % story.chat_queue.size())
-		return
+	ui["input_text_edit"].text = ""
+	_on_input_text_changed()
 
-	ui["input_text_edit"].text = ""; _on_input_text_changed()
+	if is_generating:
+		var cur_m: String = story.current_mode
+		var t_kind: String = "chat"
+		if cur_m == "game":
+			if sandbox_manager != null and sandbox_manager.is_active:
+				t_kind = "sandbox_edit"
+			elif not quest.is_game_active:
+				t_kind = "sandbox_new"
+			else:
+				t_kind = "game_choice"
+		_enqueue_request(cur_m, t_kind, text, no_context_mode, temp_context_mode)
+		return
 
 	if story.current_mode == "game":
 		if not quest.is_game_active and not sandbox_manager.is_active:
-			# Квест ещё не начат — пользователь попросил создать мини-игру!
-			set_ui_locked(true)
-			ui["live_status_label"].text = "🚀 Генерация игры по запросу..."
-			_set_live_status_color(true)
-			sandbox_manager.start_new_game(text)
-			layout.apply_mode_visibility("game", true, quest.is_game_active, true)
+			_launch_sandbox_request("sandbox_new", text, no_context_mode)
 		elif sandbox_manager.is_active:
-			# Песочница уже открыта — пользователь вносит правки в код игры!
-			set_ui_locked(true)
-			ui["live_status_label"].text = "⚙️ Применение правок к игре..."
-			_set_live_status_color(true)
-			sandbox_manager.edit_game(text, no_context_mode)
+			_launch_sandbox_request("sandbox_edit", text, no_context_mode)
 		else:
-			# Идет обычный текстовый квест
 			handle_choice(text)
 	else:
-		# Чат (с поддержкой «Без контекста», «Временного контекста», live-форматирования и MCP-агента)
-		if mcp_agent != null and mcp_agent.is_paused():
-			mcp_agent.clear_paused_state()
-		set_ui_locked(true); ui["live_thinking_box"].clear()
-		active_pending_task = {"type": "chat_message", "content": text}
-		_trigger_auto_save()
-		_pending_user_timestamp = _format_now_timestamp()
-		story.pending_user_action = text
-		_mode_scroll_from_bottom["chat"] = 0.0
-		ui["_restore_scroll_from_bottom"] = 0.0
-		var has_tools: bool = (mcp_manager != null and mcp_manager.has_active_tools()) or (custom_api_manager != null and custom_api_manager.has_active_apis()) or (web_search_manager != null and web_search_manager.enabled)
-		if has_tools and mcp_agent != null:
-			_pending_plain_chat = {
-				"user_text": text,
-				"user_ts": _pending_user_timestamp,
-				"no_context": no_context_mode,
-				"temp_context": temp_context_mode
-			}
-			mcp_agent.start_chat(text, _pending_user_timestamp, no_context_mode, temp_context_mode)
-		else:
-			if mcp_agent != null:
-				mcp_agent.clear_paused_state()
-			begin_live_stream(text, "📡 Отправка запроса...")
-			var built: Dictionary = _build_chat_messages_for_llm(text, no_context_mode, temp_context_mode)
-			_pending_plain_chat = {
-				"user_text": text,
-				"user_ts": _pending_user_timestamp,
-				"no_context": no_context_mode,
-				"temp_context": temp_context_mode,
-				"est_prev_ctx": int(built["est_prev_ctx"]),
-				"est_msg": int(built["est_msg"])
-			}
-			api.send_chat(built["messages"], get_tree(), false)
+		_launch_chat_request(text, no_context_mode, temp_context_mode)
 
 func handle_choice(choice_text: String) -> void:
-	if is_generating or quest.is_game_over: return
+	if quest.is_game_over: return
+	if is_generating:
+		_enqueue_request("game", "game_choice", choice_text, false, false)
+		return
 
 	if prison_demo != null and prison_demo.is_active:
 		var demo_res: Dictionary = prison_demo.handle_choice(choice_text, quest)
@@ -1470,18 +1747,180 @@ func handle_choice(choice_text: String) -> void:
 		_trigger_auto_save()
 		return
 
-	ui["narrative_box"].clear()
-	ui["narrative_box"].visible = true
-	ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]➤ %s[/font_size][/color]\n\n" % [layout.current_font_size + 1, CommonStyle.strip_entity_tags(choice_text)])
-	ui["last_user_card"] = ui["narrative_box"]
-	NarrativeManager.smart_scroll(ui)
-	set_ui_locked(true); ui["live_thinking_box"].clear()
+	_active_gen_mode = "game"
+	_active_gen_kind = "game_choice"
+	_active_gen_action = choice_text
+	_pending_user_timestamp = _format_now_timestamp()
+	set_ui_locked(true)
+	ui["live_thinking_box"].clear()
+	begin_live_stream(choice_text, "🎭 Мастер готовит ход...", "game")
 	active_pending_task = {"type": "game_action", "content": choice_text}
 	_trigger_auto_save()
+	var prev_m_g: String = story.current_mode
+	if prev_m_g != "game":
+		story.current_mode = "game"
 	story.send_player_choice(choice_text, get_tree())
+	if prev_m_g != "game":
+		story.current_mode = prev_m_g
+
+func _extract_partial_game_narrative(raw_text: String) -> String:
+	var cleaned: String = NarrativeManager.heal_partial_markdown(raw_text)
+	if cleaned == "":
+		return ""
+	if cleaned.begins_with("{") or cleaned.find("\"narrative\"") != -1:
+		var re_n: RegEx = RegEx.create_from_string("(?s)\"narrative\"\s*:\s*\"((?:\\\\.|[^\"\\\\])*)")
+		var m: RegExMatch = re_n.search(cleaned)
+		if m != null:
+			var extracted: String = m.get_string(1).replace("\\n", "\n").replace("\\\"", "\"").replace("\\\\", "\\").strip_edges()
+			if extracted != "":
+				return NarrativeManager.heal_partial_markdown(extracted)
+		return ""
+	return cleaned
+
+func _on_stream_canceled(partial_narrative: String, partial_thinking: String, stats_data: Dictionary) -> void:
+	active_pending_task.clear()
+	_stop_holding = false
+	_stop_hold_elapsed = 0.0
+	var origin_mode: String = _active_gen_mode if _active_gen_mode != "" else story.current_mode
+	var origin_action: String = _active_gen_action
+	_active_gen_mode = ""
+	_active_gen_kind = ""
+	_active_gen_action = ""
+
+	if sandbox_manager != null and sandbox_manager.is_generating_game:
+		sandbox_manager.on_stream_canceled(partial_narrative)
+		clear_live_stream()
+		set_ui_locked(false)
+		update_smartbar_ui()
+		_trigger_auto_save()
+		if _clear_queue_on_cancel:
+			_clear_queue_on_cancel = false
+			request_queue.clear()
+			_refresh_queue_placeholders_ui()
+		else:
+			call_deferred("_dispatch_next_queued_request")
+		return
+
+	var pc_copy: Dictionary = _pending_plain_chat.duplicate(true)
+	_pending_plain_chat.clear()
+	var agent_snap: Dictionary = {}
+	if mcp_agent != null and (mcp_agent.is_active() or mcp_agent.is_paused()):
+		agent_snap = mcp_agent.cancel_by_user()
+
+	var part_raw: String = partial_narrative if partial_narrative.strip_edges() != "" else _live_stream_text
+	if part_raw.strip_edges() == "" and agent_snap.has("partial_narrative"):
+		part_raw = str(agent_snap.get("partial_narrative", ""))
+
+	var part_think: String = partial_thinking.strip_edges()
+	var live_th_box: String = (ui["live_thinking_box"] as RichTextLabel).get_parsed_text().strip_edges() if (ui.has("live_thinking_box") and ui["live_thinking_box"] is RichTextLabel) else ""
+	if _live_thinking_pending.strip_edges() != "":
+		live_th_box = (live_th_box + _live_thinking_pending).strip_edges()
+	if part_think == "":
+		part_think = live_th_box
+	if agent_snap.has("thinking") and str(agent_snap.get("thinking", "")).strip_edges() != "":
+		var snap_th: String = str(agent_snap.get("thinking", "")).strip_edges()
+		if part_think == "":
+			part_think = snap_th
+		elif not part_think.begins_with(snap_th):
+			part_think = (snap_th + "\n\n" + part_think).strip_edges()
+
+	clear_live_stream()
+
+	if origin_mode == "chat":
+		var u_txt: String = str(pc_copy.get("user_text", agent_snap.get("user_text", origin_action))).strip_edges()
+		if u_txt == "":
+			u_txt = story.pending_user_action.strip_edges()
+		var u_ts: String = str(pc_copy.get("user_ts", agent_snap.get("user_timestamp", _pending_user_timestamp))).strip_edges()
+		var c_no_ctx: bool = bool(pc_copy.get("no_context", agent_snap.get("no_context", no_context_mode)))
+		var c_tmp_ctx: bool = bool(pc_copy.get("temp_context", agent_snap.get("temp_context", temp_context_mode)))
+		var c_traces: Array = []
+		if agent_snap.has("traces") and agent_snap["traces"] is Array:
+			c_traces = (agent_snap["traces"] as Array).duplicate(true)
+		var healed: String = NarrativeManager.heal_partial_markdown(part_raw)
+		var has_real_content: bool = (healed != "")
+		var final_nar: String = ""
+		if has_real_content:
+			final_nar = healed + "\n\n> ⏹️ _Ответ остановлен пользователем_"
+		elif part_think != "":
+			final_nar = "> ⏹️ _Ответ остановлен пользователем на этапе размышлений_"
+		else:
+			final_nar = "> ⏹️ _Генерация остановлена пользователем до начала ответа_"
+		var c_tok: int = int(stats_data.get("content_tokens", 0)) + int(agent_snap.get("acc_content_tokens", 0))
+		var th_tok: int = int(stats_data.get("thinking_tokens", 0)) + int(agent_snap.get("acc_thinking_tokens", 0))
+		var tot_out: int = maxi(c_tok + th_tok, int(stats_data.get("total_tokens", 0)))
+		story.chat_tokens += tot_out
+		var merged_stats: Dictionary = stats_data.duplicate(true)
+		merged_stats["content_tokens"] = c_tok
+		merged_stats["thinking_tokens"] = th_tok
+		merged_stats["total_tokens"] = tot_out
+		merged_stats["canceled_by_user"] = true
+		var entry_c: Dictionary = {
+			"action": u_txt,
+			"user_timestamp": u_ts if u_ts != "" else _format_now_timestamp(),
+			"narrative": final_nar,
+			"timestamp": _format_now_timestamp(),
+			"thinking": part_think,
+			"thinking_expanded": false,
+			"mcp_calls": c_traces,
+			"stats": merged_stats,
+			"stopped_by_user": true,
+			"model": api.model_name if api != null else "",
+			"address": api.base_url if api != null else "",
+			"user_in_context": (not c_no_ctx) and (not c_tmp_ctx),
+			"assistant_in_context": has_real_content and (not c_no_ctx) and (not c_tmp_ctx),
+			"user_temp_context": c_tmp_ctx,
+			"assistant_temp_context": has_real_content and c_tmp_ctx
+		}
+		story.chat_story_log.append(entry_c)
+		_pending_user_timestamp = ""
+		story.pending_user_action = ""
+		if not c_no_ctx and not c_tmp_ctx:
+			_recalculate_chat_context_tokens()
+		update_smartbar_ui()
+		if story.current_mode == "chat":
+			append_latest_narrative_entry()
+		else:
+			NarrativeManager.invalidate_mode_cache(ui, "chat")
+		set_ui_locked(false)
+		_trigger_auto_save()
+	else:
+		var g_act: String = origin_action if origin_action != "" else story.pending_user_action
+		var healed_g: String = _extract_partial_game_narrative(part_raw)
+		var final_g: String = (healed_g + "\n\n> ⏹️ _Ход остановлен пользователем_") if healed_g != "" else "> ⏹️ _Генерация хода остановлена пользователем_"
+		var g_entry: Dictionary = {
+			"action": g_act,
+			"user_timestamp": _pending_user_timestamp if _pending_user_timestamp != "" else _format_now_timestamp(),
+			"narrative": final_g,
+			"thinking": part_think,
+			"thinking_expanded": false,
+			"stats": stats_data,
+			"stopped_by_user": true,
+			"timestamp": _format_now_timestamp(),
+			"model": api.model_name if api != null else "",
+			"address": api.base_url if api != null else ""
+		}
+		story.game_story_log.append(g_entry)
+		_pending_user_timestamp = ""
+		story.pending_user_action = ""
+		update_smartbar_ui()
+		if story.current_mode == "game":
+			append_latest_narrative_entry()
+		else:
+			NarrativeManager.invalidate_mode_cache(ui, "game")
+		set_ui_locked(false)
+		_trigger_auto_save()
+
+	if _clear_queue_on_cancel:
+		_clear_queue_on_cancel = false
+		request_queue.clear()
+		_interrupt_promote_id = ""
+		_refresh_queue_placeholders_ui()
+	else:
+		call_deferred("_dispatch_next_queued_request")
 
 func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictionary) -> void:
 	active_pending_task.clear()
+	var origin_mode: String = _active_gen_mode if _active_gen_mode != "" else story.current_mode
 	if vendor_manager != null and api != null:
 		vendor_manager.set_model_status(vendor_manager.active_vendor_id, api.model_name, "ok")
 	if api != null and (api.detect_provider() == "ollama" or ApiClient.is_local_host(str(api._parse_url(api.base_url).get("host", "")))):
@@ -1491,21 +1930,33 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 	if sandbox_manager and sandbox_manager.is_generating_game:
 		sandbox_manager.on_stream_completed(narrative, thinking, stats_data)
 		if not sandbox_manager.is_generating_game:
+			_active_gen_mode = ""
+			_active_gen_kind = ""
+			_active_gen_action = ""
 			set_ui_locked(false)
 			if sandbox_manager.last_generation_ok:
 				_notify_ai_event(SoundManager.SOUND_GAME_SCENE, "Игра «%s» сгенерирована и готова к запуску!" % sandbox_manager.current_game_title)
 			else:
 				_notify_ai_event(SoundManager.SOUND_ERROR, "Не удалось скомпилировать игру в песочнице.")
+			call_deferred("_dispatch_next_queued_request")
 		update_smartbar_ui()
 		return
 
-	if story.current_mode == "chat" and mcp_agent != null and mcp_agent.is_active():
+	if origin_mode == "chat" and mcp_agent != null and mcp_agent.is_active():
 		_pending_plain_chat.clear()
 		story.pending_user_action = ""
 		mcp_agent.handle_turn(narrative, thinking, stats_data)
+		if not mcp_agent.is_active():
+			_active_gen_mode = ""
+			_active_gen_kind = ""
+			_active_gen_action = ""
 		return
 
-	if story.current_mode == "chat" and not _pending_plain_chat.is_empty():
+	_active_gen_mode = ""
+	_active_gen_kind = ""
+	_active_gen_action = ""
+
+	if origin_mode == "chat" and not _pending_plain_chat.is_empty():
 		var pc: Dictionary = _pending_plain_chat.duplicate(true)
 		_pending_plain_chat.clear()
 		clear_live_stream()
@@ -1546,64 +1997,87 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		if not pc_no_ctx and not pc_tmp_ctx:
 			_recalculate_chat_context_tokens()
 		update_smartbar_ui()
-		append_latest_narrative_entry()
+		if story.current_mode == "chat":
+			append_latest_narrative_entry()
+		else:
+			NarrativeManager.invalidate_mode_cache(ui, "chat")
+			show_toast("💬 Ответ в Чате готов")
 		set_ui_locked(false)
 		var pc_has_think: bool = thinking.strip_edges() != "" or th_tok > 0
 		_notify_ai_event(SoundManager.SOUND_CHAT_THINKING if pc_has_think else SoundManager.SOUND_CHAT_REPLY, narrative)
 		_trigger_auto_save()
-		if story.chat_queue.size() > 0:
-			var next_text_q: String = story.chat_queue.pop_front()
-			ui["input_text_edit"].text = next_text_q
-			_submit_input()
+		call_deferred("_dispatch_next_queued_request")
 		return
 
+	clear_live_stream()
+	var prev_view_mode: String = story.current_mode
+	var bg_mode_swap: bool = (origin_mode != prev_view_mode)
+	if bg_mode_swap:
+		_suppress_story_entry_signal = true
+		story.current_mode = origin_mode
 	var result = story.handle_stream_completed(narrative, thinking, stats_data, ui["setting_text_edit"].text)
 	_stamp_latest_log_entry(_pending_user_timestamp)
 	_pending_user_timestamp = ""
+	if bg_mode_swap:
+		story.current_mode = prev_view_mode
+		_suppress_story_entry_signal = false
+		NarrativeManager.invalidate_mode_cache(ui, origin_mode)
 	update_smartbar_ui()
 
 	if result.has("blueprint_applied"):
 		update_character_ui()
 		ui["map_view"].root_loc = result["start_loc"]
 		ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
-		if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = false
-		if ui.has("welcome_panel"): ui["welcome_panel"].visible = false
-		if ui.has("messages_scroll"): ui["messages_scroll"].visible = true
-		if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
-		if ui.has("choices_container"): ui["choices_container"].visible = true
+		if story.current_mode == "game":
+			if ui.has("welcome_scroll"): ui["welcome_scroll"].visible = false
+			if ui.has("welcome_panel"): ui["welcome_panel"].visible = false
+			if ui.has("messages_scroll"): ui["messages_scroll"].visible = true
+			if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
+			if ui.has("choices_container"): ui["choices_container"].visible = true
+		else:
+			show_toast("🗺️ Кампания в Игре готова")
 		set_ui_locked(false)
 		refresh_choices()
 		_notify_ai_event(SoundManager.SOUND_GAME_SCENE, narrative)
 		_trigger_auto_save()
+		call_deferred("_dispatch_next_queued_request")
 		return
 
 	if result.has("turn_applied"):
 		update_character_ui()
 		ui["map_view"].update_data(quest.world_graph, quest.current_location, quest.visited_locations, quest.revealed_locations)
-		if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
-		ui["choices_container"].visible = true
+		if story.current_mode == "game":
+			if ui.has("choices_scroll"): ui["choices_scroll"].visible = true
+			ui["choices_container"].visible = true
+		else:
+			show_toast("🎭 Ход в Игре готов")
 		set_ui_locked(false)
 		refresh_choices()
 		_notify_ai_event(SoundManager.SOUND_GAME_SCENE, narrative)
 		story.check_and_trigger_world_expansion(get_tree())
 		_trigger_auto_save()
+		call_deferred("_dispatch_next_queued_request")
 		return
 
-	append_latest_narrative_entry()
+	if not bg_mode_swap:
+		append_latest_narrative_entry()
+	else:
+		show_toast("💬 Ответ в Чате готов" if origin_mode == "chat" else "🎭 Ход в Игре готов")
 	set_ui_locked(false)
-	if story.current_mode == "chat":
+	if origin_mode == "chat":
 		var fb_has_think: bool = thinking.strip_edges() != "" or int(stats_data.get("thinking_tokens", 0)) > 0
 		_notify_ai_event(SoundManager.SOUND_CHAT_THINKING if fb_has_think else SoundManager.SOUND_CHAT_REPLY, narrative)
 	else:
 		_notify_ai_event(SoundManager.SOUND_GAME_SCENE, narrative)
 	_trigger_auto_save()
-	if story.current_mode == "chat" and story.chat_queue.size() > 0:
-		var next_text = story.chat_queue.pop_front()
-		ui["input_text_edit"].text = next_text
-		_submit_input()
+	call_deferred("_dispatch_next_queued_request")
 
 func _on_stream_error(msg: String) -> void:
 	active_pending_task.clear()
+	var err_origin_mode: String = _active_gen_mode if _active_gen_mode != "" else story.current_mode
+	_active_gen_mode = ""
+	_active_gen_kind = ""
+	_active_gen_action = ""
 	_tray_has_error = true
 	_tray_has_unread_response = false
 	_notify_ai_event(SoundManager.SOUND_ERROR, msg)
@@ -1649,11 +2123,13 @@ func _on_stream_error(msg: String) -> void:
 	if sandbox_manager and sandbox_manager.is_generating_game:
 		sandbox_manager.on_stream_error(msg)
 		set_ui_locked(false)
+		call_deferred("_dispatch_next_queued_request")
 		return
 
-	if story.current_mode == "chat":
+	if err_origin_mode == "chat":
+		var healed_err_part: String = NarrativeManager.heal_partial_markdown(partial_text)
 		var err_block: String = "[color=#f87171]❌ Ошибка обращения к модели:\n" + msg + "[/color]"
-		var combined_nar: String = (partial_text + "\n\n[color=#fbbf24]⚠️ Ответ прерван:[/color]\n" + err_block) if partial_text != "" else err_block
+		var combined_nar: String = (healed_err_part + "\n\n[color=#fbbf24]⚠️ Ответ прерван:[/color]\n" + err_block) if healed_err_part != "" else err_block
 		var err_entry: Dictionary = {
 			"action": err_action,
 			"user_timestamp": err_ts if err_ts != "" else _format_now_timestamp(),
@@ -1675,19 +2151,32 @@ func _on_stream_error(msg: String) -> void:
 		if not err_no_ctx and not err_tmp_ctx:
 			_recalculate_chat_context_tokens()
 		update_smartbar_ui()
-		append_latest_narrative_entry()
+		if story.current_mode == "chat":
+			append_latest_narrative_entry()
+		else:
+			NarrativeManager.invalidate_mode_cache(ui, "chat")
 		set_ui_locked(false)
 		_trigger_auto_save()
+		call_deferred("_dispatch_next_queued_request")
 		return
 
 	var game_err_block: String = "[color=#f87171]❌ Ошибка обращения к модели:\n" + msg + "[/color]"
-	var game_combined: String = (partial_text + "\n\n[color=#fbbf24]⚠️ Ответ прерван:[/color]\n" + game_err_block) if partial_text != "" else game_err_block
+	var game_combined: String = (NarrativeManager.heal_partial_markdown(partial_text) + "\n\n[color=#fbbf24]⚠️ Ответ прерван:[/color]\n" + game_err_block) if partial_text != "" else game_err_block
+	var prev_em: String = story.current_mode
+	if prev_em != "game":
+		_suppress_story_entry_signal = true
+		story.current_mode = "game"
 	story.add_story_entry(err_action, game_combined)
 	_stamp_latest_log_entry(_pending_user_timestamp)
+	if prev_em != "game":
+		story.current_mode = prev_em
+		_suppress_story_entry_signal = false
+		NarrativeManager.invalidate_mode_cache(ui, "game")
 	_pending_user_timestamp = ""
 	story.pending_user_action = ""
 	set_ui_locked(false)
 	_trigger_auto_save()
+	call_deferred("_dispatch_next_queued_request")
 
 func _on_models_loaded(count: int, err: String) -> void:
 	if count > 0:
@@ -1701,6 +2190,12 @@ func _on_models_loaded(count: int, err: String) -> void:
 
 func _on_clear_mode_pressed() -> void:
 	active_pending_task.clear()
+	var kept_q: Array[Dictionary] = []
+	for q_it in request_queue:
+		if str(q_it.get("mode", "")) != story.current_mode:
+			kept_q.append(q_it)
+	request_queue = kept_q
+	_refresh_queue_placeholders_ui()
 	_tray_has_error = false
 	_tray_has_unread_response = false
 	_tray_unread_mode = ""
@@ -2988,9 +3483,12 @@ func set_mode(mode: String) -> void:
 			refresh_choices()
 		_sync_feed_spacers()
 		NarrativeManager.activate_cached_mode(ui, mode)
+		NarrativeManager.set_live_stream_visible_for_mode(ui, mode)
+		_refresh_queue_placeholders_ui()
 		call_deferred("_sync_feed_spacers")
 	else:
 		rebuild_narrative()
+		NarrativeManager.set_live_stream_visible_for_mode(ui, mode)
 	if is_switching:
 		var fade_targets: Array = []
 		for k in ["messages_scroll", "welcome_scroll", "choices_scroll"]:
@@ -3057,6 +3555,7 @@ func append_latest_narrative_entry() -> void:
 		_on_toggle_temp_context_index,
 		_on_delete_message_index
 	)
+	_refresh_queue_placeholders_ui()
 	call_deferred("_sync_feed_spacers")
 
 func rebuild_narrative() -> void:
@@ -3077,6 +3576,7 @@ func rebuild_narrative() -> void:
 		_on_toggle_temp_context_index,
 		_on_delete_message_index
 	)
+	_refresh_queue_placeholders_ui()
 	call_deferred("_sync_feed_spacers")
 
 func _on_toggle_think_index(idx: int) -> void:
@@ -3241,14 +3741,22 @@ func set_ui_locked(locked: bool) -> void:
 			_user_scrolled_up_during_gen = false
 	_update_tray_indicator()
 	var game_focus_locked: bool = sandbox_manager != null and sandbox_manager.is_game_focused
-	ui["input_text_edit"].editable = (not locked) and (not game_focus_locked)
-	ui["send_button"].disabled = locked
+	ui["input_text_edit"].editable = not game_focus_locked
+	ui["send_button"].disabled = false
+	if not locked:
+		_stop_holding = false
+		_stop_hold_elapsed = 0.0
+	_refresh_send_stop_button()
 	ui["fast_mode_btn"].disabled = locked
 	if ui.has("web_search_btn"):
 		ui["web_search_btn"].disabled = locked
 	_update_no_context_btn_ui()
 	_update_temp_context_btn_ui()
 	_sync_compress_button_state()
+	if not locked and _pending_post_agent_action != "":
+		var pa: String = _pending_post_agent_action
+		_pending_post_agent_action = ""
+		call_deferred("_run_post_agent_action", pa)
 
 	if not locked and not is_bg_expanding:
 		_refresh_idle_status()
@@ -3257,7 +3765,7 @@ func set_ui_locked(locked: bool) -> void:
 
 	refresh_choices()
 
-func begin_live_stream(user_text: String, status_text: String = "") -> void:
+func begin_live_stream(user_text: String, status_text: String = "", target_mode: String = "") -> void:
 	_live_stream_text = ""
 	_live_stream_clean_text = ""
 	_live_stream_shown_len = 0
@@ -3267,7 +3775,18 @@ func begin_live_stream(user_text: String, status_text: String = "") -> void:
 	_live_stream_last_render_ms = 0
 	_live_thinking_pending = ""
 	_live_thinking_flush_ms = 0
-	NarrativeManager.begin_live_stream_card(ui, user_text, status_text, story.current_mode, layout.current_font_size)
+	var eff_mode: String = target_mode if target_mode != "" else story.current_mode
+	NarrativeManager.begin_live_stream_card(ui, user_text, status_text, eff_mode, layout.current_font_size, story.current_mode)
+
+func reset_live_stream_turn(status_text: String = "") -> void:
+	_live_stream_text = ""
+	_live_stream_clean_text = ""
+	_live_stream_shown_len = 0
+	_live_stream_reveal_accum = 0.0
+	_live_stream_status = status_text
+	_live_stream_dirty = false
+	_live_stream_last_render_ms = 0
+	NarrativeManager.reset_live_stream_body_for_next_step(ui, status_text, layout.current_font_size)
 
 func set_live_stream_status(status_text: String) -> void:
 	_live_stream_status = status_text
@@ -3295,11 +3814,12 @@ func _on_stream_status_changed(status_text: String, elapsed: float, tokens: int)
 	_set_live_status_color(true)
 
 func _on_token_received(delta: String) -> void:
-	if story.current_mode == "chat":
+	var is_chat_gen: bool = (_active_gen_mode == "chat") or (_active_gen_mode == "" and story.current_mode == "chat")
+	if is_chat_gen:
 		if not ui.has("live_stream_body"):
-			begin_live_stream("", "✍️ Ответ...")
+			begin_live_stream("", "✍️ Ответ...", "chat")
 		_live_stream_text += delta
-		if _live_stream_text.find("<") == -1:
+		if _live_stream_text.find("<") == -1 and _live_stream_text.find("```") == -1 and not _live_stream_text.ends_with("`"):
 			_live_stream_clean_text = _live_stream_text.strip_edges(true, false)
 		else:
 			_live_stream_clean_text = NarrativeManager.clean_live_stream_preview(_live_stream_text)
@@ -3308,7 +3828,8 @@ func _on_token_received(delta: String) -> void:
 			_live_stream_reveal_accum = 0.0
 			_live_stream_dirty = false
 			NarrativeManager.update_live_stream_card(ui, _live_stream_clean_text.substr(0, _live_stream_shown_len), _live_stream_status, layout.current_font_size, Callable(self, "_on_live_code_copied"), true)
-			NarrativeManager.pin_live_stream_bottom_if_needed(ui)
+			if story.current_mode == "chat":
+				NarrativeManager.pin_live_stream_bottom_if_needed(ui)
 
 func _on_thinking_token_received(delta: String) -> void:
 	_live_thinking_pending += delta
@@ -3437,7 +3958,7 @@ func _show_live_slash_info(kind: String) -> void:
 		_append_system_notice_to_chat("📚 /context", _format_slash_context_markdown())
 
 func _format_slash_status_markdown() -> String:
-	var app_ver: String = str(ProjectSettings.get_setting("application/config/version", "0.6.5"))
+	var app_ver: String = str(ProjectSettings.get_setting("application/config/version", "0.6.6"))
 	var cur_v: Dictionary = vendor_manager.find_vendor_by_url(api.base_url) if vendor_manager != null else {}
 	var v_name: String = str(cur_v.get("name", api.base_url)) if not cur_v.is_empty() else api.base_url
 	var proto: String = api.detect_provider()
@@ -3624,12 +4145,120 @@ func _execute_slash_command(cmd: Dictionary, args_str: String = "") -> void:
 			_on_open_last_sandbox_requested()
 		"stop":
 			if is_generating:
-				api.cancel_active_stream()
-				show_toast("⏹️ Остановка генерации...")
+				var clear_q: bool = cmd_args.strip_edges().to_lower() in ["all", "queue", "все", "всё"]
+				_request_stop_generation(clear_q)
+			elif not request_queue.is_empty():
+				request_queue.clear()
+				_refresh_queue_placeholders_ui()
+				show_toast("🧹 Очередь очищена")
 			else:
 				show_toast("Сейчас ничего не генерируется")
 		"quit":
 			_quit_application()
+
+func _run_post_agent_action(action_name: String) -> void:
+	if is_generating:
+		return
+	if action_name == "compact":
+		if settings_drawer == null or settings_drawer.compress_context_available:
+			_on_compress_context_requested()
+	elif action_name == "clear":
+		_on_clear_mode_pressed()
+		show_toast("🧹 История очищена (по команде агента)")
+
+func execute_builtin_command_for_agent(cmd_name: String, args_str: String = "") -> Dictionary:
+	if story == null or story.current_mode != "chat":
+		return {"is_error": true, "output": "Выполнение команд агентом доступно только в режиме Чата."}
+	if slash_manager == null or not slash_manager.is_builtin_agent_allowed(cmd_name):
+		return {"is_error": true, "output": "Встроенная команда /%s не разрешена для агента." % cmd_name}
+	match cmd_name:
+		"status":
+			if api != null and ApiClient.is_local_host(str(api._parse_url(api.base_url).get("host", ""))):
+				await api.fetch_active_model_context_limit(get_tree())
+				update_smartbar_ui()
+			return {"is_error": false, "output": _format_slash_status_markdown()}
+		"context":
+			if api != null and ApiClient.is_local_host(str(api._parse_url(api.base_url).get("host", ""))):
+				await api.fetch_active_model_context_limit(get_tree())
+				update_smartbar_ui()
+			return {"is_error": false, "output": _format_slash_context_markdown()}
+		"compact":
+			if settings_drawer != null and not settings_drawer.compress_context_available:
+				return {"is_error": true, "output": settings_drawer.compress_context_tooltip if settings_drawer.compress_context_tooltip != "" else "Сжатие контекста сейчас недоступно."}
+			_pending_post_agent_action = "compact"
+			return {"is_error": false, "output": "Сжатие контекста (/compact) запланировано и запустится сразу после завершения этого ответа."}
+		"clear":
+			_pending_post_agent_action = "clear"
+			return {"is_error": false, "output": "Очистка истории чата (/clear) запланирована и выполнится сразу после завершения этого ответа."}
+		"model":
+			if args_str != "":
+				if _try_switch_model_by_query(args_str):
+					return {"is_error": false, "output": "Активная модель переключена на %s." % api.model_name}
+				return {"is_error": true, "output": "Модель «%s» не найдена среди активных провайдеров." % args_str}
+			if model_switcher != null and ui.has("smart_bar_panel") and ui.has("smart_bar_button"):
+				model_switcher.toggle_below(ui["smart_bar_panel"], ui["smart_bar_button"])
+			return {"is_error": false, "output": "Открыт выбор модели. Текущая модель: %s." % api.model_name}
+		"think":
+			api.set_model_reasoning_manual_override(api.base_url, api.model_name)
+			api.fast_mode = false
+			_user_preferred_fast_mode = false
+			_update_fast_mode_btn_ui()
+			if settings_drawer != null:
+				settings_drawer.save_settings()
+			return {"is_error": false, "output": "Включён режим с размышлениями (🧠 Мысли)."}
+		"fast":
+			api.set_model_reasoning_manual_override(api.base_url, api.model_name)
+			api.fast_mode = true
+			_user_preferred_fast_mode = true
+			_update_fast_mode_btn_ui()
+			if settings_drawer != null:
+				settings_drawer.save_settings()
+			return {"is_error": false, "output": "Включён быстрый режим без размышлений (⚡ Быстро)."}
+		"nocontext":
+			_on_no_context_toggled()
+			return {"is_error": false, "output": "Режим «Без контекста»: %s." % ("Вкл" if no_context_mode else "Выкл")}
+		"temp":
+			_on_temp_context_toggled()
+			return {"is_error": false, "output": "Режим «Временный контекст»: %s." % ("Вкл" if temp_context_mode else "Выкл")}
+		"search":
+			_on_web_search_toggled()
+			return {"is_error": false, "output": "Веб-поиск: %s." % ("Вкл" if (web_search_manager != null and web_search_manager.enabled) else "Выкл")}
+		"theme":
+			var a_low: String = args_str.strip_edges().to_lower()
+			if a_low == "dark" or a_low == "темная" or a_low == "тёмная":
+				_on_theme_mode_selected(ThemeManager.ThemeMode.DARK)
+			elif a_low == "light" or a_low == "светлая":
+				_on_theme_mode_selected(ThemeManager.ThemeMode.LIGHT)
+			elif a_low == "system" or a_low == "auto" or a_low == "системная":
+				_on_theme_mode_selected(ThemeManager.ThemeMode.SYSTEM)
+			else:
+				_on_theme_button_pressed()
+			return {"is_error": false, "output": "Тема оформления обновлена."}
+		"providers":
+			_on_open_vendors_pressed()
+			return {"is_error": false, "output": "Открыто окно «Провайдеры и ключи»."}
+		"mcp":
+			_on_open_mcp_pressed()
+			return {"is_error": false, "output": "Открыто окно «MCP и инструменты»."}
+		"commands":
+			_on_open_slash_commands_pressed()
+			return {"is_error": false, "output": "Открыт редактор слэш-команд (/commands)."}
+		"settings":
+			if settings_drawer != null and ui.has("smart_bar_panel") and ui.has("settings_btn"):
+				settings_drawer.toggle_below(ui["smart_bar_panel"], ui["settings_btn"])
+			return {"is_error": false, "output": "Открыта панель настроек."}
+		"find":
+			open_find_in_page()
+			return {"is_error": false, "output": "Открыт поиск по переписке."}
+		"copy":
+			_on_copy_all_pressed()
+			return {"is_error": false, "output": "Переписка текущего режима скопирована в буфер обмена."}
+		"export":
+			if session_manager != null:
+				session_manager.export_session(story.current_mode, story.get_active_log(), quest, api)
+				return {"is_error": false, "output": "Запущен экспорт текущей сессии."}
+			return {"is_error": true, "output": "Менеджер сессий недоступен."}
+	return {"is_error": true, "output": "Команда /%s не поддерживается для вызова агентом." % cmd_name}
 
 func _on_vendor_applied(vendor: Dictionary, model_name: String) -> void:
 	if settings_drawer != null:
@@ -3648,18 +4277,19 @@ func _write_instance_lock_heartbeat() -> void:
 		return
 	var f: FileAccess = FileAccess.open(INSTANCE_LOCK_FILE, FileAccess.WRITE)
 	if f != null:
-		f.store_string(JSON.stringify({"pid": OS.get_process_id(), "ts": Time.get_unix_time_from_system()}))
+		f.store_string(JSON.stringify({"pid": OS.get_process_id(), "ts": Time.get_unix_time_from_system(), "port": _instance_bound_port}))
 		f.close()
 
-func _send_instance_wakeup_signal() -> void:
+func _send_instance_wakeup_signal(target_port: int = SINGLE_INSTANCE_PORT) -> void:
 	var fw: FileAccess = FileAccess.open(INSTANCE_WAKEUP_FILE, FileAccess.WRITE)
 	if fw != null:
 		fw.store_string(str(Time.get_unix_time_from_system()))
 		fw.close()
-	var peer: PacketPeerUDP = PacketPeerUDP.new()
-	if peer.set_dest_address("127.0.0.1", SINGLE_INSTANCE_PORT) == OK:
-		peer.put_packet("WAKEUP".to_utf8_buffer())
-	peer.close()
+	if target_port > 0:
+		var peer: PacketPeerUDP = PacketPeerUDP.new()
+		if peer.set_dest_address("127.0.0.1", target_port) == OK:
+			peer.put_packet("WAKEUP".to_utf8_buffer())
+		peer.close()
 
 func _check_and_notify_existing_instance() -> bool:
 	if not _is_desktop_tray_platform():
@@ -3667,6 +4297,9 @@ func _check_and_notify_existing_instance() -> bool:
 	var my_pid: int = OS.get_process_id()
 	var now_ts: float = Time.get_unix_time_from_system()
 	var lock_active: bool = false
+	var lk_pid: int = -1
+	var lk_port: int = SINGLE_INSTANCE_PORT
+	var lk_age: float = 9999.0
 	if FileAccess.file_exists(INSTANCE_LOCK_FILE):
 		var fl: FileAccess = FileAccess.open(INSTANCE_LOCK_FILE, FileAccess.READ)
 		if fl != null:
@@ -3674,20 +4307,47 @@ func _check_and_notify_existing_instance() -> bool:
 			fl.close()
 			if parsed is Dictionary:
 				var d_lk: Dictionary = parsed as Dictionary
-				var lk_pid: int = int(d_lk.get("pid", -1))
+				lk_pid = int(d_lk.get("pid", -1))
 				var lk_ts: float = float(d_lk.get("ts", 0.0))
-				if lk_pid > 0 and lk_pid != my_pid and absf(now_ts - lk_ts) < 3.5:
+				lk_port = int(d_lk.get("port", SINGLE_INSTANCE_PORT))
+				lk_age = absf(now_ts - lk_ts)
+				if lk_pid > 0 and lk_pid != my_pid and lk_age < 5.0:
 					lock_active = true
-	_instance_udp = UDPServer.new()
-	var listen_err: int = _instance_udp.listen(SINGLE_INSTANCE_PORT, "127.0.0.1")
-	if listen_err != OK or lock_active:
-		if _instance_udp != null and _instance_udp.is_listening():
-			_instance_udp.stop()
-		_instance_udp = null
-		_send_instance_wakeup_signal()
-		_is_quitting_app = true
-		get_tree().quit(0)
-		return true
+
+	# Если найден свежий heartbeat другого PID — проверяем, действительно ли занят его UDP-порт (защита от зарезервированных портов Windows Hyper-V/WSL и зависших lock-файлов после краша)
+	if lock_active:
+		var probe_port: int = lk_port if lk_port > 0 else SINGLE_INSTANCE_PORT
+		var probe_udp: UDPServer = UDPServer.new()
+		var probe_err: int = probe_udp.listen(probe_port, "127.0.0.1")
+		if probe_err != OK or lk_port <= 0:
+			if probe_udp.is_listening():
+				probe_udp.stop()
+			_log_step("Main: обнаружен активный экземпляр (pid=%d, age=%.1fs, port=%d) — передаём фокус и выходим" % [lk_pid, lk_age, probe_port])
+			_send_instance_wakeup_signal(probe_port)
+			_is_quitting_app = true
+			get_tree().quit(0)
+			return true
+		# Порт свободен — предыдущий процесс уже завершился; используем этот сокет сами
+		_instance_udp = probe_udp
+		_instance_bound_port = probe_port
+		_log_step("Main: найден устаревший instance_lock (pid=%d), порт %d свободен — запускаемся нормально" % [lk_pid, probe_port])
+	else:
+		# Пробуем основной порт и резервные (на Windows 11 Hyper-V/WSL может резервировать диапазон 49152..65535!)
+		var candidate_ports: Array[int] = [SINGLE_INSTANCE_PORT, 38741, 38742, 38743, 0]
+		_instance_bound_port = 0
+		for cand_p in candidate_ports:
+			var try_udp: UDPServer = UDPServer.new()
+			var err_u: int = try_udp.listen(cand_p, "127.0.0.1")
+			if err_u == OK:
+				_instance_udp = try_udp
+				_instance_bound_port = cand_p
+				if cand_p != SINGLE_INSTANCE_PORT:
+					_log_step("Main: порт %d занят ОС/Windows — single-instance переключён на резервный порт %d" % [SINGLE_INSTANCE_PORT, cand_p])
+				break
+			try_udp.stop()
+		if _instance_udp == null:
+			_log_step("Main: UDP single-instance недоступен (ограничение ОС/фаервола) — работаем через файловый wakeup")
+
 	if FileAccess.file_exists(INSTANCE_WAKEUP_FILE):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(INSTANCE_WAKEUP_FILE))
 	_write_instance_lock_heartbeat()
@@ -3949,6 +4609,7 @@ func _apply_theme_to_ui() -> void:
 	if quest != null and quest.is_game_active:
 		update_character_ui()
 		refresh_choices()
+	_refresh_send_stop_button()
 	if story != null and ui.has("narrative_box"):
 		NarrativeManager.invalidate_mode_cache(ui)
 		rebuild_narrative()

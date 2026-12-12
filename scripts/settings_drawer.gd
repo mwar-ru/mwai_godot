@@ -37,6 +37,7 @@ var _sounds_expanded: bool = false
 var _sound_file_dialog: FileDialog = null
 var _picking_sound_id: String = ""
 var _sound_error_text: String = ""
+var _sound_path_drafts: Dictionary = {}
 var _sound_vol_lbl: Label = null
 var timeout_spin: SpinBox
 var web_search_enabled: bool = false
@@ -198,7 +199,7 @@ func build_ui() -> void:
 	var small_f: int = CommonStyle.caption_font_size()
 	var is_port: bool = _is_current_portrait()
 	_last_built_is_portrait = 1 if is_port else 0
-	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.6.5"))
+	var ver_str: String = str(ProjectSettings.get_setting("application/config/version", "0.6.6"))
 	add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 14, 12, 10, 14, 0.34 if dark else 0.16))
 
 	var outer_vbox: VBoxContainer = VBoxContainer.new()
@@ -744,7 +745,7 @@ func build_ui() -> void:
 
 				var cur_custom: String = sound_manager.get_custom_path(sid)
 				var path_le: LineEdit = LineEdit.new()
-				path_le.text = cur_custom
+				path_le.text = str(_sound_path_drafts[sid]) if _sound_path_drafts.has(sid) else cur_custom
 				path_le.placeholder_text = "Встроенный звук (.wav / .ogg / .mp3)"
 				path_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				path_le.custom_minimum_size = Vector2(0, 28)
@@ -764,8 +765,10 @@ func build_ui() -> void:
 							_rebuild_preserving_scroll()
 							return
 					_sound_error_text = ""
+					_sound_path_drafts.erase(sid)
 					sound_manager.set_custom_path(sid, clean_p)
 					_rebuild_preserving_scroll()
+				path_le.text_changed.connect(func(new_t: String): _sound_path_drafts[sid] = new_t)
 				path_le.text_submitted.connect(func(new_t: String): apply_custom_path.call(new_t))
 				path_le.focus_exited.connect(func(): apply_custom_path.call(path_le.text))
 				s_bot.add_child(path_le)
@@ -790,6 +793,7 @@ func build_ui() -> void:
 					CommonStyle.apply_accent_button_style(rst_btn, false, 7, 4, 2)
 					rst_btn.pressed.connect(func():
 						_sound_error_text = ""
+						_sound_path_drafts.erase(sid)
 						sound_manager.set_custom_path(sid, "")
 						sound_manager.preview_sound(sid)
 						_rebuild_preserving_scroll()
@@ -1141,6 +1145,7 @@ func _on_sound_file_selected(path: String) -> void:
 		_rebuild_preserving_scroll()
 		return
 	_sound_error_text = ""
+	_sound_path_drafts.erase(_picking_sound_id)
 	sound_manager.set_custom_path(_picking_sound_id, path)
 	sound_manager.preview_sound(_picking_sound_id)
 	_rebuild_preserving_scroll()

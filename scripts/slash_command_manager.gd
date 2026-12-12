@@ -4,6 +4,7 @@ extends Node
 signal commands_changed
 signal shell_command_started(cmd_name: String, in_terminal: bool)
 signal shell_command_finished(cmd_name: String, exit_code: int, output_text: String, timed_out: bool, in_terminal: bool)
+signal _job_completed(job_id: String, result: Dictionary)
 
 const CONFIG_PATH: String = "user://slash_commands.json"
 const TMP_SUBDIR: String = "slash_tmp"
@@ -242,7 +243,14 @@ const BUILTIN_COMMANDS: Array = [
 	},
 ]
 
+const AGENT_ELIGIBLE_BUILTINS: Array = [
+	"status", "context", "compact", "model", "think", "fast",
+	"nocontext", "temp", "search", "theme", "providers", "mcp",
+	"commands", "settings", "find", "copy", "export", "clear",
+]
+
 var custom_commands: Array = []
+var agent_builtin_commands: Dictionary = {}
 var _active_jobs: Array = []
 var _poll_timer: Timer = null
 var _cached_shell_info: Dictionary = {}
@@ -376,12 +384,121 @@ func is_builtin_name(cmd_name: String) -> bool:
 			return true
 	return false
 
+static func is_builtin_agent_eligible(cmd_name: String) -> bool:
+	return AGENT_ELIGIBLE_BUILTINS.has(normalize_command_name(cmd_name))
+
+func is_builtin_agent_allowed(cmd_name: String) -> bool:
+	var norm: String = normalize_command_name(cmd_name)
+	if not AGENT_ELIGIBLE_BUILTINS.has(norm):
+		return false
+	return bool(agent_builtin_commands.get(norm, false))
+
+func set_builtin_agent_allowed(cmd_name: String, allowed: bool) -> void:
+	var norm: String = normalize_command_name(cmd_name)
+	if not AGENT_ELIGIBLE_BUILTINS.has(norm):
+		return
+	if allowed:
+		agent_builtin_commands[norm] = true
+	else:
+		agent_builtin_commands.erase(norm)
+	save_commands()
+	commands_changed.emit()
+
+func set_custom_agent_allowed(cmd_id: String, allowed: bool) -> void:
+	for i in range(custom_commands.size()):
+		if custom_commands[i] is Dictionary and str((custom_commands[i] as Dictionary).get("id", "")) == cmd_id:
+			(custom_commands[i] as Dictionary)["allow_agent"] = allowed
+			save_commands()
+			commands_changed.emit()
+			return
+
+func get_agent_allowed_commands() -> Array:
+	var out: Array = []
+	if is_desktop_shell_supported():
+		for c in custom_commands:
+			if not (c is Dictionary):
+				continue
+			var cd: Dictionary = (c as Dictionary).duplicate(true)
+			if bool(cd.get("enabled", true)) and bool(cd.get("allow_agent", false)):
+				cd["builtin"] = false
+				out.append(cd)
+	for b in BUILTIN_COMMANDS:
+		var bd: Dictionary = b as Dictionary
+		var bname: String = str(bd.get("name", ""))
+		if is_builtin_agent_allowed(bname):
+			var copy_b: Dictionary = bd.duplicate(true)
+			copy_b["builtin"] = true
+			copy_b["allow_agent"] = true
+			out.append(copy_b)
+	return out
+
+func has_agent_commands() -> bool:
+	return not get_agent_allowed_commands().is_empty()
+
+static func is_slash_call(srv_id: String, tool_name: String) -> bool:
+	var sl: String = srv_id.strip_edges().to_lower()
+	if sl == "slash_cmd" or sl == "slash" or sl == "slash_commands" or sl == "commands" or sl == "cmd":
+		return true
+	var tl: String = tool_name.strip_edges().to_lower()
+	return tl.begins_with("/") or tl.begins_with("slash_")
+
+func resolve_agent_command(tool_name: String) -> Dictionary:
+	var tok: String = tool_name.strip_edges().to_lower()
+	while tok.begins_with("/"):
+		tok = tok.substr(1)
+	if tok.begins_with("slash_"):
+		tok = tok.substr(6)
+	elif tok.begins_with("cmd_"):
+		tok = tok.substr(4)
+	tok = normalize_command_name(tok)
+	if tok == "":
+		return {}
+	for item in get_agent_allowed_commands():
+		var d: Dictionary = item as Dictionary
+		if str(d.get("name", "")).to_lower() == tok:
+			return d
+		var aliases: Variant = d.get("aliases", [])
+		if aliases is Array and (aliases as Array).has(tok):
+			return d
+	return {}
+
+func build_agent_system_prompt(compact: bool = false) -> String:
+	var allowed: Array = get_agent_allowed_commands()
+	if allowed.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	if compact:
+		lines.append("Команды приложения (только Чат): <mcp_call>{\"server\":\"slash_cmd\",\"tool\":\"<имя>\",\"arguments\":{\"args\":\"\"}}</mcp_call>.")
+		var items_c: PackedStringArray = PackedStringArray()
+		for c in allowed:
+			var d: Dictionary = c as Dictionary
+			items_c.append("%s (%s)" % [str(d.get("name", "")), str(d.get("description", "")).substr(0, 60)])
+		lines.append("Доступны: " + "; ".join(items_c))
+		return "\n".join(lines)
+	lines.append("⌨️ РАЗРЕШЁННЫЕ КОМАНДЫ ПРИЛОЖЕНИЯ И SHELL (доступны только в режиме Чата):")
+	lines.append("Пользователь явно разрешил тебе вызывать перечисленные ниже команды как инструменты через блок:")
+	lines.append("<mcp_call>{\"server\":\"slash_cmd\",\"tool\":\"<имя_команды>\",\"arguments\":{\"args\":\"\"}}</mcp_call>")
+	lines.append("Правила: 1) Вызывай команду ТОЛЬКО по явной просьбе пользователя выполнить это действие; 2) Поле arguments.args необязательно (передавай туда аргумент, если команда его принимает, например имя модели или тему dark/light/system); 3) Не придумывай команды вне этого списка.")
+	lines.append("Список разрешённых команд:")
+	for c in allowed:
+		var d: Dictionary = c as Dictionary
+		var cname: String = str(d.get("name", ""))
+		var cdesc: String = str(d.get("description", ""))
+		var is_b: bool = bool(d.get("builtin", false))
+		var kind_tag: String = "Встроенная" if is_b else ("Shell, окно терминала" if bool(d.get("run_in_terminal", false)) else "Shell, фон")
+		var ah: String = str(d.get("arg_hint", ""))
+		var arg_note: String = (" | аргументы: " + ah) if ah != "" else ""
+		lines.append("- `%s` [%s]: %s%s" % [cname, kind_tag, cdesc, arg_note])
+	return "\n".join(lines)
+
 func get_builtin_commands() -> Array:
 	var out: Array = []
 	for b in BUILTIN_COMMANDS:
 		var d: Dictionary = (b as Dictionary).duplicate(true)
 		d["builtin"] = true
 		d["enabled"] = true
+		d["agent_eligible"] = is_builtin_agent_eligible(str(d.get("name", "")))
+		d["allow_agent"] = is_builtin_agent_allowed(str(d.get("name", "")))
 		out.append(d)
 	return out
 
@@ -529,6 +646,7 @@ func upsert_custom_command(data: Dictionary) -> Dictionary:
 		"description": desc,
 		"script": script_text.strip_edges(),
 		"run_in_terminal": bool(data.get("run_in_terminal", false)),
+		"allow_agent": bool(data.get("allow_agent", false)),
 		"enabled": bool(data.get("enabled", true)),
 		"timeout_sec": clampi(int(data.get("timeout_sec", DEFAULT_TIMEOUT_SEC)), MIN_TIMEOUT_SEC, MAX_TIMEOUT_SEC),
 		"working_dir": str(data.get("working_dir", "")).strip_edges(),
@@ -564,8 +682,9 @@ func toggle_custom_command(cmd_id: String, enabled_val: bool) -> void:
 
 func save_commands() -> void:
 	var payload: Dictionary = {
-		"version": 1,
+		"version": 2,
 		"commands": custom_commands,
+		"agent_builtins": agent_builtin_commands,
 	}
 	var f: FileAccess = FileAccess.open(CONFIG_PATH, FileAccess.WRITE)
 	if f != null:
@@ -573,6 +692,7 @@ func save_commands() -> void:
 
 func load_commands() -> void:
 	custom_commands.clear()
+	agent_builtin_commands.clear()
 	if not FileAccess.file_exists(CONFIG_PATH):
 		return
 	var f: FileAccess = FileAccess.open(CONFIG_PATH, FileAccess.READ)
@@ -581,7 +701,14 @@ func load_commands() -> void:
 	var parsed: Variant = JSON.parse_string(f.get_as_text())
 	if not (parsed is Dictionary):
 		return
-	var arr: Variant = (parsed as Dictionary).get("commands", [])
+	var pd: Dictionary = parsed as Dictionary
+	var ab_var: Variant = pd.get("agent_builtins", {})
+	if ab_var is Dictionary:
+		for k in (ab_var as Dictionary).keys():
+			var norm_k: String = normalize_command_name(str(k))
+			if AGENT_ELIGIBLE_BUILTINS.has(norm_k) and bool((ab_var as Dictionary)[k]):
+				agent_builtin_commands[norm_k] = true
+	var arr: Variant = pd.get("commands", [])
 	if not (arr is Array):
 		return
 	for item in (arr as Array):
@@ -598,6 +725,7 @@ func load_commands() -> void:
 			"description": str(d.get("description", nm)).strip_edges(),
 			"script": sc,
 			"run_in_terminal": bool(d.get("run_in_terminal", false)),
+			"allow_agent": bool(d.get("allow_agent", false)),
 			"enabled": bool(d.get("enabled", true)),
 			"timeout_sec": clampi(int(d.get("timeout_sec", DEFAULT_TIMEOUT_SEC)), MIN_TIMEOUT_SEC, MAX_TIMEOUT_SEC),
 			"working_dir": str(d.get("working_dir", "")).strip_edges(),
@@ -636,7 +764,7 @@ static func _strip_ansi(raw_s: String) -> String:
 	rx.compile(char(27) + "\\[[0-9;?]*[ -/]*[@-~]")
 	return rx.sub(raw_s, "", true)
 
-func execute_custom_command(cmd_entry: Dictionary, args_str: String = "") -> Dictionary:
+func execute_custom_command(cmd_entry: Dictionary, args_str: String = "", silent_chat_notice: bool = false) -> Dictionary:
 	if not is_desktop_shell_supported():
 		return {"ok": false, "message": "Пользовательские shell-команды доступны только в ПК-версии (Windows / Linux / macOS)."}
 	var cmd_name: String = str(cmd_entry.get("name", "custom"))
@@ -653,8 +781,37 @@ func execute_custom_command(cmd_entry: Dictionary, args_str: String = "") -> Dic
 	var job_id: String = "%d_%d" % [Time.get_ticks_msec(), _job_seq]
 
 	if OS.has_feature("windows"):
-		return _launch_windows_command(cmd_name, expanded_script, args_str, work_dir, in_terminal, timeout_sec, shell_info, tmp_dir, job_id)
-	return _launch_unix_command(cmd_name, expanded_script, args_str, work_dir, in_terminal, timeout_sec, shell_info, tmp_dir, job_id)
+		return _launch_windows_command(cmd_name, expanded_script, args_str, work_dir, in_terminal, timeout_sec, shell_info, tmp_dir, job_id, silent_chat_notice)
+	return _launch_unix_command(cmd_name, expanded_script, args_str, work_dir, in_terminal, timeout_sec, shell_info, tmp_dir, job_id, silent_chat_notice)
+
+func execute_custom_command_async(cmd_entry: Dictionary, args_str: String = "") -> Dictionary:
+	var launch: Dictionary = execute_custom_command(cmd_entry, args_str, true)
+	if not bool(launch.get("ok", false)):
+		return {"is_error": true, "output": str(launch.get("message", "Не удалось запустить shell-команду."))}
+	if bool(launch.get("in_terminal", false)):
+		return {"is_error": false, "output": str(launch.get("output", "Команда открыта в отдельном окне терминала."))}
+	var target_id: String = str(launch.get("job_id", ""))
+	if target_id == "":
+		return {"is_error": true, "output": "Внутренняя ошибка отслеживания процесса команды."}
+	while is_inside_tree():
+		var sig_res: Array = await _job_completed
+		if sig_res.size() >= 2 and str(sig_res[0]) == target_id:
+			var r: Dictionary = sig_res[1] as Dictionary
+			var exit_code: int = int(r.get("exit_code", 0))
+			var timed_out: bool = bool(r.get("timed_out", false))
+			var out_txt: String = str(r.get("output", "")).strip_edges()
+			if timed_out:
+				var msg: String = "Команда прервана по таймауту (в фоновом режиме допустимы только разовые команды)."
+				if out_txt != "":
+					msg += "\nЧастичный вывод:\n" + out_txt
+				return {"is_error": true, "output": msg}
+			if exit_code != 0:
+				var err_msg: String = "Команда завершилась с кодом %d." % exit_code
+				if out_txt != "":
+					err_msg += "\n" + out_txt
+				return {"is_error": true, "output": err_msg}
+			return {"is_error": false, "output": out_txt if out_txt != "" else "Команда успешно выполнена (код 0, вывод пуст)."}
+	return {"is_error": true, "output": "Выполнение команды было прервано."}
 
 func _launch_windows_command(
 	cmd_name: String,
@@ -665,7 +822,8 @@ func _launch_windows_command(
 	timeout_sec: int,
 	shell_info: Dictionary,
 	tmp_dir: String,
-	job_id: String
+	job_id: String,
+	silent_chat_notice: bool = false
 ) -> Dictionary:
 	var exe: String = str(shell_info.get("executable", "powershell.exe"))
 	var label: String = str(shell_info.get("label", "PowerShell"))
@@ -705,9 +863,11 @@ func _launch_windows_command(
 			pid = OS.create_process(exe, ps_args, true)
 		if pid <= 0:
 			return {"ok": false, "message": "Не удалось открыть окно терминала (%s) для /%s." % [label, cmd_name]}
-		shell_command_started.emit(cmd_name, true)
-		shell_command_finished.emit(cmd_name, 0, "Команда открыта в отдельном окне терминала (%s)." % label, false, true)
-		return {"ok": true, "in_terminal": true, "message": ""}
+		var term_msg: String = "Команда открыта в отдельном окне терминала (%s)." % label
+		if not silent_chat_notice:
+			shell_command_started.emit(cmd_name, true)
+			shell_command_finished.emit(cmd_name, 0, term_msg, false, true)
+		return {"ok": true, "in_terminal": true, "job_id": job_id, "output": term_msg, "message": ""}
 
 	var out_path: String = tmp_dir.path_join("out_%s.txt" % job_id)
 	var code_path: String = tmp_dir.path_join("code_%s.txt" % job_id)
@@ -744,9 +904,10 @@ func _launch_windows_command(
 	if pid <= 0:
 		_remove_if_exists(script_path)
 		return {"ok": false, "message": "Не удалось запустить оболочку (%s) для /%s." % [label, cmd_name]}
-	_register_background_job(cmd_name, pid, script_path, out_path, code_path, timeout_sec)
-	shell_command_started.emit(cmd_name, false)
-	return {"ok": true, "in_terminal": false, "message": ""}
+	_register_background_job(job_id, cmd_name, pid, script_path, out_path, code_path, timeout_sec, silent_chat_notice)
+	if not silent_chat_notice:
+		shell_command_started.emit(cmd_name, false)
+	return {"ok": true, "in_terminal": false, "job_id": job_id, "message": ""}
 
 func _launch_unix_command(
 	cmd_name: String,
@@ -757,7 +918,8 @@ func _launch_unix_command(
 	timeout_sec: int,
 	shell_info: Dictionary,
 	tmp_dir: String,
-	job_id: String
+	job_id: String,
+	silent_chat_notice: bool = false
 ) -> Dictionary:
 	var exe: String = str(shell_info.get("executable", "/bin/bash"))
 	var label: String = str(shell_info.get("label", "Bash"))
@@ -800,9 +962,11 @@ func _launch_unix_command(
 				pid = OS.create_process(t_bin, t_args, false)
 		if pid <= 0:
 			return {"ok": false, "message": "Не удалось найти или открыть системный терминал для /%s." % cmd_name}
-		shell_command_started.emit(cmd_name, true)
-		shell_command_finished.emit(cmd_name, 0, "Команда открыта в отдельном окне терминала (%s)." % label, false, true)
-		return {"ok": true, "in_terminal": true, "message": ""}
+		var term_msg_u: String = "Команда открыта в отдельном окне терминала (%s)." % label
+		if not silent_chat_notice:
+			shell_command_started.emit(cmd_name, true)
+			shell_command_finished.emit(cmd_name, 0, term_msg_u, false, true)
+		return {"ok": true, "in_terminal": true, "job_id": job_id, "output": term_msg_u, "message": ""}
 
 	var out_path: String = tmp_dir.path_join("out_%s.txt" % job_id)
 	var code_path: String = tmp_dir.path_join("code_%s.txt" % job_id)
@@ -816,9 +980,10 @@ func _launch_unix_command(
 	if pid <= 0:
 		_remove_if_exists(script_path)
 		return {"ok": false, "message": "Не удалось запустить оболочку (%s) для /%s." % [label, cmd_name]}
-	_register_background_job(cmd_name, pid, script_path, out_path, code_path, timeout_sec)
-	shell_command_started.emit(cmd_name, false)
-	return {"ok": true, "in_terminal": false, "message": ""}
+	_register_background_job(job_id, cmd_name, pid, script_path, out_path, code_path, timeout_sec, silent_chat_notice)
+	if not silent_chat_notice:
+		shell_command_started.emit(cmd_name, false)
+	return {"ok": true, "in_terminal": false, "job_id": job_id, "message": ""}
 
 func _find_linux_terminal() -> Dictionary:
 	var candidates: Array = [
@@ -840,8 +1005,9 @@ func _find_linux_terminal() -> Dictionary:
 				return {"bin": full, "prefix": (c as Dictionary)["prefix"]}
 	return {}
 
-func _register_background_job(cmd_name: String, pid: int, script_path: String, out_path: String, code_path: String, timeout_sec: int) -> void:
+func _register_background_job(job_id: String, cmd_name: String, pid: int, script_path: String, out_path: String, code_path: String, timeout_sec: int, silent_chat_notice: bool = false) -> void:
 	_active_jobs.append({
+		"job_id": job_id,
 		"name": cmd_name,
 		"pid": pid,
 		"script_path": script_path,
@@ -849,6 +1015,7 @@ func _register_background_job(cmd_name: String, pid: int, script_path: String, o
 		"code_path": code_path,
 		"started_ms": Time.get_ticks_msec(),
 		"timeout_ms": timeout_sec * 1000,
+		"silent_chat_notice": silent_chat_notice,
 	})
 	if _poll_timer != null and _poll_timer.is_stopped():
 		_poll_timer.start()
@@ -899,7 +1066,16 @@ func _finish_job(job: Dictionary, timed_out: bool) -> void:
 	if out_text.length() > MAX_OUTPUT_CHARS:
 		out_text = out_text.substr(0, MAX_OUTPUT_CHARS) + "\n... (вывод обрезан)"
 	_cleanup_job_files(job)
-	shell_command_finished.emit(cmd_name, exit_code, out_text, timed_out, false)
+	var jid: String = str(job.get("job_id", ""))
+	if jid != "":
+		_job_completed.emit(jid, {
+			"cmd_name": cmd_name,
+			"exit_code": exit_code,
+			"output": out_text,
+			"timed_out": timed_out,
+		})
+	if not bool(job.get("silent_chat_notice", false)):
+		shell_command_finished.emit(cmd_name, exit_code, out_text, timed_out, false)
 
 func _cleanup_job_files(job: Dictionary) -> void:
 	_remove_if_exists(str(job.get("script_path", "")))
