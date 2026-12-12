@@ -4145,7 +4145,7 @@ func _execute_slash_command(cmd: Dictionary, args_str: String = "") -> void:
 			_on_open_last_sandbox_requested()
 		"stop":
 			if is_generating:
-				var clear_q: bool = cmd_args.strip_edges().to_lower() in ["all", "queue", "все", "всё"]
+				var clear_q: bool = args_str.strip_edges().to_lower() in ["all", "queue", "все", "всё"]
 				_request_stop_generation(clear_q)
 			elif not request_queue.is_empty():
 				request_queue.clear()
