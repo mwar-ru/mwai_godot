@@ -1768,7 +1768,7 @@ func _extract_partial_game_narrative(raw_text: String) -> String:
 	if cleaned == "":
 		return ""
 	if cleaned.begins_with("{") or cleaned.find("\"narrative\"") != -1:
-		var re_n: RegEx = RegEx.create_from_string("(?s)\"narrative\"\s*:\s*\"((?:\\\\.|[^\"\\\\])*)")
+		var re_n: RegEx = RegEx.create_from_string("(?s)\"narrative\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)")
 		var m: RegExMatch = re_n.search(cleaned)
 		if m != null:
 			var extracted: String = m.get_string(1).replace("\\n", "\n").replace("\\\"", "\"").replace("\\\\", "\\").strip_edges()

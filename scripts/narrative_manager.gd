@@ -1679,7 +1679,7 @@ static func clean_live_stream_preview(raw_text: String) -> String:
 		if _re_live_fence_mcp == null:
 			_re_live_fence_mcp = RegEx.create_from_string("(?si)(?:^|\n)[ \t]*```[ \t]*(?:mcp_call|mcp_learn|tool_call|function_call)[^\n]*\n.*?\n[ \t]*```")
 		if _re_live_fence_mcp_open == null:
-			_re_live_fence_mcp_open = RegEx.create_from_string("(?si)(?:^|\n)[ \t]*```[ \t]*(?:mcp_call|mcp_learn|tool_call|function_call)[\s\S]*$")
+			_re_live_fence_mcp_open = RegEx.create_from_string("(?si)(?:^|\n)[ \t]*```[ \t]*(?:mcp_call|mcp_learn|tool_call|function_call).*$")
 		cleaned = _re_live_fence_mcp.sub(cleaned, "\n", true)
 		cleaned = _re_live_fence_mcp_open.sub(cleaned, "", true)
 	# Убираем на хвосте недописанный маркер кодового блока (`, ``, ```mcp...), чтобы не мелькали обрывки кавычек
