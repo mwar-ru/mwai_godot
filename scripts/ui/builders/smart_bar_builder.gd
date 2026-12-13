@@ -15,20 +15,22 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	sb_row.add_theme_constant_override("separation", 5)
 
 	var mode_chat_btn: Button = Button.new()
-	mode_chat_btn.text = "💬 Чат"
+	mode_chat_btn.text = "Чат"
 	mode_chat_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
 	mode_chat_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	mode_chat_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	mode_chat_btn.custom_minimum_size = Vector2(0, 28)
+	IconManager.apply_button_icon(mode_chat_btn, "chat", 15)
 	sb_row.add_child(mode_chat_btn)
 	r["mode_chat_btn"] = mode_chat_btn
 
 	var mode_game_btn: Button = Button.new()
-	mode_game_btn.text = "🎮 Игра"
+	mode_game_btn.text = "Игра"
 	mode_game_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
 	mode_game_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	mode_game_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	mode_game_btn.custom_minimum_size = Vector2(0, 28)
+	IconManager.apply_button_icon(mode_game_btn, "game", 15)
 	sb_row.add_child(mode_game_btn)
 	r["mode_game_btn"] = mode_game_btn
 
@@ -50,13 +52,13 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	r["sb_update_status"] = sb_update_status
 
 	var vendors_btn: Button = Button.new()
-	vendors_btn.text = "🔌 Провайдеры"
+	vendors_btn.text = "Провайдеры"
 	vendors_btn.visible = false
 	sb_outer.add_child(vendors_btn)
 	r["vendors_btn"] = vendors_btn
 
 	var mcp_btn: Button = Button.new()
-	mcp_btn.text = "🧩 MCP"
+	mcp_btn.text = "MCP"
 	mcp_btn.visible = false
 	sb_outer.add_child(mcp_btn)
 	r["mcp_btn"] = mcp_btn
@@ -68,12 +70,14 @@ static func build(parent_vbox: VBoxContainer, r: Dictionary) -> void:
 	r["theme_btn"] = theme_btn
 
 	var settings_btn: Button = Button.new()
-	settings_btn.text = "⚙️"
+	settings_btn.text = ""
+	settings_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	settings_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
 	settings_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
 	settings_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	settings_btn.custom_minimum_size = Vector2(32, 28)
 	settings_btn.tooltip_text = "Настройки: провайдеры, MCP, тема, обои, масштаб, отступ шторки и обновления"
+	IconManager.apply_button_icon(settings_btn, "settings", 16)
 	sb_row.add_child(settings_btn)
 	r["settings_btn"] = settings_btn
 

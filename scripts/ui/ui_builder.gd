@@ -244,8 +244,65 @@ static func build(target: Control) -> Dictionary:
 	left_vbox.add_child(bot_edge_spacer)
 	r["bottom_edge_spacer"] = bot_edge_spacer
 
-	# 3) Перестраиваем строку ввода: [TextEdit 3..10 строк] | [2×2 сетка кнопок: Мысли/Сеть + Контекст/Временный] | [Большая ✈]
-	# Сетка 2×2 по высоте совпадает с большой кнопкой отправки, прилипает к верхнему краю и не растягивается при росте поля ввода!
+	# 2.5) Оборачиваем строку статуса в кликабельный триггер раскрывающегося меню режимов (справа остаётся только кнопка копирования контекста)
+	if r.has("live_status_label") and r["live_status_label"] is Label:
+		var st_lbl: Label = r["live_status_label"] as Label
+		var st_parent: Node = st_lbl.get_parent()
+		if st_parent != null:
+			var st_idx: int = st_lbl.get_index()
+			st_parent.remove_child(st_lbl)
+			var trigger_panel: PanelContainer = PanelContainer.new()
+			trigger_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			trigger_panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			trigger_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+			trigger_panel.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			trigger_panel.tooltip_text = "Нажмите, чтобы открыть панель режимов ответа, контекста и инструментов"
+			var trigger_hbox: HBoxContainer = HBoxContainer.new()
+			trigger_hbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			trigger_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			trigger_hbox.add_theme_constant_override("separation", 6)
+			st_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			st_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			trigger_hbox.add_child(st_lbl)
+			var chev_tr: TextureRect = TextureRect.new()
+			chev_tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			chev_tr.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+			chev_tr.size_flags_horizontal = Control.SIZE_SHRINK_END
+			chev_tr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			chev_tr.custom_minimum_size = Vector2(18, 18)
+			chev_tr.texture = IconManager.get_icon("chevron_up", 14, ThemeManager.get_palette()["text_muted"])
+			trigger_hbox.add_child(chev_tr)
+			trigger_panel.add_child(trigger_hbox)
+			st_parent.add_child(trigger_panel)
+			st_parent.move_child(trigger_panel, st_idx)
+			r["status_drawer_trigger"] = trigger_panel
+			r["status_drawer_chevron"] = chev_tr
+
+	if r.has("copy_all_button") and r["copy_all_button"] is Button:
+		var cp_b: Button = r["copy_all_button"] as Button
+		cp_b.text = ""
+		cp_b.tooltip_text = "Копировать весь контекст / диалог"
+		cp_b.focus_mode = Control.FOCUS_NONE
+		cp_b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		cp_b.custom_minimum_size = Vector2(32, 30)
+		IconManager.apply_button_icon(cp_b, "copy", 15)
+
+	# 2.8) Лента прикреплённых файлов к текущему сообщению (скрыта, пока файлов нет)
+	var att_scroll: ScrollContainer = ScrollContainer.new()
+	att_scroll.visible = false
+	att_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	att_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	att_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	att_scroll.custom_minimum_size = Vector2(0, 44)
+	var att_box: HBoxContainer = HBoxContainer.new()
+	att_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	att_box.add_theme_constant_override("separation", 6)
+	att_scroll.add_child(att_box)
+	r["pending_attachments_scroll"] = att_scroll
+	r["pending_attachments_box"] = att_box
+
+	# 3) Перестраиваем строку ввода: [TextEdit во всю ширину] | [Прикрепить файл] | [Отправить / Стоп]
+	# Все переключатели режимов (Мысли, Сеть, Контекст, Временный контекст) перенесены в раскрывающееся меню строки статуса!
 	if r.has("input_text_edit") and r["input_text_edit"] is TextEdit:
 		var te: TextEdit = r["input_text_edit"]
 		te.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
@@ -254,72 +311,42 @@ static func build(target: Control) -> Dictionary:
 		te.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		var inp_row: Node = te.get_parent()
 		if inp_row != null:
+			if inp_row.get_parent() == bottom_dock_vbox:
+				bottom_dock_vbox.add_child(att_scroll)
+				bottom_dock_vbox.move_child(att_scroll, inp_row.get_index())
+			else:
+				bottom_dock_vbox.add_child(att_scroll)
 			if inp_row is BoxContainer:
-				(inp_row as BoxContainer).add_theme_constant_override("separation", 4)
-			var fast_btn: Button = r.get("fast_mode_btn", null) as Button
-			if fast_btn == null:
-				fast_btn = Button.new()
-				r["fast_mode_btn"] = fast_btn
-			elif fast_btn.get_parent() != null:
-				fast_btn.get_parent().remove_child(fast_btn)
-			fast_btn.visible = true
-			fast_btn.focus_mode = Control.FOCUS_NONE
-			fast_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
-			fast_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			fast_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+				(inp_row as BoxContainer).add_theme_constant_override("separation", 5)
 
-			var ws_btn: Button = r.get("web_search_btn", null) as Button
-			if ws_btn == null:
-				ws_btn = Button.new()
-				r["web_search_btn"] = ws_btn
-			elif ws_btn.get_parent() != null:
-				ws_btn.get_parent().remove_child(ws_btn)
-			ws_btn.visible = true
-			ws_btn.focus_mode = Control.FOCUS_NONE
-			ws_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
-			ws_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			ws_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+			# Скрываем старые кнопки-переключатели для обратной совместимости (управление идёт через StatusControlsPopup)
+			for legacy_k in ["fast_mode_btn", "web_search_btn"]:
+				var lb: Button = r.get(legacy_k, null) as Button
+				if lb != null:
+					if lb.get_parent() != null:
+						lb.get_parent().remove_child(lb)
+					lb.visible = false
+					bottom_dock_vbox.add_child(lb)
 
-			var nc_btn: Button = Button.new()
-			nc_btn.text = "✓"
-			nc_btn.visible = true
-			nc_btn.focus_mode = Control.FOCUS_NONE
-			nc_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
-			nc_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			nc_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-			nc_btn.tooltip_text = "Контекст: ВКЛ — нажмите, чтобы отправить сообщение без контекста"
-			r["no_context_btn"] = nc_btn
-
-			var tc_btn: Button = Button.new()
-			tc_btn.text = "⏱️"
-			tc_btn.visible = true
-			tc_btn.focus_mode = Control.FOCUS_NONE
-			tc_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
-			tc_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			tc_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-			tc_btn.tooltip_text = "Временный контекст: ВЫКЛ — нажмите, чтобы использовать только сообщения с отметкой ⏳"
-			r["temp_context_btn"] = tc_btn
-
-			var toggles_grid: GridContainer = GridContainer.new()
-			toggles_grid.columns = 2
-			toggles_grid.size_flags_horizontal = Control.SIZE_SHRINK_END
-			toggles_grid.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-			toggles_grid.add_theme_constant_override("h_separation", 3)
-			toggles_grid.add_theme_constant_override("v_separation", 2)
-			toggles_grid.add_child(fast_btn)
-			toggles_grid.add_child(ws_btn)
-			toggles_grid.add_child(nc_btn)
-			toggles_grid.add_child(tc_btn)
-			r["input_toggles_grid"] = toggles_grid
-			r["input_toggles_col"] = toggles_grid
+			var attach_btn: Button = Button.new()
+			attach_btn.text = ""
+			attach_btn.focus_mode = Control.FOCUS_NONE
+			attach_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			attach_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+			attach_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+			attach_btn.custom_minimum_size = Vector2(40, 40)
+			attach_btn.tooltip_text = "Прикрепить файлы с устройства (также поддерживаются перетаскивание и Ctrl+V)"
+			IconManager.apply_button_icon(attach_btn, "paperclip", 18)
+			r["attach_file_btn"] = attach_btn
 
 			var send_btn: Button = r.get("send_button", null) as Button
 			if send_btn != null and send_btn.get_parent() != null:
 				send_btn.get_parent().remove_child(send_btn)
 
-			inp_row.add_child(toggles_grid)
+			inp_row.add_child(attach_btn)
 			if send_btn != null:
 				send_btn.focus_mode = Control.FOCUS_NONE
+				send_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 				send_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
 				send_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 				inp_row.add_child(send_btn)

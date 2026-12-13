@@ -125,6 +125,9 @@ var _tray_has_error: bool = false
 var _tray_has_unread_response: bool = false
 var _tray_unread_mode: String = ""
 var _user_scrolled_up_during_gen: bool = false
+var status_controls_popup: StatusControlsPopup = null
+var pending_attachments: Array = []
+var _file_picker_dialog: FileDialog = null
 
 func _log_step(msg: String) -> void:
 	var logger: Node = get_node_or_null("/root/AppLogger")
@@ -449,15 +452,26 @@ func _finish_startup_async() -> void:
 	settings_drawer.import_session_requested.connect(session_manager.open_session_picker)
 
 	_bind_events()
-	if ui.has("fast_mode_btn"):
-		ui["fast_mode_btn"].visible = true
+	status_controls_popup = StatusControlsPopup.new()
+	add_child(status_controls_popup)
+	status_controls_popup.toggle_fast_mode.connect(_on_fast_mode_toggled)
+	status_controls_popup.toggle_web_search.connect(_on_web_search_toggled)
+	status_controls_popup.toggle_no_context.connect(_on_no_context_toggled)
+	status_controls_popup.toggle_temp_context.connect(_on_temp_context_toggled)
+	status_controls_popup.bulk_main_context.connect(_on_bulk_main_context_pressed)
+	status_controls_popup.bulk_temp_context.connect(_on_bulk_temp_context_pressed)
+	status_controls_popup.compress_context.connect(_on_compress_context_requested)
+	status_controls_popup.open_find_in_page.connect(open_find_in_page)
+	status_controls_popup.attach_file_requested.connect(_on_attach_file_pressed)
+	status_controls_popup.clear_clipboard_cache_requested.connect(_on_clear_clipboard_cache_requested)
+	status_controls_popup.closed.connect(_sync_status_drawer_chevron)
+	NarrativeManager.set_attachment_callbacks(ui, Callable(self, "_on_open_attachment_path"), Callable(self, "_on_open_attachment_folder"))
+	if get_window() != null and get_window().has_signal("files_dropped"):
+		get_window().files_dropped.connect(_on_window_files_dropped)
+	for _leg_k in ["fast_mode_btn", "web_search_btn", "no_context_btn", "temp_context_btn"]:
+		if ui.has(_leg_k) and ui[_leg_k] is Control:
+			(ui[_leg_k] as Control).visible = false
 	_apply_model_reasoning_mode(false)
-	if ui.has("web_search_btn"):
-		ui["web_search_btn"].visible = true
-	if ui.has("no_context_btn"):
-		ui["no_context_btn"].visible = true
-	if ui.has("temp_context_btn"):
-		ui["temp_context_btn"].visible = true
 	if api.has_signal("model_context_limit_updated"):
 		api.model_context_limit_updated.connect(func(_lim: int): update_smartbar_ui())
 	if api.has_method("fetch_active_model_context_limit"):
@@ -565,7 +579,12 @@ func _bind_events() -> void:
 	if ui.has("demo_prison_btn"):
 		ui["demo_prison_btn"].pressed.connect(_on_start_demo_prison_pressed)
 	ui["copy_all_button"].pressed.connect(_on_copy_all_pressed)
-	ui["fast_mode_btn"].pressed.connect(_on_fast_mode_toggled)
+	if ui.has("attach_file_btn"):
+		ui["attach_file_btn"].pressed.connect(_on_attach_file_pressed)
+	if ui.has("status_drawer_trigger"):
+		ui["status_drawer_trigger"].pressed.connect(_on_status_drawer_trigger_pressed)
+	if ui.has("fast_mode_btn"):
+		ui["fast_mode_btn"].pressed.connect(_on_fast_mode_toggled)
 	if ui.has("web_search_btn"):
 		ui["web_search_btn"].pressed.connect(_on_web_search_toggled)
 	if ui.has("no_context_btn"):
@@ -672,41 +691,13 @@ func _bind_events() -> void:
 	_apply_preset_to_ui(quest.presets["prison"])
 
 func _setup_find_in_page_button() -> void:
-	if not ui.has("copy_all_button"):
-		return
-	var cp_btn: Button = ui["copy_all_button"]
-	var parent_box: Node = cp_btn.get_parent()
-	if parent_box == null:
-		return
-	var f_btn: Button = Button.new()
-	f_btn.text = "🔍"
-	f_btn.tooltip_text = "Поиск по текущему окну (Ctrl+F)"
-	f_btn.focus_mode = Control.FOCUS_NONE
-	f_btn.custom_minimum_size = Vector2(34, maxf(30.0, cp_btn.custom_minimum_size.y))
-	f_btn.pressed.connect(open_find_in_page)
-	parent_box.add_child(f_btn)
-	parent_box.move_child(f_btn, cp_btn.get_index() + 1)
-	ui["find_in_page_btn"] = f_btn
-
-	var b_main: Button = Button.new()
-	b_main.text = "✓"
-	b_main.tooltip_text = "Включить/исключить все сообщения из основного контекста"
-	b_main.focus_mode = Control.FOCUS_NONE
-	b_main.custom_minimum_size = Vector2(32, maxf(30.0, cp_btn.custom_minimum_size.y))
-	b_main.pressed.connect(_on_bulk_main_context_pressed)
-	parent_box.add_child(b_main)
-	parent_box.move_child(b_main, f_btn.get_index() + 1)
-	ui["bulk_context_btn"] = b_main
-
-	var b_tmp: Button = Button.new()
-	b_tmp.text = "⏱️"
-	b_tmp.tooltip_text = "Добавить/убрать все сообщения из временного контекста"
-	b_tmp.focus_mode = Control.FOCUS_NONE
-	b_tmp.custom_minimum_size = Vector2(32, maxf(30.0, cp_btn.custom_minimum_size.y))
-	b_tmp.pressed.connect(_on_bulk_temp_context_pressed)
-	parent_box.add_child(b_tmp)
-	parent_box.move_child(b_tmp, b_main.get_index() + 1)
-	ui["bulk_temp_context_btn"] = b_tmp
+	# Кнопки поиска и массового управления контекстом перенесены в раскрывающееся меню строки статуса (StatusControlsPopup).
+	# В строке статуса справа остаётся только кнопка копирования всей переписки.
+	if ui.has("copy_all_button") and ui["copy_all_button"] is Button:
+		var cp_btn: Button = ui["copy_all_button"] as Button
+		cp_btn.text = ""
+		cp_btn.tooltip_text = "Копировать всю переписку текущего режима"
+		IconManager.apply_button_icon(cp_btn, "copy", 15)
 
 func open_find_in_page() -> void:
 	if find_bar != null:
@@ -1277,46 +1268,19 @@ func _on_input_text_changed() -> void:
 		var font: Font = te.get_theme_font("font")
 		var font_sz: int = te.get_theme_font_size("font_size")
 		lh = font.get_height(font_sz) if font != null else 22.0
-	var stack_h: float = layout.get_input_stack_height() if layout != null else 72.0
 	var pad_v: float = float(LayoutStyle.INPUT_PAD_Y * 2 + 2)
 	var real_min_h: float = roundf(float(min_lines) * lh + pad_v)
-	var real_3_h: float = roundf(3.0 * lh + pad_v)
-	var sep_v: float = 2.0
-	var is_compact_in: bool = layout != null and (layout.is_mobile_view or layout.is_compact_bar)
-	var toggles_grid: GridContainer = ui.get("input_toggles_grid", null) as GridContainer
-	var btn_h: float = 0.0
-	var exact_stack_h: float = 0.0
-	var btn_w: float = 36.0 if is_compact_in else 92.0
-	if min_lines == 1 and target_lines == 1:
-		if toggles_grid != null:
-			toggles_grid.columns = 4
-		btn_h = maxf(30.0, real_min_h)
-		btn_w = 32.0 if is_compact_in else 36.0
-		exact_stack_h = btn_h
-	else:
-		if toggles_grid != null:
-			toggles_grid.columns = 2
-		var target_stack_h: float = real_min_h if min_lines == 2 else maxf(stack_h, real_3_h)
-		btn_h = maxf(24.0, ceilf((target_stack_h - sep_v) / 2.0))
-		exact_stack_h = btn_h * 2.0 + sep_v
-	if toggles_grid != null:
-		var want_icon_only: bool = _is_input_toggle_icon_only()
-		if bool(toggles_grid.get_meta("_icon_only_cache", false)) != want_icon_only:
-			toggles_grid.set_meta("_icon_only_cache", want_icon_only)
-			_update_fast_mode_btn_ui()
-			_update_web_search_btn_ui()
-			_update_no_context_btn_ui()
-			_update_temp_context_btn_ui()
-	for tk in ["fast_mode_btn", "web_search_btn", "no_context_btn", "temp_context_btn"]:
-		if ui.has(tk) and ui[tk] is Button:
-			var tb: Button = ui[tk] as Button
-			if absf(tb.custom_minimum_size.y - btn_h) > 0.5 or absf(tb.custom_minimum_size.x - btn_w) > 0.5:
-				tb.custom_minimum_size = Vector2(btn_w, btn_h)
+	var action_btn_h: float = clampf(real_min_h, 38.0, 44.0)
+	if ui.has("attach_file_btn") and ui["attach_file_btn"] is Button:
+		var ab: Button = ui["attach_file_btn"] as Button
+		if absf(ab.custom_minimum_size.y - action_btn_h) > 0.5 or absf(ab.custom_minimum_size.x - action_btn_h) > 0.5:
+			ab.custom_minimum_size = Vector2(action_btn_h, action_btn_h)
 	if ui.has("send_button") and ui["send_button"] is Button:
 		var sb_btn: Button = ui["send_button"] as Button
-		if absf(sb_btn.custom_minimum_size.y - exact_stack_h) > 0.5:
-			sb_btn.custom_minimum_size.y = exact_stack_h
-	var min_h: float = maxf(real_min_h, exact_stack_h) if min_lines <= 3 else real_min_h
+		var sb_w: float = maxf(44.0, action_btn_h)
+		if absf(sb_btn.custom_minimum_size.y - action_btn_h) > 0.5 or absf(sb_btn.custom_minimum_size.x - sb_w) > 0.5:
+			sb_btn.custom_minimum_size = Vector2(sb_w, action_btn_h)
+	var min_h: float = maxf(real_min_h, action_btn_h)
 	var max_h: float = maxf(min_h, float(max_lines) * lh + pad_v)
 	var new_h: float = roundf(clampf(float(target_lines) * lh + pad_v, min_h, max_h))
 	if absf(te.custom_minimum_size.y - new_h) > 0.5:
@@ -1354,27 +1318,37 @@ func _on_input_gui_input(event: InputEvent) -> void:
 				slash_popup.accept_selected(true)
 				accept_event()
 				return
+		if ke.keycode == KEY_V and (ke.ctrl_pressed or ke.meta_pressed) and not ke.alt_pressed:
+			if _try_paste_clipboard_attachment():
+				accept_event()
+				return
 		if ke.keycode == KEY_ENTER or ke.keycode == KEY_KP_ENTER:
 			# Enter всегда переносит строку (чинит вставку многострочного текста на мобильных); на ПК отправка по Ctrl+Enter / Cmd+Enter
 			if not _has_virtual_keyboard and (ke.ctrl_pressed or ke.meta_pressed):
 				accept_event()
 				_submit_input()
 
+func _has_submittable_input() -> bool:
+	var has_text: bool = ui.has("input_text_edit") and (ui["input_text_edit"] as TextEdit).text.strip_edges() != ""
+	return has_text or (not pending_attachments.is_empty())
+
 func _refresh_send_stop_button() -> void:
 	if not ui.has("send_button") or not (ui["send_button"] is Button):
 		return
 	var sb: Button = ui["send_button"] as Button
-	var has_text: bool = ui.has("input_text_edit") and (ui["input_text_edit"] as TextEdit).text.strip_edges() != ""
-	var is_stop_mode: bool = is_generating and not has_text
+	var has_content: bool = _has_submittable_input()
+	var is_stop_mode: bool = is_generating and not has_content
 	sb.disabled = false
 	var pal: Dictionary = ThemeManager.get_palette()
 	if is_stop_mode:
 		var holding_vis: bool = _stop_holding and _stop_hold_elapsed >= 0.22
 		if holding_vis:
 			var rem_s: float = maxf(0.0, STOP_HOLD_CLEAR_QUEUE_SEC - _stop_hold_elapsed)
-			sb.text = "⏹️ %.1f" % rem_s
+			sb.text = "%.1f" % rem_s
+			IconManager.apply_button_icon(sb, "stop", 14, Color.WHITE)
 		else:
-			sb.text = "⏹️"
+			sb.text = ""
+			IconManager.apply_button_icon(sb, "stop", 16, Color.WHITE)
 		var q_cnt: int = request_queue.size()
 		if q_cnt > 0:
 			sb.tooltip_text = "Короткое нажатие: остановить текущий ответ\nУдерживайте 3 сек: остановить и очистить очередь (%d)" % q_cnt
@@ -1398,7 +1372,8 @@ func _refresh_send_stop_button() -> void:
 		sb.add_theme_color_override("font_hover_color", Color.WHITE)
 		sb.add_theme_color_override("font_pressed_color", Color.WHITE)
 	else:
-		sb.text = "➤"
+		sb.text = ""
+		IconManager.apply_button_icon(sb, "send", 17, Color.WHITE)
 		if is_generating:
 			sb.tooltip_text = "Добавить запрос в очередь (сейчас в очереди: %d)" % request_queue.size()
 		else:
@@ -1421,8 +1396,7 @@ func _refresh_send_stop_button() -> void:
 		sb.add_theme_color_override("font_pressed_color", Color.WHITE)
 
 func _on_send_or_stop_down() -> void:
-	var has_text: bool = ui.has("input_text_edit") and (ui["input_text_edit"] as TextEdit).text.strip_edges() != ""
-	if is_generating and not has_text:
+	if is_generating and not _has_submittable_input():
 		_stop_holding = true
 		_stop_hold_elapsed = 0.0
 		_stop_hold_triggered = false
@@ -1437,8 +1411,7 @@ func _on_send_or_stop_pressed() -> void:
 	if _stop_hold_triggered:
 		_stop_hold_triggered = false
 		return
-	var has_text: bool = ui.has("input_text_edit") and (ui["input_text_edit"] as TextEdit).text.strip_edges() != ""
-	if is_generating and not has_text:
+	if is_generating and not _has_submittable_input():
 		_request_stop_generation(false)
 	else:
 		_submit_input()
@@ -1458,13 +1431,14 @@ func _refresh_queue_placeholders_ui() -> void:
 	)
 	_refresh_send_stop_button()
 
-func _enqueue_request(mode: String, target_kind: String, text: String, req_no_ctx: bool, req_tmp_ctx: bool) -> void:
+func _enqueue_request(mode: String, target_kind: String, text: String, req_no_ctx: bool, req_tmp_ctx: bool, req_atts: Array = []) -> void:
 	_queue_seq += 1
 	var q_item: Dictionary = {
 		"id": "q_%d_%d" % [Time.get_ticks_msec(), _queue_seq],
 		"mode": mode,
 		"target_kind": target_kind,
 		"text": text,
+		"attachments": req_atts.duplicate(true),
 		"timestamp": _format_now_timestamp(),
 		"no_context": req_no_ctx,
 		"temp_context": req_tmp_ctx
@@ -1556,36 +1530,45 @@ func _dispatch_next_queued_request() -> void:
 	var q_mode: String = str(item.get("mode", "chat"))
 	var q_kind: String = str(item.get("target_kind", q_mode))
 	var q_text: String = str(item.get("text", "")).strip_edges()
+	var q_atts_var: Variant = item.get("attachments", [])
+	var q_atts: Array = (q_atts_var as Array).duplicate(true) if q_atts_var is Array else []
 	var q_ts: String = str(item.get("timestamp", ""))
 	var q_no_ctx: bool = bool(item.get("no_context", false))
 	var q_tmp_ctx: bool = bool(item.get("temp_context", false))
-	if q_text == "":
+	if q_text == "" and q_atts.is_empty():
 		call_deferred("_dispatch_next_queued_request")
 		return
 	if q_mode == "chat":
-		_launch_chat_request(q_text, q_no_ctx, q_tmp_ctx, q_ts)
+		_launch_chat_request(q_text, q_no_ctx, q_tmp_ctx, q_ts, q_atts)
 	elif q_kind == "sandbox_new" or q_kind == "sandbox_edit":
-		_launch_sandbox_request(q_kind, q_text, q_no_ctx)
+		_launch_sandbox_request(q_kind, q_text, q_no_ctx, q_atts)
 	else:
-		handle_choice(q_text)
+		handle_choice(q_text, q_atts)
 
-func _launch_sandbox_request(target_kind: String, text: String, req_no_ctx: bool) -> void:
+func _launch_sandbox_request(target_kind: String, text: String, req_no_ctx: bool, req_atts: Array = []) -> void:
+	FileAttachmentManager.revalidate_for_protocol(req_atts, _get_active_protocol_name())
 	_active_gen_mode = "game"
 	_active_gen_kind = target_kind
 	_active_gen_action = text
 	set_ui_locked(true)
 	if target_kind == "sandbox_new":
-		ui["live_status_label"].text = "🚀 Генерация игры по запросу..."
+		ui["live_status_label"].text = "Генерация игры по запросу..."
 		_set_live_status_color(true)
-		sandbox_manager.start_new_game(text)
+		sandbox_manager.start_new_game(text, req_atts)
 		if story.current_mode == "game":
 			layout.apply_mode_visibility("game", true, quest.is_game_active, true)
 	else:
-		ui["live_status_label"].text = "⚙️ Применение правок к игре..."
+		ui["live_status_label"].text = "Применение правок к игре..."
 		_set_live_status_color(true)
-		sandbox_manager.edit_game(text, req_no_ctx)
+		sandbox_manager.edit_game(text, req_no_ctx, req_atts)
 
-func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, custom_ts: String = "") -> void:
+func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, custom_ts: String = "", req_atts: Array = []) -> void:
+	FileAttachmentManager.revalidate_for_protocol(req_atts, _get_active_protocol_name())
+	# Если текст пуст и среди вложений нет ни одного поддерживаемого файла — отвечаем мгновенно локально без обращения к LLM
+	if text == "" and not req_atts.is_empty() and not FileAttachmentManager.has_any_supported_attachment(req_atts):
+		_append_unsupported_only_files_entry(req_atts, custom_ts)
+		call_deferred("_dispatch_next_queued_request")
+		return
 	if mcp_agent != null and mcp_agent.is_paused():
 		mcp_agent.clear_paused_state()
 	_active_gen_mode = "chat"
@@ -1600,23 +1583,26 @@ func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, cus
 	_mode_scroll_from_bottom["chat"] = 0.0
 	if story.current_mode == "chat":
 		ui["_restore_scroll_from_bottom"] = 0.0
+	var saved_atts_meta: Array = FileAttachmentManager.strip_heavy_fields_for_history(req_atts)
 	var has_tools: bool = (mcp_manager != null and mcp_manager.has_active_tools()) or (custom_api_manager != null and custom_api_manager.has_active_apis()) or (web_search_manager != null and web_search_manager.enabled) or (slash_manager != null and slash_manager.has_agent_commands())
 	if has_tools and mcp_agent != null:
 		_pending_plain_chat = {
 			"user_text": text,
+			"attachments": saved_atts_meta,
 			"user_ts": _pending_user_timestamp,
 			"no_context": req_no_ctx,
 			"temp_context": req_tmp_ctx
 		}
-		begin_live_stream(text, "📡 Подготовка инструментов...", "chat")
-		mcp_agent.start_chat(text, _pending_user_timestamp, req_no_ctx, req_tmp_ctx)
+		begin_live_stream(text, "Подготовка инструментов...", "chat", req_atts)
+		mcp_agent.start_chat(text, _pending_user_timestamp, req_no_ctx, req_tmp_ctx, req_atts)
 	else:
 		if mcp_agent != null:
 			mcp_agent.clear_paused_state()
-		begin_live_stream(text, "📡 Отправка запроса...", "chat")
-		var built: Dictionary = _build_chat_messages_for_llm(text, req_no_ctx, req_tmp_ctx)
+		begin_live_stream(text, "Отправка запроса...", "chat", req_atts)
+		var built: Dictionary = _build_chat_messages_for_llm(text, req_no_ctx, req_tmp_ctx, req_atts)
 		_pending_plain_chat = {
 			"user_text": text,
+			"attachments": saved_atts_meta,
 			"user_ts": _pending_user_timestamp,
 			"no_context": req_no_ctx,
 			"temp_context": req_tmp_ctx,
@@ -1627,11 +1613,13 @@ func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, cus
 
 func _submit_input() -> void:
 	var text: String = ui["input_text_edit"].text.strip_edges()
-	if text == "": return
+	var cur_atts: Array = pending_attachments.duplicate(true)
+	if text == "" and cur_atts.is_empty():
+		return
 	if slash_popup != null and slash_popup.is_open:
 		slash_popup.close()
 
-	if slash_manager != null:
+	if slash_manager != null and cur_atts.is_empty():
 		var parsed_slash: Dictionary = SlashCommandManager.parse_slash_input(text)
 		if bool(parsed_slash.get("is_slash", false)):
 			var cmd_name: String = str(parsed_slash.get("name", ""))
@@ -1639,7 +1627,7 @@ func _submit_input() -> void:
 			var resolved: Dictionary = slash_manager.resolve_command(cmd_name)
 			if not resolved.is_empty():
 				if is_generating and not bool(resolved.get("allow_while_generating", false)):
-					show_toast("⏳ Дождитесь завершения генерации или введите /stop")
+					show_toast("Дождитесь завершения генерации или введите /stop")
 					return
 				ui["input_text_edit"].text = ""
 				_on_input_text_changed()
@@ -1647,11 +1635,23 @@ func _submit_input() -> void:
 				return
 			ui["input_text_edit"].text = ""
 			_on_input_text_changed()
-			_append_system_notice_to_chat("⌨️ Команда /" + cmd_name, "Неизвестная команда **/%s**.\n\nВведите `/help` чтобы посмотреть все доступные команды, или `/commands` чтобы настроить свои." % cmd_name)
+			_append_system_notice_to_chat("Команда /" + cmd_name, "Неизвестная команда **/%s**.\n\nВведите `/help` чтобы посмотреть все доступные команды, или `/commands` чтобы настроить свои." % cmd_name)
 			return
 
+	# В режиме игры/песочницы при пустом тексте требуется хотя бы 1 поддерживаемый файл
+	if story.current_mode == "game" and text == "" and not FileAttachmentManager.has_any_supported_attachment(cur_atts):
+		show_toast("Прикреплённые файлы не поддерживаются текущей моделью — добавьте текст или поддерживаемый файл")
+		return
+
 	ui["input_text_edit"].text = ""
+	pending_attachments.clear()
+	_rebuild_pending_attachments_ui()
 	_on_input_text_changed()
+
+	# В чате, если отправлены только неподдерживаемые файлы без текста — сразу фиксируем их в ленте без вызова ИИ
+	if story.current_mode == "chat" and text == "" and not cur_atts.is_empty() and not FileAttachmentManager.has_any_supported_attachment(cur_atts):
+		_append_unsupported_only_files_entry(cur_atts, _format_now_timestamp())
+		return
 
 	if is_generating:
 		var cur_m: String = story.current_mode
@@ -1663,23 +1663,23 @@ func _submit_input() -> void:
 				t_kind = "sandbox_new"
 			else:
 				t_kind = "game_choice"
-		_enqueue_request(cur_m, t_kind, text, no_context_mode, temp_context_mode)
+		_enqueue_request(cur_m, t_kind, text, no_context_mode, temp_context_mode, cur_atts)
 		return
 
 	if story.current_mode == "game":
 		if not quest.is_game_active and not sandbox_manager.is_active:
-			_launch_sandbox_request("sandbox_new", text, no_context_mode)
+			_launch_sandbox_request("sandbox_new", text, no_context_mode, cur_atts)
 		elif sandbox_manager.is_active:
-			_launch_sandbox_request("sandbox_edit", text, no_context_mode)
+			_launch_sandbox_request("sandbox_edit", text, no_context_mode, cur_atts)
 		else:
-			handle_choice(text)
+			handle_choice(text, cur_atts)
 	else:
-		_launch_chat_request(text, no_context_mode, temp_context_mode)
+		_launch_chat_request(text, no_context_mode, temp_context_mode, "", cur_atts)
 
-func handle_choice(choice_text: String) -> void:
+func handle_choice(choice_text: String, req_atts: Array = []) -> void:
 	if quest.is_game_over: return
 	if is_generating:
-		_enqueue_request("game", "game_choice", choice_text, false, false)
+		_enqueue_request("game", "game_choice", choice_text, false, false, req_atts)
 		return
 
 	if prison_demo != null and prison_demo.is_active:
@@ -1753,13 +1753,18 @@ func handle_choice(choice_text: String) -> void:
 	_pending_user_timestamp = _format_now_timestamp()
 	set_ui_locked(true)
 	ui["live_thinking_box"].clear()
-	begin_live_stream(choice_text, "🎭 Мастер готовит ход...", "game")
+	var game_prompt_choice: String = choice_text
+	if not req_atts.is_empty():
+		var att_blk_g: String = FileAttachmentManager.build_text_attachments_block(req_atts)
+		if att_blk_g != "":
+			game_prompt_choice = (choice_text + "\n\n" + att_blk_g) if choice_text != "" else att_blk_g
+	begin_live_stream(choice_text, "Мастер готовит ход...", "game", req_atts)
 	active_pending_task = {"type": "game_action", "content": choice_text}
 	_trigger_auto_save()
 	var prev_m_g: String = story.current_mode
 	if prev_m_g != "game":
 		story.current_mode = "game"
-	story.send_player_choice(choice_text, get_tree())
+	story.send_player_choice(game_prompt_choice, get_tree())
 	if prev_m_g != "game":
 		story.current_mode = prev_m_g
 
@@ -1854,8 +1859,11 @@ func _on_stream_canceled(partial_narrative: String, partial_thinking: String, st
 		merged_stats["thinking_tokens"] = th_tok
 		merged_stats["total_tokens"] = tot_out
 		merged_stats["canceled_by_user"] = true
+		var c_atts_var: Variant = pc_copy.get("attachments", agent_snap.get("attachments", []))
+		var c_atts: Array = (c_atts_var as Array).duplicate(true) if c_atts_var is Array else []
 		var entry_c: Dictionary = {
 			"action": u_txt,
+			"attachments": c_atts,
 			"user_timestamp": u_ts if u_ts != "" else _format_now_timestamp(),
 			"narrative": final_nar,
 			"timestamp": _format_now_timestamp(),
@@ -1972,15 +1980,22 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		var th_tok: int = int(stats_data.get("thinking_tokens", 0))
 		var tot_out: int = int(stats_data.get("total_tokens", c_tok + th_tok))
 		story.chat_tokens += tot_out
+		var gen_res: Dictionary = FileAttachmentManager.extract_and_save_generated_files(narrative)
+		var final_nar_text: String = str(gen_res.get("cleaned_text", narrative))
+		var gen_files: Array = gen_res.get("files", []) if gen_res.get("files", []) is Array else []
+		var pc_atts_var: Variant = pc.get("attachments", [])
+		var pc_atts: Array = (pc_atts_var as Array).duplicate(true) if pc_atts_var is Array else []
 		var entry: Dictionary = {
 			"action": str(pc.get("user_text", "")),
+			"attachments": pc_atts,
+			"generated_files": gen_files,
 			"user_timestamp": str(pc.get("user_ts", "")),
 			"user_stats": {
 				"prompt_tokens": total_in,
 				"prev_context_tokens": prev_in,
 				"message_tokens": msg_in
 			},
-			"narrative": narrative,
+			"narrative": final_nar_text,
 			"timestamp": _format_now_timestamp(),
 			"thinking": thinking,
 			"thinking_expanded": false,
@@ -2003,8 +2018,10 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 			NarrativeManager.invalidate_mode_cache(ui, "chat")
 			show_toast("💬 Ответ в Чате готов")
 		set_ui_locked(false)
+		if not gen_files.is_empty():
+			show_toast("Сохранено сгенерированных файлов: %d" % gen_files.size())
 		var pc_has_think: bool = thinking.strip_edges() != "" or th_tok > 0
-		_notify_ai_event(SoundManager.SOUND_CHAT_THINKING if pc_has_think else SoundManager.SOUND_CHAT_REPLY, narrative)
+		_notify_ai_event(SoundManager.SOUND_CHAT_THINKING if pc_has_think else SoundManager.SOUND_CHAT_REPLY, final_nar_text)
 		_trigger_auto_save()
 		call_deferred("_dispatch_next_queued_request")
 		return
@@ -2261,9 +2278,9 @@ func _get_device_battery_info() -> Dictionary:
 	ui["_bat_cache_val"] = res
 	return res
 
-func _build_chat_messages_for_llm(user_text: String, bypass_context: bool, use_temp_context: bool = false) -> Dictionary:
+func _build_chat_messages_for_llm(user_text: String, bypass_context: bool, use_temp_context: bool = false, user_attachments: Array = []) -> Dictionary:
 	var msgs: Array = [
-		{"role": "system", "content": "Ты — толковый AI-ассистент. Отвечай на языке пользователя, используй Markdown и блоки кода с указанием языка."}
+		{"role": "system", "content": "Ты — толковый AI-ассистент. Отвечай на языке пользователя, используй Markdown и блоки кода с указанием языка.\n\n" + FileAttachmentManager.AI_FILE_GEN_PROMPT_HINT}
 	]
 	if use_temp_context:
 		for entry_var in story.chat_story_log:
@@ -2271,8 +2288,12 @@ func _build_chat_messages_for_llm(user_text: String, bypass_context: bool, use_t
 				var e_t: Dictionary = entry_var
 				var act_t: String = str(e_t.get("action", "")).strip_edges()
 				var nar_t: String = str(e_t.get("narrative", "")).strip_edges()
-				if bool(e_t.get("user_temp_context", false)) and act_t != "":
-					msgs.append({"role": "user", "content": act_t})
+				var atts_t: Array = e_t.get("attachments", []) if e_t.get("attachments", []) is Array else []
+				if bool(e_t.get("user_temp_context", false)) and (act_t != "" or FileAttachmentManager.has_any_supported_attachment(atts_t)):
+					var um_t: Dictionary = {"role": "user", "content": act_t}
+					if not atts_t.is_empty():
+						um_t["attachments"] = atts_t
+					msgs.append(um_t)
 				if bool(e_t.get("assistant_temp_context", false)) and nar_t != "":
 					if bool(e_t.get("is_summary", false)):
 						msgs.append({"role": "system", "content": "Краткое резюме предыдущего диалога:\n" + nar_t})
@@ -2284,18 +2305,25 @@ func _build_chat_messages_for_llm(user_text: String, bypass_context: bool, use_t
 				var e: Dictionary = entry_var
 				var act_s: String = str(e.get("action", "")).strip_edges()
 				var nar_s: String = str(e.get("narrative", "")).strip_edges()
+				var atts_s: Array = e.get("attachments", []) if e.get("attachments", []) is Array else []
 				var u_in: bool = bool(e.get("user_in_context", true))
 				var a_in: bool = bool(e.get("assistant_in_context", true))
-				if u_in and act_s != "":
-					msgs.append({"role": "user", "content": act_s})
+				if u_in and (act_s != "" or FileAttachmentManager.has_any_supported_attachment(atts_s)):
+					var um_s: Dictionary = {"role": "user", "content": act_s}
+					if not atts_s.is_empty():
+						um_s["attachments"] = atts_s
+					msgs.append(um_s)
 				if a_in and nar_s != "":
 					if bool(e.get("is_summary", false)):
 						msgs.append({"role": "system", "content": "Краткое резюме предыдущего диалога:\n" + nar_s})
 					else:
 						msgs.append({"role": "assistant", "content": nar_s})
 	var est_prev_ctx: int = 0 if (bypass_context and not use_temp_context) else ApiClient.estimate_messages_tokens(msgs)
-	var est_msg: int = ApiClient.estimate_tokens(user_text)
-	msgs.append({"role": "user", "content": user_text})
+	var cur_msg: Dictionary = {"role": "user", "content": user_text}
+	if not user_attachments.is_empty():
+		cur_msg["attachments"] = user_attachments
+	var est_msg: int = ApiClient.estimate_messages_tokens([cur_msg])
+	msgs.append(cur_msg)
 	return {"messages": msgs, "est_prev_ctx": est_prev_ctx, "est_msg": est_msg}
 
 func _recalculate_chat_context_tokens() -> void:
@@ -3106,11 +3134,13 @@ func _on_fast_mode_toggled() -> void:
 	api.fast_mode = !api.fast_mode
 	_user_preferred_fast_mode = api.fast_mode
 	_update_fast_mode_btn_ui()
+	_refresh_idle_status()
+	_sync_status_controls_popup_state()
 	settings_drawer.save_settings()
 	if unlocked_now:
-		show_toast("🔓 Ручной режим: " + ("⚡ Быстро" if api.fast_mode else "🧠 С размышлениями"))
+		show_toast("Ручной режим: " + ("Быстро" if api.fast_mode else "С размышлениями"))
 	else:
-		show_toast("⚡ Быстрый режим" if api.fast_mode else "🧠 Режим с размышлениями")
+		show_toast("Быстрый режим" if api.fast_mode else "Режим с размышлениями")
 
 func _update_web_search_btn_ui() -> void:
 	if not ui.has("web_search_btn") or web_search_manager == null:
@@ -3183,7 +3213,8 @@ func _on_no_context_toggled() -> void:
 		_update_temp_context_btn_ui()
 	_update_no_context_btn_ui()
 	_refresh_idle_status()
-	show_toast("⊘ Режим «Без контекста» включён" if no_context_mode else "✓ Обычный режим с контекстом")
+	_sync_status_controls_popup_state()
+	show_toast("Режим «Без контекста» включён" if no_context_mode else "Обычный режим с контекстом")
 
 func _update_temp_context_btn_ui() -> void:
 	if not ui.has("temp_context_btn"):
@@ -3237,7 +3268,8 @@ func _on_temp_context_toggled() -> void:
 		_update_no_context_btn_ui()
 	_update_temp_context_btn_ui()
 	_refresh_idle_status()
-	show_toast("⏳ Временный контекст включён" if temp_context_mode else "✓ Обычный контекст активен")
+	_sync_status_controls_popup_state()
+	show_toast("Временный контекст включён" if temp_context_mode else "Обычный контекст активен")
 
 func _count_context_stats() -> Dictionary:
 	var cur_frame: int = Engine.get_process_frames()
@@ -3288,20 +3320,38 @@ func _count_context_stats() -> Dictionary:
 	_ctx_stats_log_size = log_sz
 	return _ctx_stats_cache
 
+func _get_active_modes_short_summary() -> String:
+	var tags: PackedStringArray = PackedStringArray()
+	if api != null:
+		tags.append("Быстро" if api.fast_mode else "Мысли")
+	if web_search_manager != null and web_search_manager.enabled:
+		tags.append("Сеть")
+	if no_context_mode:
+		tags.append("Без контекста")
+	elif temp_context_mode:
+		tags.append("Врем. контекст")
+	if not pending_attachments.is_empty():
+		tags.append("Файлов: %d" % pending_attachments.size())
+	return " · ".join(tags)
+
 func _get_idle_status_text() -> String:
+	var mode_tags: String = _get_active_modes_short_summary()
+	var sfx: String = (" · " + mode_tags) if mode_tags != "" else ""
 	if story == null or story.current_mode != "chat":
-		return "🟢 Модель ожидает ваше действие"
+		return "Готово" + sfx
 	if temp_context_mode:
 		var st_t: Dictionary = _count_context_stats()
-		return "⏳ Временный контекст: %d сообщ. (~%s tok)" % [int(st_t["temp_on"]), _format_compact_num(int(st_t["temp_tokens"]))]
+		return "Временный контекст: %d сообщ. (~%s tok)%s" % [int(st_t["temp_on"]), _format_compact_num(int(st_t["temp_tokens"])), sfx]
 	if no_context_mode:
-		return "⊘ Без контекста · разовый запрос"
+		var clean_tags: String = mode_tags.replace(" · Без контекста", "").replace("Без контекста · ", "").replace("Без контекста", "").strip_edges()
+		return "Без контекста · разовый запрос" + ((" · " + clean_tags) if clean_tags != "" else "")
 	var st_m: Dictionary = _count_context_stats()
 	if int(st_m["total"]) > 0:
-		return "🟢 Контекст: %d/%d сообщ. (~%s tok)" % [int(st_m["main_on"]), int(st_m["total"]), _format_compact_num(story.chat_context_tokens)]
-	return "🟢 Модель ожидает ваше действие"
+		return "Контекст: %d/%d сообщ. (~%s tok)%s" % [int(st_m["main_on"]), int(st_m["total"]), _format_compact_num(story.chat_context_tokens), sfx]
+	return "Модель готова" + sfx
 
 func _refresh_idle_status() -> void:
+	_sync_status_controls_popup_state()
 	if is_generating or is_bg_expanding or not ui.has("live_status_label"):
 		_update_inline_update_bar()
 		return
@@ -3421,7 +3471,9 @@ func _on_web_search_toggled() -> void:
 		settings_drawer.web_search_enabled = web_search_manager.enabled
 		settings_drawer.save_settings()
 	_update_web_search_btn_ui()
-	show_toast("🌐 Поиск в сети включён" if web_search_manager.enabled else "🌐 Поиск в сети выключен")
+	_refresh_idle_status()
+	_sync_status_controls_popup_state()
+	show_toast("Поиск в сети включён" if web_search_manager.enabled else "Поиск в сети выключен")
 
 func _play_scene_fade_in(targets: Array) -> void:
 	_scene_fade_gen += 1
@@ -3473,6 +3525,8 @@ func set_mode(mode: String) -> void:
 	_update_root_margins()
 	_update_no_context_btn_ui()
 	_sync_compress_button_state()
+	_apply_svg_icons_theme()
+	_sync_status_controls_popup_state()
 	update_smartbar_ui()
 	var active_log: Array = story.get_active_log()
 	if is_switching and NarrativeManager.can_reuse_mode_cache(ui, active_log, mode, layout.current_font_size):
@@ -3747,12 +3801,14 @@ func set_ui_locked(locked: bool) -> void:
 		_stop_holding = false
 		_stop_hold_elapsed = 0.0
 	_refresh_send_stop_button()
-	ui["fast_mode_btn"].disabled = locked
+	if ui.has("fast_mode_btn"):
+		ui["fast_mode_btn"].disabled = locked
 	if ui.has("web_search_btn"):
 		ui["web_search_btn"].disabled = locked
 	_update_no_context_btn_ui()
 	_update_temp_context_btn_ui()
 	_sync_compress_button_state()
+	_sync_status_controls_popup_state()
 	if not locked and _pending_post_agent_action != "":
 		var pa: String = _pending_post_agent_action
 		_pending_post_agent_action = ""
@@ -3765,7 +3821,7 @@ func set_ui_locked(locked: bool) -> void:
 
 	refresh_choices()
 
-func begin_live_stream(user_text: String, status_text: String = "", target_mode: String = "") -> void:
+func begin_live_stream(user_text: String, status_text: String = "", target_mode: String = "", user_attachments: Array = []) -> void:
 	_live_stream_text = ""
 	_live_stream_clean_text = ""
 	_live_stream_shown_len = 0
@@ -3776,7 +3832,7 @@ func begin_live_stream(user_text: String, status_text: String = "", target_mode:
 	_live_thinking_pending = ""
 	_live_thinking_flush_ms = 0
 	var eff_mode: String = target_mode if target_mode != "" else story.current_mode
-	NarrativeManager.begin_live_stream_card(ui, user_text, status_text, eff_mode, layout.current_font_size, story.current_mode)
+	NarrativeManager.begin_live_stream_card(ui, user_text, status_text, eff_mode, layout.current_font_size, story.current_mode, user_attachments)
 
 func reset_live_stream_turn(status_text: String = "") -> void:
 	_live_stream_text = ""
@@ -3794,6 +3850,15 @@ func set_live_stream_status(status_text: String) -> void:
 		var st_l: Label = ui["live_stream_status_lbl"] as Label
 		st_l.text = status_text
 		st_l.visible = status_text.strip_edges() != ""
+
+func update_live_stream_traces(traces: Array) -> void:
+	if layout == null:
+		return
+	if not ui.has("live_stream_traces_box"):
+		return
+	NarrativeManager.sync_live_stream_traces(ui, traces, layout.current_font_size, Callable(self, "_on_live_code_copied"))
+	if story != null and story.current_mode == "chat":
+		NarrativeManager.pin_live_stream_bottom_if_needed(ui)
 
 func clear_live_stream() -> void:
 	_live_stream_text = ""
@@ -3822,7 +3887,14 @@ func _on_token_received(delta: String) -> void:
 		if _live_stream_text.find("<") == -1 and _live_stream_text.find("```") == -1 and not _live_stream_text.ends_with("`"):
 			_live_stream_clean_text = _live_stream_text.strip_edges(true, false)
 		else:
+			var prev_clean_len: int = _live_stream_clean_text.length()
 			_live_stream_clean_text = NarrativeManager.clean_live_stream_preview(_live_stream_text)
+			if _live_stream_clean_text.length() == prev_clean_len:
+				var raw_low: String = _live_stream_text.to_lower()
+				if raw_low.contains("mcp_call") or raw_low.contains("<tool_call") or raw_low.contains("```tool_call"):
+					var prep_st: String = "🧩 Готовлю вызов инструмента..."
+					if _live_stream_status != prep_st:
+						set_live_stream_status(prep_st)
 		if _live_stream_shown_len == 0 and _live_stream_clean_text != "":
 			_live_stream_shown_len = mini(6, _live_stream_clean_text.length())
 			_live_stream_reveal_accum = 0.0
@@ -4153,6 +4225,8 @@ func _execute_slash_command(cmd: Dictionary, args_str: String = "") -> void:
 				show_toast("🧹 Очередь очищена")
 			else:
 				show_toast("Сейчас ничего не генерируется")
+		"clear_clipboard_cache":
+			_on_clear_clipboard_cache_requested(true)
 		"quit":
 			_quit_application()
 
@@ -4253,6 +4327,14 @@ func execute_builtin_command_for_agent(cmd_name: String, args_str: String = "") 
 		"copy":
 			_on_copy_all_pressed()
 			return {"is_error": false, "output": "Переписка текущего режима скопирована в буфер обмена."}
+		"clear_clipboard_cache":
+			var cc_res: Dictionary = FileAttachmentManager.clear_clipboard_cache()
+			_sync_status_controls_popup_state()
+			var cc_cnt: int = int(cc_res.get("deleted_count", 0))
+			var cc_b: int = int(cc_res.get("freed_bytes", 0))
+			if cc_cnt == 0:
+				return {"is_error": false, "output": "Кеш буфера обмена (%s) уже пуст." % str(cc_res.get("dir", ""))}
+			return {"is_error": false, "output": "Очищено файлов из кеша буфера обмена: %d (освобождено %s)." % [cc_cnt, FileAttachmentManager.format_size(cc_b)]}
 		"export":
 			if session_manager != null:
 				session_manager.export_session(story.current_mode, story.get_active_log(), quest, api)
@@ -4578,6 +4660,10 @@ func _apply_theme_to_ui() -> void:
 	_update_no_context_btn_ui()
 	_update_temp_context_btn_ui()
 	_update_bulk_context_buttons_ui()
+	_apply_svg_icons_theme()
+	_rebuild_pending_attachments_ui()
+	if status_controls_popup != null:
+		status_controls_popup.apply_theme()
 	_refresh_idle_status()
 	if layout != null:
 		layout.apply_floating_bar_styles()
@@ -4977,3 +5063,313 @@ func _refresh_free_vendors_models_async() -> void:
 				model_switcher.refresh_list()
 			if vendors_modal != null and vendors_modal.visible:
 				vendors_modal.refresh_list()
+
+# ==============================================================================
+# v0.6.7: РАСКРЫВАЮЩЕЕСЯ МЕНЮ СТРОКИ СТАТУСА, SVG-ПИКТОГРАММЫ И ФАЙЛОВЫЕ ВЛОЖЕНИЯ
+# ==============================================================================
+
+func _get_active_protocol_name() -> String:
+	if api == null:
+		return "openai"
+	return api.detect_provider()
+
+func _apply_svg_icons_theme() -> void:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var fg: Color = pal["text"]
+	var muted: Color = pal["text_muted"]
+	var acc: Color = pal["accent"]
+	var is_chat_m: bool = story == null or story.current_mode == "chat"
+	if ui.has("mode_chat_btn") and ui["mode_chat_btn"] is Button:
+		IconManager.apply_button_icon(ui["mode_chat_btn"] as Button, "chat", 15, acc if is_chat_m else fg)
+	if ui.has("mode_game_btn") and ui["mode_game_btn"] is Button:
+		IconManager.apply_button_icon(ui["mode_game_btn"] as Button, "game", 15, acc if not is_chat_m else fg)
+	if ui.has("settings_btn") and ui["settings_btn"] is Button:
+		IconManager.apply_button_icon(ui["settings_btn"] as Button, "settings", 16, fg)
+	if ui.has("copy_all_button") and ui["copy_all_button"] is Button:
+		var cp_b: Button = ui["copy_all_button"] as Button
+		cp_b.text = ""
+		IconManager.apply_button_icon(cp_b, "copy", 15, muted)
+	if ui.has("attach_file_btn") and ui["attach_file_btn"] is Button:
+		var ab: Button = ui["attach_file_btn"] as Button
+		ab.text = ""
+		var ab_col: Color = acc if not pending_attachments.is_empty() else fg
+		IconManager.apply_button_icon(ab, "paperclip", 18, ab_col)
+	_sync_status_drawer_chevron()
+	_refresh_send_stop_button()
+
+func _sync_status_drawer_chevron() -> void:
+	if not ui.has("status_drawer_chevron") or not (ui["status_drawer_chevron"] is TextureRect):
+		return
+	var chev: TextureRect = ui["status_drawer_chevron"] as TextureRect
+	var pal: Dictionary = ThemeManager.get_palette()
+	var opened: bool = status_controls_popup != null and status_controls_popup.is_open
+	chev.texture = IconManager.get_icon("chevron_down" if opened else "chevron_up", 14, pal["accent"] if opened else pal["text_muted"])
+
+func _build_status_controls_state() -> Dictionary:
+	var is_chat: bool = story == null or story.current_mode == "chat"
+	var sb_act: bool = sandbox_manager != null and sandbox_manager.is_active
+	var is_quest_only: bool = (not is_chat) and (not sb_act)
+	var cap: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name) if api != null else {}
+	var cap_mode: String = str(cap.get("mode", ApiClient.REASONING_HYBRID))
+	var cap_reason: String = str(cap.get("reason", ""))
+	var is_locked: bool = (cap_mode == ApiClient.REASONING_ONLY or cap_mode == ApiClient.REASONING_NONE)
+	var cap_tip: String = "Переключить быстрый режим / размышления"
+	if cap_mode == ApiClient.REASONING_NONE:
+		cap_tip = "Авто: модель без размышлений" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nНажмите для ручного переключения"
+	elif cap_mode == ApiClient.REASONING_ONLY:
+		cap_tip = "Авто: модель только с размышлениями" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nНажмите для ручного переключения"
+	var st_cnt: Dictionary = _count_context_stats() if is_chat else {"main_on": 0, "temp_on": 0}
+	var clip_st: Dictionary = FileAttachmentManager.get_clipboard_cache_stats()
+	return {
+		"fast_mode": api.fast_mode if api != null else false,
+		"reasoning_locked": is_locked,
+		"reasoning_tooltip": cap_tip,
+		"web_search": web_search_manager != null and web_search_manager.enabled,
+		"is_quest_only": is_quest_only,
+		"is_chat": is_chat,
+		"is_generating": is_generating,
+		"no_context": no_context_mode,
+		"temp_context": temp_context_mode,
+		"bulk_main_all_on": int(st_cnt.get("main_on", 0)) > 0,
+		"bulk_tmp_all_on": int(st_cnt.get("temp_on", 0)) > 0,
+		"compress_available": settings_drawer == null or settings_drawer.compress_context_available,
+		"clip_cache_count": int(clip_st.get("count", 0)),
+		"clip_cache_bytes": int(clip_st.get("bytes", 0))
+	}
+
+func _sync_status_controls_popup_state() -> void:
+	if status_controls_popup != null and status_controls_popup.is_open:
+		status_controls_popup.sync_state(_build_status_controls_state())
+	_sync_status_drawer_chevron()
+
+func _on_status_drawer_trigger_pressed() -> void:
+	if status_controls_popup == null:
+		return
+	var anchor: Control = ui.get("status_update_row", ui.get("status_drawer_trigger", null)) as Control
+	status_controls_popup.toggle_above(anchor, _build_status_controls_state())
+	_sync_status_drawer_chevron()
+
+func _on_attach_file_pressed() -> void:
+	if status_controls_popup != null and status_controls_popup.is_open:
+		status_controls_popup.close()
+	if _file_picker_dialog != null and is_instance_valid(_file_picker_dialog):
+		_file_picker_dialog.queue_free()
+	_file_picker_dialog = FileDialog.new()
+	_file_picker_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	_file_picker_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILES
+	_file_picker_dialog.use_native_dialog = true
+	_file_picker_dialog.title = "Выберите файлы для прикрепления"
+	var dl_dir: String = OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS)
+	if dl_dir != "":
+		_file_picker_dialog.current_dir = dl_dir
+	_file_picker_dialog.files_selected.connect(func(paths: PackedStringArray):
+		_attach_file_paths(paths, false)
+	)
+	_file_picker_dialog.file_selected.connect(func(p: String):
+		_attach_file_paths(PackedStringArray([p]), false)
+	)
+	add_child(_file_picker_dialog)
+	_file_picker_dialog.popup_centered_ratio(0.72)
+
+func _on_window_files_dropped(files: PackedStringArray) -> void:
+	if files.is_empty():
+		return
+	_attach_file_paths(files, false)
+
+func _try_paste_clipboard_attachment() -> bool:
+	if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD) and DisplayServer.clipboard_has_image():
+		var clip_img: Image = DisplayServer.clipboard_get_image()
+		if clip_img != null and not clip_img.is_empty():
+			var att_img: Dictionary = FileAttachmentManager.save_clipboard_image(clip_img, _get_active_protocol_name())
+			if not att_img.is_empty():
+				pending_attachments.append(att_img)
+				_rebuild_pending_attachments_ui()
+				_refresh_idle_status()
+				show_toast("Изображение из буфера прикреплено (%s)" % str(att_img.get("size_label", "")))
+				return true
+	if OS.get_name() == "Windows":
+		var clip_txt: String = DisplayServer.clipboard_get().strip_edges() if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD) else ""
+		if clip_txt == "":
+			var drop_paths: PackedStringArray = FileAttachmentManager.get_windows_clipboard_file_paths()
+			if not drop_paths.is_empty():
+				_attach_file_paths(drop_paths, true)
+				return true
+	return false
+
+func _attach_file_paths(paths: PackedStringArray, from_clipboard: bool = false) -> void:
+	if paths.is_empty():
+		return
+	var proto: String = _get_active_protocol_name()
+	var added_ok: int = 0
+	var added_unsup: int = 0
+	var first_unsup_reason: String = ""
+	for raw_p in paths:
+		var p: String = str(raw_p).strip_edges()
+		if p == "":
+			continue
+		var att: Dictionary = FileAttachmentManager.inspect_file(p, proto, from_clipboard)
+		if att.is_empty():
+			continue
+		pending_attachments.append(att)
+		if bool(att.get("supported", false)):
+			added_ok += 1
+		else:
+			added_unsup += 1
+			if first_unsup_reason == "":
+				first_unsup_reason = str(att.get("name", "")) + ": " + str(att.get("unsupported_reason", "не поддерживается"))
+	_rebuild_pending_attachments_ui()
+	_refresh_idle_status()
+	if added_unsup > 0 and added_ok == 0:
+		show_toast("Не поддерживается (вне контекста): %s" % first_unsup_reason)
+	elif added_unsup > 0:
+		show_toast("Прикреплено: %d (не поддерживается: %d — не попадут в контекст)" % [added_ok + added_unsup, added_unsup])
+	elif added_ok == 1:
+		var last_a: Dictionary = pending_attachments[pending_attachments.size() - 1]
+		show_toast("Прикреплён файл: %s (%s)" % [str(last_a.get("name", "")), str(last_a.get("size_label", ""))])
+	elif added_ok > 1:
+		show_toast("Прикреплено файлов: %d" % added_ok)
+
+func _remove_pending_attachment_by_id(att_id: String) -> void:
+	for i in range(pending_attachments.size()):
+		var a_var: Variant = pending_attachments[i]
+		if a_var is Dictionary and str((a_var as Dictionary).get("id", "")) == att_id:
+			pending_attachments.remove_at(i)
+			break
+	_rebuild_pending_attachments_ui()
+	_refresh_idle_status()
+
+func _rebuild_pending_attachments_ui() -> void:
+	if not ui.has("pending_attachments_scroll") or not ui.has("pending_attachments_box"):
+		return
+	var sc: ScrollContainer = ui["pending_attachments_scroll"] as ScrollContainer
+	var box: HBoxContainer = ui["pending_attachments_box"] as HBoxContainer
+	for ch in box.get_children():
+		ch.queue_free()
+	if pending_attachments.is_empty():
+		sc.visible = false
+		_apply_svg_icons_theme()
+		call_deferred("_sync_feed_spacers")
+		return
+	FileAttachmentManager.revalidate_for_protocol(pending_attachments, _get_active_protocol_name())
+	sc.visible = true
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var chip_fs: int = maxi(11, ThemeManager.last_font_size - 3)
+	for a_var in pending_attachments:
+		if not (a_var is Dictionary):
+			continue
+		var a: Dictionary = a_var as Dictionary
+		var att_id: String = str(a.get("id", ""))
+		var att_path: String = str(a.get("path", ""))
+		var att_name: String = str(a.get("name", "Файл"))
+		var att_sz: String = str(a.get("size_label", ""))
+		var is_sup: bool = bool(a.get("supported", false))
+		var reason: String = str(a.get("unsupported_reason", ""))
+		var kind: String = str(a.get("kind", "unsupported"))
+		var ext: String = str(a.get("ext", ""))
+
+		var chip: PanelContainer = PanelContainer.new()
+		var bg_c: Color = Color(0.24, 0.16, 0.05, 0.92) if (not is_sup and dark) else (Color(1.0, 0.95, 0.85, 0.98) if not is_sup else pal["bg_subtle"])
+		var bd_c: Color = (Color("#f59e0b") if dark else Color("#d97706")) if not is_sup else pal["border"]
+		chip.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(bg_c, bd_c, 1, 9, 7, 4))
+		chip.tooltip_text = ("%s (%s)\nВне контекста: %s\nКлик — открыть файл" % [att_name, att_sz, reason]) if not is_sup else ("%s (%s)\nКлик — открыть файл" % [att_name, att_sz])
+
+		var row: HBoxContainer = HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		chip.add_child(row)
+
+		var thumb_var: Variant = a.get("thumb_tex", null)
+		if thumb_var is Texture2D:
+			var tr: TextureRect = TextureRect.new()
+			tr.texture = thumb_var as Texture2D
+			tr.custom_minimum_size = Vector2(24, 24)
+			tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			row.add_child(tr)
+		else:
+			var ic_tr: TextureRect = TextureRect.new()
+			var ic_name: String = IconManager.get_icon_for_file_kind(kind, is_sup, ext)
+			var ic_col: Color = (Color("#f59e0b") if dark else Color("#b45309")) if not is_sup else pal["accent"]
+			ic_tr.texture = IconManager.get_icon(ic_name, 16, ic_col)
+			ic_tr.custom_minimum_size = Vector2(18, 18)
+			ic_tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			row.add_child(ic_tr)
+
+		var open_btn: Button = Button.new()
+		open_btn.flat = true
+		open_btn.focus_mode = Control.FOCUS_NONE
+		open_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		var short_n: String = att_name if att_name.length() <= 24 else (att_name.substr(0, 14) + "…" + att_name.substr(att_name.length() - 8))
+		open_btn.text = short_n + ((" · " + att_sz) if att_sz != "" else "") + (" · вне контекста" if not is_sup else "")
+		open_btn.add_theme_font_size_override("font_size", chip_fs)
+		var fg_c: Color = (Color("#fbbf24") if dark else Color("#92400e")) if not is_sup else pal["text"]
+		open_btn.add_theme_color_override("font_color", fg_c)
+		open_btn.add_theme_color_override("font_hover_color", pal["accent"])
+		open_btn.pressed.connect(_on_open_attachment_path.bind(att_path))
+		row.add_child(open_btn)
+
+		var rm_btn: Button = Button.new()
+		rm_btn.flat = true
+		rm_btn.focus_mode = Control.FOCUS_NONE
+		rm_btn.custom_minimum_size = Vector2(22, 22)
+		rm_btn.tooltip_text = "Убрать файл"
+		IconManager.apply_button_icon(rm_btn, "close", 13, pal["text_muted"])
+		rm_btn.pressed.connect(_remove_pending_attachment_by_id.bind(att_id))
+		row.add_child(rm_btn)
+
+		box.add_child(chip)
+	_apply_svg_icons_theme()
+	call_deferred("_sync_feed_spacers")
+
+func _on_open_attachment_path(path: String) -> void:
+	var res: Dictionary = FileAttachmentManager.open_attachment_file(path)
+	if not bool(res.get("ok", false)):
+		show_toast(str(res.get("error", "Не удалось открыть файл")))
+
+func _on_open_attachment_folder(path: String) -> void:
+	var res: Dictionary = FileAttachmentManager.open_containing_folder(path)
+	if not bool(res.get("ok", false)):
+		show_toast(str(res.get("error", "Не удалось открыть папку")))
+
+func _on_clear_clipboard_cache_requested(post_chat_notice: bool = false) -> void:
+	var res: Dictionary = FileAttachmentManager.clear_clipboard_cache()
+	_sync_status_controls_popup_state()
+	var cnt: int = int(res.get("deleted_count", 0))
+	var freed: int = int(res.get("freed_bytes", 0))
+	var msg: String = "Кеш буфера обмена уже пуст." if cnt == 0 else ("Очищено файлов из кеша буфера: %d (освобождено %s)." % [cnt, FileAttachmentManager.format_size(freed)])
+	show_toast(msg)
+	if post_chat_notice and story != null and story.current_mode == "chat":
+		_append_system_notice_to_chat("Команда /clear_clipboard_cache", msg + "\nПапка кеша: `" + str(res.get("dir", "")) + "`")
+
+func _append_unsupported_only_files_entry(atts: Array, ts: String) -> void:
+	var saved_atts: Array = FileAttachmentManager.strip_heavy_fields_for_history(atts)
+	var lines: PackedStringArray = PackedStringArray()
+	for a_var in saved_atts:
+		if a_var is Dictionary:
+			var a: Dictionary = a_var as Dictionary
+			lines.append("- **" + str(a.get("name", "файл")) + "** — " + str(a.get("unsupported_reason", "формат не поддерживается")))
+	var notice_md: String = "Прикреплённые файлы не поддерживаются текущей моделью и **не были переданы в контекст** (запрос к ИИ не отправлялся):\n\n" + "\n".join(lines)
+	var entry: Dictionary = {
+		"action": "",
+		"attachments": saved_atts,
+		"user_timestamp": ts if ts != "" else _format_now_timestamp(),
+		"narrative": notice_md,
+		"timestamp": _format_now_timestamp(),
+		"thinking": "",
+		"thinking_expanded": false,
+		"stats": {},
+		"model": "Локальная проверка",
+		"address": "",
+		"user_in_context": false,
+		"assistant_in_context": false,
+		"user_temp_context": false,
+		"assistant_temp_context": false
+	}
+	story.chat_story_log.append(entry)
+	update_smartbar_ui()
+	if story.current_mode == "chat":
+		append_latest_narrative_entry()
+	else:
+		NarrativeManager.invalidate_mode_cache(ui, "chat")
+	_trigger_auto_save()
+	show_toast("Файлы сохранены в ленте с пометкой «вне контекста»")

@@ -48,7 +48,7 @@ jobs:
         run: |
           VER="${GITHUB_REF_NAME#v}"
           if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            VER=$(grep -oP 'config/version="\K[^"]+' project.godot || echo "0.6.6")
+            VER=$(grep -oP 'config/version="\K[^"]+' project.godot || echo "0.6.7")
           fi
           echo "Using build version: $VER"
           sed -i "s|^config/version=.*|config/version=\"$VER\"|" project.godot
@@ -224,17 +224,8 @@ jobs:
         with:
           path: release-files
           merge-multiple: true
-      - name: Add stable asset aliases & release-manifest.json
+      - name: Generate release-manifest.json
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          VER="${TAG#v}"
-          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
-          WIN_SRC="release-files/${{ env.APP_NAME }}-windows-${TAG}.zip"
-          LIN_SRC="release-files/${{ env.APP_NAME }}-linux-${TAG}.zip"
-          AND_SRC="release-files/${{ env.APP_NAME }}-android-${TAG}.apk"
-          [ -f "$WIN_SRC" ] && cp "$WIN_SRC" "release-files/${{ env.APP_NAME }}-windows.zip"
-          [ -f "$LIN_SRC" ] && cp "$LIN_SRC" "release-files/${{ env.APP_NAME }}-linux.zip"
-          [ -f "$AND_SRC" ] && cp "$AND_SRC" "release-files/${{ env.APP_NAME }}-android.apk"
           python3 - <<PY
           import hashlib, json, os, datetime
           tag = os.environ["GITHUB_REF_NAME"]

@@ -100,7 +100,7 @@ func _process(_delta: float) -> void:
 		emit_signal("download_progress", _dl_http.get_downloaded_bytes(), _dl_http.get_body_size())
 
 func get_current_version() -> String:
-	return str(ProjectSettings.get_setting("application/config/version", "0.6.6")).strip_edges().trim_prefix("v")
+	return str(ProjectSettings.get_setting("application/config/version", "0.6.7")).strip_edges().trim_prefix("v")
 
 static func compare_semver(a: String, b: String) -> int:
 	var pa: Array[int] = _parse_semver(a)
@@ -199,18 +199,14 @@ func _record_rate_limit(headers: PackedStringArray) -> int:
 	return maxi(1, int(ceil(float(rate_limit_until_unix - now_unix) / 60.0)))
 
 static func _build_fallback_assets(tag: String) -> Dictionary:
-	if tag.strip_edges() == "":
-		var latest_base: String = "%s/releases/latest/download" % GITHUB_REPO_WEB
-		return {
-			"windows": "%s/mwai_godot-windows.zip" % latest_base,
-			"linux": "%s/mwai_godot-linux.zip" % latest_base,
-			"android": "%s/mwai_godot-android.apk" % latest_base,
-		}
-	var base: String = "%s/releases/download/%s" % [GITHUB_REPO_WEB, tag]
+	var clean_tag: String = tag.strip_edges()
+	if clean_tag == "":
+		return {}
+	var base: String = "%s/releases/download/%s" % [GITHUB_REPO_WEB, clean_tag]
 	return {
-		"windows": "%s/mwai_godot-windows-%s.zip" % [base, tag],
-		"linux": "%s/mwai_godot-linux-%s.zip" % [base, tag],
-		"android": "%s/mwai_godot-android-%s.apk" % [base, tag],
+		"windows": "%s/mwai_godot-windows-%s.zip" % [base, clean_tag],
+		"linux": "%s/mwai_godot-linux-%s.zip" % [base, clean_tag],
+		"android": "%s/mwai_godot-android-%s.apk" % [base, clean_tag],
 	}
 
 func _on_api_completed(result: int, response_code: int, headers: PackedStringArray, body: PackedByteArray) -> void:

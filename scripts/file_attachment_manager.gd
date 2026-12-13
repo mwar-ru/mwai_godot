@@ -1,0 +1,710 @@
+class_name FileAttachmentManager
+extends RefCounted
+
+const PLAYGROUND_DIR_NAME: String = "mwai_playground"
+const GENERATED_SUBDIR: String = "generated_files"
+const CLIPBOARD_SUBDIR: String = "clipboard_cache"
+
+const MAX_TEXT_READ_BYTES: int = 2097152 # 2 МБ исходного текстового файла
+const MAX_TEXT_CONTEXT_CHARS: int = 48000
+const MAX_IMAGE_SOURCE_BYTES: int = 25165824 # 24 МБ исходного изображения
+const MAX_IMAGE_EDGE_PX: int = 1600
+const MAX_PDF_BYTES: int = 8388608 # 8 МБ нативного PDF
+const MAX_OFFICE_BYTES: int = 15728640 # 15 МБ .docx/.xlsx/.pptx/.odt
+const THUMB_SIZE_PX: int = 36
+
+const IMAGE_EXTS: PackedStringArray = PackedStringArray([
+	"png", "jpg", "jpeg", "webp", "bmp", "tga"
+])
+
+const OFFICE_EXTS: PackedStringArray = PackedStringArray([
+	"docx", "xlsx", "pptx", "odt"
+])
+
+const TEXT_EXTS: PackedStringArray = PackedStringArray([
+	"txt", "md", "markdown", "json", "jsonl", "csv", "tsv", "xml", "yaml", "yml",
+	"toml", "ini", "cfg", "conf", "env", "log", "sql", "py", "gd", "gdshader",
+	"tres", "tscn", "godot", "js", "mjs", "cjs", "ts", "tsx", "jsx", "html", "htm",
+	"css", "scss", "less", "vue", "svelte", "c", "h", "cpp", "hpp", "cc", "cs",
+	"java", "kt", "kts", "go", "rs", "rb", "php", "swift", "sh", "bash", "zsh",
+	"ps1", "psm1", "bat", "cmd", "lua", "r", "dart", "scala", "gradle", "svg",
+	"diff", "patch", "tex", "properties", "gitignore", "dockerfile", "makefile"
+])
+
+const AI_FILE_GEN_PROMPT_HINT: String = """[ГЕНЕРАЦИЯ ФАЙЛОВ]
+Если пользователь просит создать, сгенерировать, экспортировать или сохранить файл (код, текст, Markdown, CSV, JSON, HTML, SVG, скрипт, документ), ты можешь вернуть его прямо в ответе в блоке:
+```file:имя_файла.расширение
+содержимое файла
+```
+Приложение автоматически сохранит каждый такой блок в папку Загрузки/mwai_playground/generated_files и покажет пользователю карточку файла с кнопкой открытия. Используй только осмысленные имена файлов без путей (например: report.md, script.ps1, data.csv). Не используй этот формат для обычных примеров кода, если пользователь не просил создать файл."""
+
+static var _resolved_root_dir: String = ""
+static var _next_att_seq: int = 0
+static var _re_file_fence: RegEx = null
+static var _re_file_xml: RegEx = null
+static var _re_xml_tags: RegEx = null
+
+static func _make_id(prefix: String = "att") -> String:
+	_next_att_seq += 1
+	return "%s_%d_%d" % [prefix, Time.get_ticks_msec(), _next_att_seq]
+
+static func _test_dir_writable(dir_path: String) -> bool:
+	if dir_path == "":
+		return false
+	var err: int = DirAccess.make_dir_recursive_absolute(dir_path)
+	if err != OK and not DirAccess.dir_exists_absolute(dir_path):
+		return false
+	var probe: String = dir_path.path_join(".mwai_probe_%d.tmp" % OS.get_process_id())
+	var f: FileAccess = FileAccess.open(probe, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_string("ok")
+	f.close()
+	DirAccess.remove_absolute(probe)
+	return true
+
+static func get_playground_root_dir() -> String:
+	if _resolved_root_dir != "" and DirAccess.dir_exists_absolute(_resolved_root_dir):
+		return _resolved_root_dir
+	var dl_dir: String = OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS)
+	if dl_dir != "":
+		var cand: String = dl_dir.path_join(PLAYGROUND_DIR_NAME)
+		if _test_dir_writable(cand):
+			_resolved_root_dir = cand
+			return _resolved_root_dir
+	var fallback: String = ProjectSettings.globalize_path("user://" + PLAYGROUND_DIR_NAME)
+	DirAccess.make_dir_recursive_absolute(fallback)
+	_resolved_root_dir = fallback
+	return _resolved_root_dir
+
+static func get_generated_files_dir() -> String:
+	var d: String = get_playground_root_dir().path_join(GENERATED_SUBDIR)
+	DirAccess.make_dir_recursive_absolute(d)
+	return d
+
+static func get_clipboard_cache_dir() -> String:
+	var d: String = get_playground_root_dir().path_join(CLIPBOARD_SUBDIR)
+	DirAccess.make_dir_recursive_absolute(d)
+	return d
+
+static func get_clipboard_cache_stats() -> Dictionary:
+	var dir_path: String = get_clipboard_cache_dir()
+	var da: DirAccess = DirAccess.open(dir_path)
+	var cnt: int = 0
+	var total_bytes: int = 0
+	if da != null:
+		da.list_dir_begin()
+		var fn: String = da.get_next()
+		while fn != "":
+			if not da.current_is_dir() and not fn.begins_with("."):
+				cnt += 1
+				var f: FileAccess = FileAccess.open(dir_path.path_join(fn), FileAccess.READ)
+				if f != null:
+					total_bytes += f.get_length()
+					f.close()
+			fn = da.get_next()
+		da.list_dir_end()
+	return {"count": cnt, "bytes": total_bytes, "dir": dir_path}
+
+static func clear_clipboard_cache() -> Dictionary:
+	var dir_path: String = get_clipboard_cache_dir()
+	var da: DirAccess = DirAccess.open(dir_path)
+	var removed: int = 0
+	var bytes_freed: int = 0
+	if da != null:
+		var files_to_rm: PackedStringArray = PackedStringArray()
+		da.list_dir_begin()
+		var fn: String = da.get_next()
+		while fn != "":
+			if not da.current_is_dir() and not fn.begins_with("."):
+				files_to_rm.append(fn)
+			fn = da.get_next()
+		da.list_dir_end()
+		for fname in files_to_rm:
+			var full: String = dir_path.path_join(fname)
+			var f: FileAccess = FileAccess.open(full, FileAccess.READ)
+			if f != null:
+				bytes_freed += f.get_length()
+				f.close()
+			if DirAccess.remove_absolute(full) == OK:
+				removed += 1
+	return {"count": removed, "bytes": bytes_freed, "dir": dir_path}
+
+static func format_size(bytes_val: int) -> String:
+	if bytes_val < 0:
+		return "0 Б"
+	if bytes_val < 1024:
+		return "%d Б" % bytes_val
+	if bytes_val < 1048576:
+		return "%.1f КБ" % (float(bytes_val) / 1024.0)
+	return "%.2f МБ" % (float(bytes_val) / 1048576.0)
+
+static func protocol_supports_native_pdf(protocol_name: String) -> bool:
+	var p: String = protocol_name.strip_edges().to_lower()
+	return p == "gemini" or p == "anthropic" or p == "openai-responses"
+
+static func _is_probably_text_bytes(raw: PackedByteArray) -> bool:
+	if raw.is_empty():
+		return true
+	var check_len: int = mini(raw.size(), 2048)
+	var bad_ctrl: int = 0
+	for i in range(check_len):
+		var b: int = raw[i]
+		if b == 0:
+			return false
+		if b < 9 or (b > 13 and b < 32 and b != 27):
+			bad_ctrl += 1
+	return float(bad_ctrl) / float(maxi(1, check_len)) < 0.04
+
+static func _decode_xml_entities(s: String) -> String:
+	return s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&apos;", "'").replace("&#10;", "\n").replace("&#13;", "").replace("&#9;", "\t")
+
+static func _strip_xml_tags(xml_str: String) -> String:
+	if _re_xml_tags == null:
+		_re_xml_tags = RegEx.create_from_string("<[^>]+>")
+	return _decode_xml_entities(_re_xml_tags.sub(xml_str, "", true))
+
+static func _extract_office_text(path: String, ext: String) -> Dictionary:
+	var zr: ZIPReader = ZIPReader.new()
+	if zr.open(path) != OK:
+		return {"ok": false, "error": "Не удалось открыть архив документа .%s" % ext, "text": ""}
+	var out_parts: PackedStringArray = PackedStringArray()
+	if ext == "docx":
+		if zr.file_exists("word/document.xml"):
+			var xml_s: String = zr.read_file("word/document.xml").get_string_from_utf8()
+			xml_s = xml_s.replace("</w:p>", "\n").replace("<w:br/>", "\n").replace("<w:tab/>", "\t")
+			out_parts.append(_strip_xml_tags(xml_s).strip_edges())
+	elif ext == "odt":
+		if zr.file_exists("content.xml"):
+			var xml_s: String = zr.read_file("content.xml").get_string_from_utf8()
+			xml_s = xml_s.replace("</text:p>", "\n").replace("</text:h>", "\n").replace("<text:line-break/>", "\n").replace("<text:tab/>", "\t")
+			out_parts.append(_strip_xml_tags(xml_s).strip_edges())
+	elif ext == "pptx":
+		var fnames: PackedStringArray = zr.get_files()
+		var slide_files: Array[String] = []
+		for fn in fnames:
+			if fn.begins_with("ppt/slides/slide") and fn.ends_with(".xml"):
+				slide_files.append(fn)
+		slide_files.sort()
+		for idx in range(slide_files.size()):
+			var s_xml: String = zr.read_file(slide_files[idx]).get_string_from_utf8()
+			s_xml = s_xml.replace("</a:p>", "\n")
+			var cleaned_s: String = _strip_xml_tags(s_xml).strip_edges()
+			if cleaned_s != "":
+				out_parts.append("--- Слайд %d ---\n%s" % [idx + 1, cleaned_s])
+	elif ext == "xlsx":
+		var shared: Array[String] = []
+		if zr.file_exists("xl/sharedStrings.xml"):
+			var ss_xml: String = zr.read_file("xl/sharedStrings.xml").get_string_from_utf8()
+			var re_si: RegEx = RegEx.create_from_string("(?s)<si[^>]*>(.*?)</si>")
+			for m in re_si.search_all(ss_xml):
+				shared.append(_strip_xml_tags(m.get_string(1)).strip_edges())
+		var fnames: PackedStringArray = zr.get_files()
+		var sheet_files: Array[String] = []
+		for fn in fnames:
+			if fn.begins_with("xl/worksheets/sheet") and fn.ends_with(".xml"):
+				sheet_files.append(fn)
+		sheet_files.sort()
+		var re_row: RegEx = RegEx.create_from_string("(?s)<row[^>]*>(.*?)</row>")
+		var re_cell: RegEx = RegEx.create_from_string("(?s)<c([^>]*)>(.*?)</c>")
+		var re_val: RegEx = RegEx.create_from_string("(?s)<v>(.*?)</v>")
+		var re_inline: RegEx = RegEx.create_from_string("(?s)<t[^>]*>(.*?)</t>")
+		for sh_i in range(mini(sheet_files.size(), 6)):
+			var sh_xml: String = zr.read_file(sheet_files[sh_i]).get_string_from_utf8()
+			var rows_txt: PackedStringArray = PackedStringArray()
+			for rm in re_row.search_all(sh_xml):
+				var cols: PackedStringArray = PackedStringArray()
+				for cm in re_cell.search_all(rm.get_string(1)):
+					var attrs: String = cm.get_string(1)
+					var inner: String = cm.get_string(2)
+					var val_s: String = ""
+					if attrs.find('t="s"') != -1:
+						var vm: RegExMatch = re_val.search(inner)
+						if vm != null:
+							var si_idx: int = int(vm.get_string(1))
+							if si_idx >= 0 and si_idx < shared.size():
+								val_s = shared[si_idx]
+					elif attrs.find('t="inlineStr"') != -1:
+						var im: RegExMatch = re_inline.search(inner)
+						if im != null:
+							val_s = _decode_xml_entities(im.get_string(1))
+					else:
+						var vm2: RegExMatch = re_val.search(inner)
+						if vm2 != null:
+							val_s = _decode_xml_entities(vm2.get_string(1))
+					cols.append(val_s.replace("\t", " ").replace("\n", " "))
+				var line_s: String = "\t".join(cols).strip_edges()
+				if line_s != "":
+					rows_txt.append(line_s)
+				if rows_txt.size() >= 300:
+					rows_txt.append("... (показаны первые 300 строк листа)")
+					break
+			if not rows_txt.is_empty():
+				out_parts.append("--- Лист %d ---\n%s" % [sh_i + 1, "\n".join(rows_txt)])
+	zr.close()
+	var combined: String = "\n\n".join(out_parts).strip_edges()
+	if combined == "":
+		return {"ok": false, "error": "Документ .%s не содержит извлекаемого текста" % ext, "text": ""}
+	return {"ok": true, "error": "", "text": combined}
+
+static func _load_image_from_bytes_or_path(path: String, ext: String, raw_bytes: PackedByteArray) -> Image:
+	var img: Image = Image.new()
+	var err: int = ERR_CANT_OPEN
+	if not raw_bytes.is_empty():
+		match ext:
+			"png":
+				err = img.load_png_from_buffer(raw_bytes)
+			"jpg", "jpeg":
+				err = img.load_jpg_from_buffer(raw_bytes)
+			"webp":
+				err = img.load_webp_from_buffer(raw_bytes)
+			"bmp":
+				err = img.load_bmp_from_buffer(raw_bytes)
+			"tga":
+				err = img.load_tga_from_buffer(raw_bytes)
+			_:
+				err = img.load_png_from_buffer(raw_bytes)
+				if err != OK:
+					err = img.load_jpg_from_buffer(raw_bytes)
+				if err != OK:
+					err = img.load_webp_from_buffer(raw_bytes)
+	if err != OK or img.is_empty():
+		err = img.load(path)
+	if err != OK or img.is_empty():
+		return null
+	return img
+
+static func _make_thumb_texture(img: Image) -> ImageTexture:
+	if img == null or img.is_empty():
+		return null
+	var t_img: Image = img.duplicate() as Image
+	var w: int = t_img.get_width()
+	var h: int = t_img.get_height()
+	if w > THUMB_SIZE_PX or h > THUMB_SIZE_PX:
+		var ratio: float = float(THUMB_SIZE_PX) / float(maxi(w, h))
+		var nw: int = maxi(1, int(roundf(float(w) * ratio)))
+		var nh: int = maxi(1, int(roundf(float(h) * ratio)))
+		t_img.resize(nw, nh, Image.INTERPOLATE_BILINEAR)
+	return ImageTexture.create_from_image(t_img)
+
+static func _encode_image_for_llm(img: Image) -> Dictionary:
+	var work: Image = img.duplicate() as Image
+	var w: int = work.get_width()
+	var h: int = work.get_height()
+	if maxi(w, h) > MAX_IMAGE_EDGE_PX:
+		var scale_f: float = float(MAX_IMAGE_EDGE_PX) / float(maxi(w, h))
+		var nw: int = maxi(1, int(roundf(float(w) * scale_f)))
+		var nh: int = maxi(1, int(roundf(float(h) * scale_f)))
+		work.resize(nw, nh, Image.INTERPOLATE_LANCZOS)
+		w = nw
+		h = nh
+	var has_alpha: bool = work.detect_alpha() != Image.ALPHA_NONE
+	var out_bytes: PackedByteArray = PackedByteArray()
+	var mime: String = "image/jpeg"
+	if has_alpha:
+		out_bytes = work.save_png_to_buffer()
+		mime = "image/png"
+		if out_bytes.size() > 1400000:
+			out_bytes = work.save_jpg_to_buffer(0.84)
+			mime = "image/jpeg"
+	else:
+		out_bytes = work.save_jpg_to_buffer(0.85)
+		mime = "image/jpeg"
+	return {
+		"b64": Marshalls.raw_to_base64(out_bytes),
+		"mime": mime,
+		"w": w,
+		"h": h,
+	}
+
+static func inspect_file(path: String, protocol_name: String = "openai", from_clipboard: bool = false) -> Dictionary:
+	var clean_path: String = path.strip_edges()
+	var fname: String = clean_path.get_file()
+	if fname == "":
+		fname = "file"
+	var ext: String = fname.get_extension().to_lower()
+	var att: Dictionary = {
+		"id": _make_id("att"),
+		"name": fname,
+		"path": clean_path,
+		"ext": ext,
+		"kind": "unsupported",
+		"mime": "application/octet-stream",
+		"size_bytes": 0,
+		"supported": false,
+		"unsupported_reason": "",
+		"from_clipboard": from_clipboard,
+		"generated": false,
+		"text_content": "",
+		"truncated": false,
+		"image_b64": "",
+		"image_mime": "",
+		"image_w": 0,
+		"image_h": 0,
+		"pdf_b64": "",
+		"thumb_tex": null,
+	}
+	if clean_path == "" or not FileAccess.file_exists(clean_path):
+		att["unsupported_reason"] = "Файл не найден или недоступен для чтения"
+		return att
+	var f: FileAccess = FileAccess.open(clean_path, FileAccess.READ)
+	if f == null:
+		att["unsupported_reason"] = "Нет доступа к файлу (ошибка открытия)"
+		return att
+	var f_len: int = f.get_length()
+	att["size_bytes"] = f_len
+	f.close()
+
+	# 1. Изображения
+	if ext in IMAGE_EXTS:
+		att["kind"] = "image"
+		att["mime"] = "image/png" if ext == "png" else ("image/webp" if ext == "webp" else "image/jpeg")
+		if f_len > MAX_IMAGE_SOURCE_BYTES:
+			att["unsupported_reason"] = "Изображение слишком большое (%s > 24 МБ) — не передаётся в контекст" % format_size(f_len)
+			return att
+		var raw_img_bytes: PackedByteArray = FileAccess.get_file_as_bytes(clean_path)
+		var img: Image = _load_image_from_bytes_or_path(clean_path, ext, raw_img_bytes)
+		if img == null:
+			att["unsupported_reason"] = "Не удалось декодировать изображение .%s — не передаётся в контекст" % ext
+			return att
+		var enc: Dictionary = _encode_image_for_llm(img)
+		att["image_b64"] = str(enc.get("b64", ""))
+		att["image_mime"] = str(enc.get("mime", "image/jpeg"))
+		att["image_w"] = int(enc.get("w", 0))
+		att["image_h"] = int(enc.get("h", 0))
+		att["thumb_tex"] = _make_thumb_texture(img)
+		att["supported"] = att["image_b64"] != ""
+		if not bool(att["supported"]):
+			att["unsupported_reason"] = "Не удалось подготовить изображение для отправки"
+		return att
+
+	# 2. PDF (нативно для Gemini / Anthropic / OpenAI Responses)
+	if ext == "pdf":
+		att["kind"] = "pdf"
+		att["mime"] = "application/pdf"
+		if f_len > MAX_PDF_BYTES:
+			att["unsupported_reason"] = "PDF слишком большой (%s > 8 МБ) — не передаётся в контекст" % format_size(f_len)
+			return att
+		var pdf_bytes: PackedByteArray = FileAccess.get_file_as_bytes(clean_path)
+		if pdf_bytes.is_empty():
+			att["unsupported_reason"] = "PDF-файл пустой или не читается"
+			return att
+		att["pdf_b64"] = Marshalls.raw_to_base64(pdf_bytes)
+		if protocol_supports_native_pdf(protocol_name):
+			att["supported"] = true
+		else:
+			att["supported"] = false
+			att["unsupported_reason"] = "PDF не поддерживается протоколом «%s» (поддерживается в Gemini, Anthropic и OpenAI Responses) — файл останется в чате вне контекста" % protocol_name
+		return att
+
+	# 3. Office OpenXML (.docx / .xlsx / .pptx / .odt)
+	if ext in OFFICE_EXTS:
+		att["kind"] = "office"
+		att["mime"] = "application/vnd.openxmlformats-officedocument"
+		if f_len > MAX_OFFICE_BYTES:
+			att["unsupported_reason"] = "Документ .%s слишком большой (%s > 15 МБ)" % [ext, format_size(f_len)]
+			return att
+		var ex_res: Dictionary = _extract_office_text(clean_path, ext)
+		if not bool(ex_res.get("ok", false)):
+			att["unsupported_reason"] = str(ex_res.get("error", "Не удалось извлечь текст из документа"))
+			return att
+		var txt_doc: String = str(ex_res.get("text", ""))
+		if txt_doc.length() > MAX_TEXT_CONTEXT_CHARS:
+			txt_doc = txt_doc.substr(0, MAX_TEXT_CONTEXT_CHARS) + "\n... [текст документа сокращён до 48 000 символов]"
+			att["truncated"] = true
+		att["text_content"] = txt_doc
+		att["supported"] = true
+		return att
+
+	# 4. Текстовые файлы, исходный код, конфиги, логи (или неизвестное расширение с валидным текстом <= 512 КБ)
+	var is_known_text: bool = (ext in TEXT_EXTS) or fname.to_lower() in ["dockerfile", "makefile", "readme", "license"]
+	if is_known_text or (f_len <= 524288 and ext != "zip" and ext != "rar" and ext != "7z" and ext != "exe" and ext != "dll" and ext != "apk" and ext != "mp3" and ext != "mp4" and ext != "wav" and ext != "ogg" and ext != "avi" and ext != "mkv" and ext != "bin"):
+		if f_len > MAX_TEXT_READ_BYTES:
+			att["kind"] = "text"
+			att["unsupported_reason"] = "Текстовый файл слишком большой (%s > 2 МБ) — не передаётся в контекст" % format_size(f_len)
+			return att
+		var raw_bytes: PackedByteArray = FileAccess.get_file_as_bytes(clean_path)
+		if is_known_text or _is_probably_text_bytes(raw_bytes):
+			att["kind"] = "text"
+			att["mime"] = "text/plain"
+			var decoded: String = raw_bytes.get_string_from_utf8()
+			if decoded.begins_with("\ufeff"):
+				decoded = decoded.substr(1)
+			if decoded.length() > MAX_TEXT_CONTEXT_CHARS:
+				decoded = decoded.substr(0, MAX_TEXT_CONTEXT_CHARS) + "\n... [файл сокращён до 48 000 символов]"
+				att["truncated"] = true
+			att["text_content"] = decoded
+			att["supported"] = true
+			return att
+
+	# 5. Неподдерживаемый бинарный формат
+	var ext_lbl: String = (".%s" % ext) if ext != "" else "без расширения"
+	att["kind"] = "unsupported"
+	att["supported"] = false
+	att["unsupported_reason"] = "Формат %s не поддерживается — файл будет показан в чате, но не попадёт в контекст ИИ" % ext_lbl
+	return att
+
+static func revalidate_for_protocol(attachments: Array, protocol_name: String) -> void:
+	for i in range(attachments.size()):
+		if not (attachments[i] is Dictionary):
+			continue
+		var a: Dictionary = attachments[i] as Dictionary
+		if str(a.get("kind", "")) == "pdf" and str(a.get("pdf_b64", "")) != "":
+			if protocol_supports_native_pdf(protocol_name):
+				a["supported"] = true
+				a["unsupported_reason"] = ""
+			else:
+				a["supported"] = false
+				a["unsupported_reason"] = "PDF не поддерживается протоколом «%s» (поддерживается в Gemini, Anthropic и OpenAI Responses) — файл останется в чате вне контекста" % protocol_name
+
+static func save_clipboard_image(img: Image, protocol_name: String = "openai") -> Dictionary:
+	if img == null or img.is_empty():
+		return {}
+	var dir_path: String = get_clipboard_cache_dir()
+	var dt: Dictionary = Time.get_datetime_dict_from_system()
+	var base_name: String = "clip_%04d%02d%02d_%02d%02d%02d_%03d.png" % [
+		int(dt.get("year", 2026)), int(dt.get("month", 1)), int(dt.get("day", 1)),
+		int(dt.get("hour", 0)), int(dt.get("minute", 0)), int(dt.get("second", 0)),
+		Time.get_ticks_msec() % 1000
+	]
+	var full_path: String = dir_path.path_join(base_name)
+	if img.save_png(full_path) != OK:
+		return {}
+	return inspect_file(full_path, protocol_name, true)
+
+static func get_windows_clipboard_file_paths() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	if not OS.has_feature("windows"):
+		return out
+	var cmd_text: String = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $f = Get-Clipboard -Format FileDropList -ErrorAction SilentlyContinue; if ($f) { $f | ForEach-Object { $_.FullName } }"
+	var res_out: Array = []
+	var code: int = OS.execute("pwsh", PackedStringArray(["-NoProfile", "-NonInteractive", "-Command", cmd_text]), res_out, true, false)
+	if code != 0 and res_out.is_empty():
+		code = OS.execute("powershell", PackedStringArray(["-NoProfile", "-NonInteractive", "-Command", cmd_text]), res_out, true, false)
+	if res_out.is_empty():
+		return out
+	var joined: String = "\n".join(res_out).replace("\r\n", "\n")
+	for raw_ln in joined.split("\n"):
+		var p: String = raw_ln.strip_edges()
+		if p != "" and FileAccess.file_exists(p):
+			out.append(p)
+	return out
+
+static func open_attachment_file(path: String) -> Dictionary:
+	var clean: String = path.strip_edges()
+	if clean == "":
+		return {"ok": false, "error": "У этого вложения не сохранён локальный путь."}
+	if not FileAccess.file_exists(clean) and not DirAccess.dir_exists_absolute(clean):
+		return {"ok": false, "error": "Файл не найден на устройстве (возможно, удалён или перемещён):\n%s" % clean}
+	var err: int = OS.shell_open(clean)
+	if err != OK:
+		return {"ok": false, "error": "Не удалось открыть файл штатным приложением (код %d)" % err}
+	return {"ok": true, "error": ""}
+
+static func open_containing_folder(path: String) -> Dictionary:
+	var clean: String = path.strip_edges()
+	var folder: String = clean.get_base_dir() if clean != "" else ""
+	if folder == "" or not DirAccess.dir_exists_absolute(folder):
+		return {"ok": false, "error": "Папка файла не найдена на устройстве."}
+	if OS.has_feature("windows") and FileAccess.file_exists(clean):
+		var win_p: String = clean.replace("/", "\\")
+		OS.create_process("explorer.exe", PackedStringArray(["/select," + win_p]))
+		return {"ok": true, "error": ""}
+	var err: int = OS.shell_open(folder)
+	if err != OK:
+		return {"ok": false, "error": "Не удалось открыть папку (код %d)" % err}
+	return {"ok": true, "error": ""}
+
+static func _sanitize_generated_filename(raw_name: String) -> String:
+	var s: String = raw_name.strip_edges().replace("\\", "/").get_file()
+	for bad_ch in ['"', "'", "<", ">", ":", "|", "?", "*", "\n", "\r", "\t"]:
+		s = s.replace(bad_ch, "_")
+	s = s.strip_edges()
+	while s.begins_with("."):
+		s = s.substr(1)
+	if s == "":
+		s = "generated_file.txt"
+	if s.length() > 110:
+		var e: String = s.get_extension()
+		var b: String = s.get_basename().substr(0, 95)
+		s = (b + "." + e) if e != "" else b
+	return s
+
+static func _unique_target_path(dir_path: String, file_name: String) -> String:
+	var base: String = file_name.get_basename()
+	var ext: String = file_name.get_extension()
+	var cand: String = dir_path.path_join(file_name)
+	var idx: int = 2
+	while FileAccess.file_exists(cand) and idx < 999:
+		var next_name: String = ("%s_%d.%s" % [base, idx, ext]) if ext != "" else ("%s_%d" % [base, idx])
+		cand = dir_path.path_join(next_name)
+		idx += 1
+	return cand
+
+static func _save_minimal_docx(target_path: String, plain_text: String) -> bool:
+	var zp: ZIPPacker = ZIPPacker.new()
+	if zp.open(target_path) != OK:
+		return false
+	var ct_xml: String = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
+	var rels_xml: String = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
+	var paras: PackedStringArray = PackedStringArray()
+	for ln in plain_text.replace("\r\n", "\n").split("\n"):
+		var esc: String = ln.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+		paras.append('<w:p><w:r><w:t xml:space="preserve">%s</w:t></w:r></w:p>' % esc)
+	var doc_xml: String = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>%s</w:body></w:document>' % "".join(paras)
+	zp.start_file("[Content_Types].xml")
+	zp.write_file(ct_xml.to_utf8_buffer())
+	zp.close_file()
+	zp.start_file("_rels/.rels")
+	zp.write_file(rels_xml.to_utf8_buffer())
+	zp.close_file()
+	zp.start_file("word/document.xml")
+	zp.write_file(doc_xml.to_utf8_buffer())
+	zp.close_file()
+	zp.close()
+	return FileAccess.file_exists(target_path)
+
+static func extract_and_save_generated_files(raw_text: String) -> Dictionary:
+	if raw_text == "":
+		return {"cleaned_text": "", "files": []}
+	var has_marker: bool = raw_text.find("```file:") != -1 or raw_text.find("```file ") != -1 or raw_text.find("<generated_file") != -1
+	if not has_marker:
+		return {"cleaned_text": raw_text, "files": []}
+	if _re_file_fence == null:
+		_re_file_fence = RegEx.create_from_string("(?si)```[ \\t]*file[: \\t]+([^\\r\\n`]+)\\r?\\n(.*?)\\r?\\n```")
+	if _re_file_xml == null:
+		_re_file_xml = RegEx.create_from_string('(?si)<generated_file\\s+name=["\']([^"\']+)["\']\\s*>\\r?\\n?(.*?)\\r?\\n?</generated_file>')
+	var gen_dir: String = get_generated_files_dir()
+	var saved_files: Array = []
+	var cleaned: String = raw_text
+
+	var matches_f: Array[RegExMatch] = _re_file_fence.search_all(cleaned)
+	for mi in range(matches_f.size() - 1, -1, -1):
+		var m: RegExMatch = matches_f[mi]
+		var safe_name: String = _sanitize_generated_filename(m.get_string(1))
+		var content_s: String = m.get_string(2)
+		var saved: Dictionary = _write_generated_file(gen_dir, safe_name, content_s)
+		if not saved.is_empty():
+			saved_files.push_front(saved)
+			var repl: String = "*(Файл сохранён: `%s`)*" % str(saved.get("name", safe_name))
+			cleaned = cleaned.substr(0, m.get_start()) + repl + cleaned.substr(m.get_end())
+
+	var matches_x: Array[RegExMatch] = _re_file_xml.search_all(cleaned)
+	for xi in range(matches_x.size() - 1, -1, -1):
+		var mx: RegExMatch = matches_x[xi]
+		var safe_name_x: String = _sanitize_generated_filename(mx.get_string(1))
+		var content_x: String = mx.get_string(2)
+		var saved_x: Dictionary = _write_generated_file(gen_dir, safe_name_x, content_x)
+		if not saved_x.is_empty():
+			saved_files.push_front(saved_x)
+			var repl_x: String = "*(Файл сохранён: `%s`)*" % str(saved_x.get("name", safe_name_x))
+			cleaned = cleaned.substr(0, mx.get_start()) + repl_x + cleaned.substr(mx.get_end())
+
+	return {"cleaned_text": cleaned.strip_edges(), "files": saved_files}
+
+static func _write_generated_file(gen_dir: String, safe_name: String, content_s: String) -> Dictionary:
+	var target_path: String = _unique_target_path(gen_dir, safe_name)
+	var final_name: String = target_path.get_file()
+	var ext: String = final_name.get_extension().to_lower()
+	var ok_write: bool = false
+	if ext == "docx":
+		ok_write = _save_minimal_docx(target_path, content_s)
+	else:
+		var f: FileAccess = FileAccess.open(target_path, FileAccess.WRITE)
+		if f != null:
+			f.store_string(content_s)
+			f.close()
+			ok_write = true
+	if not ok_write:
+		return {}
+	var sz: int = 0
+	var fr: FileAccess = FileAccess.open(target_path, FileAccess.READ)
+	if fr != null:
+		sz = fr.get_length()
+		fr.close()
+	return {
+		"id": _make_id("gen"),
+		"name": final_name,
+		"path": target_path,
+		"ext": ext,
+		"kind": "office" if ext == "docx" else "text",
+		"size_bytes": sz,
+		"supported": true,
+		"unsupported_reason": "",
+		"from_clipboard": false,
+		"generated": true,
+	}
+
+static func strip_heavy_fields_for_history(attachments: Array) -> Array:
+	var res: Array = []
+	for a_var in attachments:
+		if not (a_var is Dictionary):
+			continue
+		var a: Dictionary = a_var as Dictionary
+		var copy: Dictionary = {
+			"id": str(a.get("id", "")),
+			"name": str(a.get("name", "")),
+			"path": str(a.get("path", "")),
+			"ext": str(a.get("ext", "")),
+			"kind": str(a.get("kind", "unsupported")),
+			"mime": str(a.get("mime", "")),
+			"size_bytes": int(a.get("size_bytes", 0)),
+			"supported": bool(a.get("supported", false)),
+			"unsupported_reason": str(a.get("unsupported_reason", "")),
+			"from_clipboard": bool(a.get("from_clipboard", false)),
+			"generated": bool(a.get("generated", false)),
+		}
+		res.append(copy)
+	return res
+
+static func build_text_attachments_block(attachments: Array) -> String:
+	var parts: PackedStringArray = PackedStringArray()
+	for a_var in attachments:
+		if not (a_var is Dictionary):
+			continue
+		var a: Dictionary = a_var as Dictionary
+		if not bool(a.get("supported", false)):
+			continue
+		var kind: String = str(a.get("kind", ""))
+		if kind == "text" or kind == "office":
+			var body: String = str(a.get("text_content", ""))
+			if body == "" and str(a.get("path", "")) != "" and FileAccess.file_exists(str(a.get("path", ""))):
+				var reinsp: Dictionary = inspect_file(str(a.get("path", "")), "openai", bool(a.get("from_clipboard", false)))
+				body = str(reinsp.get("text_content", ""))
+			if body != "":
+				var fname: String = str(a.get("name", "file"))
+				parts.append("[Прикреплённый файл: %s]\n```%s\n%s\n```" % [fname, str(a.get("ext", "")), body])
+	return "\n\n".join(parts)
+
+static func collect_binary_parts_for_llm(attachments: Array, protocol_name: String) -> Array:
+	var parts: Array = []
+	for a_var in attachments:
+		if not (a_var is Dictionary):
+			continue
+		var a: Dictionary = a_var as Dictionary
+		if not bool(a.get("supported", false)):
+			continue
+		var kind: String = str(a.get("kind", ""))
+		if kind == "image":
+			var b64: String = str(a.get("image_b64", ""))
+			var mime: String = str(a.get("image_mime", "image/jpeg"))
+			if b64 == "" and str(a.get("path", "")) != "" and FileAccess.file_exists(str(a.get("path", ""))):
+				var reinsp: Dictionary = inspect_file(str(a.get("path", "")), protocol_name, bool(a.get("from_clipboard", false)))
+				b64 = str(reinsp.get("image_b64", ""))
+				mime = str(reinsp.get("image_mime", "image/jpeg"))
+			if b64 != "":
+				parts.append({"type": "image", "mime": mime, "data": b64, "name": str(a.get("name", "image"))})
+		elif kind == "pdf" and protocol_supports_native_pdf(protocol_name):
+			var pb64: String = str(a.get("pdf_b64", ""))
+			if pb64 == "" and str(a.get("path", "")) != "" and FileAccess.file_exists(str(a.get("path", ""))):
+				var reinsp_p: Dictionary = inspect_file(str(a.get("path", "")), protocol_name, bool(a.get("from_clipboard", false)))
+				pb64 = str(reinsp_p.get("pdf_b64", ""))
+			if pb64 != "":
+				parts.append({"type": "pdf", "mime": "application/pdf", "data": pb64, "name": str(a.get("name", "document.pdf"))})
+	return parts
+
+static func has_any_supported_attachment(attachments: Array) -> bool:
+	for a_var in attachments:
+		if a_var is Dictionary and bool((a_var as Dictionary).get("supported", false)):
+			return true
+	return false

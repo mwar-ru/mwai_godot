@@ -814,7 +814,7 @@ func _build_platform_context() -> String:
 		ctx += "- УПРАВЛЕНИЕ ДЛЯ ЭТОЙ ОС (%s): десктоп (клавиатура и/или мышь). Реализуй отзывчивое управление клавиатурой (WASD/стрелки/Пробел через _input или Input.is_key_pressed) и/или мышью в зависимости от жанра игры. Не загромождай экран мобильными кнопками без необходимости.\n" % os_name
 	return ctx
 
-func start_new_game(user_prompt: String) -> void:
+func start_new_game(user_prompt: String, attachments: Array = []) -> void:
 	_ensure_sandbox_ui()
 	has_ever_launched = true
 	is_active = true
@@ -917,16 +917,19 @@ func start_new_game(user_prompt: String) -> void:
 	system_prompt += "```\n\n"
 	system_prompt += "Выведи ТОЛЬКО полный готовый код игры внутри одного блока ```gdscript ... ``` без длинных пояснений."
 
+	var sb_u_init: Dictionary = {"role": "user", "content": "Создай игру под " + OS.get_name() + ": " + user_prompt}
+	if not attachments.is_empty():
+		sb_u_init["attachments"] = attachments
 	conversation_history = [
 		{"role": "system", "content": system_prompt},
-		{"role": "user", "content": "Создай игру под " + OS.get_name() + ": " + user_prompt}
+		sb_u_init
 	]
 	capture_state_snapshot()
 	state_changed.emit()
 
 	api.send_chat(conversation_history, get_tree(), true, false)
 
-func edit_game(edit_prompt: String, no_context: bool = false) -> void:
+func edit_game(edit_prompt: String, no_context: bool = false, attachments: Array = []) -> void:
 	last_generation_ok = false
 	is_generating_game = true
 	set_game_focus(false)
@@ -941,11 +944,14 @@ func edit_game(edit_prompt: String, no_context: bool = false) -> void:
 
 	_pending_no_context = no_context
 	has_ever_launched = true
+	var edit_u_msg: Dictionary = {"role": "user", "content": user_msg}
+	if not attachments.is_empty():
+		edit_u_msg["attachments"] = attachments
 	var req_msgs: Array = []
 	if no_context and conversation_history.size() > 0:
-		req_msgs = [conversation_history[0], {"role": "user", "content": user_msg}]
+		req_msgs = [conversation_history[0], edit_u_msg]
 	else:
-		conversation_history.append({"role": "user", "content": user_msg})
+		conversation_history.append(edit_u_msg)
 		req_msgs = conversation_history
 	capture_state_snapshot()
 	state_changed.emit()
@@ -1575,7 +1581,7 @@ func set_fullscreen(enabled: bool) -> void:
 			_fullscreen_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
 			parent_control.add_child(_fullscreen_overlay)
 		var pal: Dictionary = ThemeManager.get_palette()
-		var fs_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_main"], pal["bg_main"], 0, 0, 0, 0)
+		var fs_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_canvas"], pal["bg_canvas"], 0, 0, 0, 0)
 		_fullscreen_overlay.add_theme_stylebox_override("panel", fs_sb)
 		_fullscreen_overlay.visible = true
 		if game_mount_frame.get_parent() != _fullscreen_overlay:

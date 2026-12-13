@@ -2,6 +2,22 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.6.7]
+### Added
+- Full file attachment pipeline (`scripts/file_attachment_manager.gd`) supporting multi-file picker, window Drag & Drop, and `Ctrl+V` clipboard paste (native clipboard images saved persistently to `Downloads/mwai_playground/clipboard_cache` + Windows Explorer file drop list), automatic image downscaling/compression (up to 1600 px), text/code sniffing, Office XML extraction (`.docx`, `.xlsx`, `.pptx`, `.odt`), native PDF attachments for Gemini/Anthropic/OpenAI Responses, and multimodal payloads across all 7 protocols in `ApiClient`.
+- Instant local file validation before calling the LLM: unsupported files are flagged with an amber out-of-context badge while still allowed into the chat feed without entering AI context, and empty-text messages with at least one supported file can be sent directly.
+- AI file generation in chat: answers containing `\`\`\`file:name.ext` or `<generated_file name="...">` blocks are automatically saved to `Downloads/mwai_playground/generated_files` (including minimal `.docx` generation via `ZIPPacker`) and rendered as clickable file cards with **Open** and **Open Folder** actions.
+- Built-in `/clear_clipboard_cache` slash command (aliases `/clearclip`, `/clipcache`, agent-capable) and status drawer button to clear cached clipboard images.
+- `IconManager` (`scripts/ui/icon_manager.gd`) providing DPI-aware, theme-tinted SVG pictograms across the top bar, input dock, status drawer, and file cards.
+- Upward-expanding grouped `StatusControlsPopup` (`scripts/ui/status_controls_popup.gd`) triggered by tapping/clicking the status row, showing both SVG icons and full text labels in every layout.
+
+### Changed
+- Decluttered the bottom input dock: moved all mode toggles, bulk context controls, context compression, and Find-in-Page into `StatusControlsPopup`, leaving only the active-mode status trigger + Copy button on the status row and Paperclip + Send/Stop beside the input field.
+- Removed duplicate unversioned archive copies (`mwai_godot-windows.zip`, `mwai_godot-linux.zip`, `mwai_godot-android.apk`) from `.github/workflows/release.yml` and updated `UpdateManager._build_fallback_assets()` to use versioned asset URLs exclusively.
+
+### Fixed
+- Restored real-time visibility of MCP, Custom API, Web Search, local filter, and Slash command tool calls during multi-step agent streaming: `NarrativeManager` now maintains a persistent `live_stream_traces_box` above the live stream body across agent turns, and `McpAgentController` renders each call immediately as `⏳ Выполняется...` before execution and updates it live to `✓ OK` / `⚠️ Ошибка` with expandable arguments and results upon completion.
+
 ## [0.6.6]
 ### Added
 - Always-editable input during AI generation with a dynamic Send / Stop button (short click cleanly cancels the active stream and advances the queue; holding Stop for 3 seconds with a live countdown cancels generation and clears the entire queue).

@@ -233,6 +233,16 @@ const BUILTIN_COMMANDS: Array = [
 		"allow_while_generating": true,
 	},
 	{
+		"name": "clear_clipboard_cache",
+		"aliases": ["clearclip", "clipcache"],
+		"icon": "🧹",
+		"category": "Файлы",
+		"description": "Очистить кеш файлов из буфера обмена (Загрузки/mwai_playground/clipboard_cache)",
+		"takes_args": false,
+		"allow_while_generating": true,
+		"agent_capable": true,
+	},
+	{
 		"name": "quit",
 		"aliases": ["exit"],
 		"icon": "🚪",

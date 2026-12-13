@@ -14,6 +14,99 @@ static var _re_live_learn: RegEx = null
 static var _re_live_think: RegEx = null
 static var _re_live_fence_mcp: RegEx = null
 static var _re_live_fence_mcp_open: RegEx = null
+static var _on_open_attachment_cb: Callable = Callable()
+static var _on_open_folder_cb: Callable = Callable()
+
+static func set_attachment_callbacks(on_open_file: Callable, on_open_folder: Callable) -> void:
+	_on_open_attachment_cb = on_open_file
+	_on_open_folder_cb = on_open_folder
+
+static func _create_attachments_flow(attachments: Array, font_size: int, is_generated_section: bool = false) -> Control:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var wrap: VBoxContainer = VBoxContainer.new()
+	wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wrap.add_theme_constant_override("separation", 4)
+	var chip_fs: int = maxi(12, int(roundf(float(font_size) * 0.85)))
+	if is_generated_section:
+		var hdr: Label = Label.new()
+		hdr.text = "Сгенерированные файлы (сохранены в Загрузки/mwai_playground/generated_files):"
+		hdr.add_theme_font_size_override("font_size", maxi(11, chip_fs - 1))
+		hdr.add_theme_color_override("font_color", pal["text_muted"])
+		hdr.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		wrap.add_child(hdr)
+	var flow: HFlowContainer = HFlowContainer.new()
+	flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	flow.add_theme_constant_override("h_separation", 6)
+	flow.add_theme_constant_override("v_separation", 5)
+	for a_var in attachments:
+		if not (a_var is Dictionary):
+			continue
+		var a: Dictionary = a_var as Dictionary
+		var fname: String = str(a.get("name", "файл"))
+		var fpath: String = str(a.get("path", ""))
+		var fext: String = str(a.get("ext", ""))
+		var fkind: String = str(a.get("kind", "unsupported"))
+		var fsz: int = int(a.get("size_bytes", 0))
+		var sup: bool = bool(a.get("supported", true))
+		var reason: String = str(a.get("unsupported_reason", ""))
+		var is_gen: bool = is_generated_section or bool(a.get("generated", false))
+		var chip_panel: PanelContainer = PanelContainer.new()
+		var accent_c: Color = pal["accent"]
+		var warn_c: Color = Color("#f59e0b") if dark else Color("#b45309")
+		var gen_c: Color = Color("#22c55e") if dark else Color("#15803d")
+		var bd_col: Color = (Color(gen_c.r, gen_c.g, gen_c.b, 0.52) if is_gen else (Color(warn_c.r, warn_c.g, warn_c.b, 0.58) if not sup else pal["border"]))
+		var bg_col: Color = (Color(gen_c.r, gen_c.g, gen_c.b, 0.12) if is_gen else (Color(warn_c.r, warn_c.g, warn_c.b, 0.12) if not sup else pal["bg_subtle"]))
+		var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(bg_col, bd_col, 1, 8, 6, 4)
+		chip_panel.add_theme_stylebox_override("panel", sb)
+		var row: HBoxContainer = HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		var open_btn: Button = Button.new()
+		open_btn.flat = true
+		open_btn.focus_mode = Control.FOCUS_NONE
+		open_btn.add_theme_font_size_override("font_size", chip_fs)
+		var sz_s: String = FileAttachmentManager.format_size(fsz) if fsz > 0 else ""
+		var label_txt: String = fname + ((" · " + sz_s) if sz_s != "" else "")
+		if not sup:
+			label_txt += " · вне контекста"
+		open_btn.text = label_txt
+		var fg_c: Color = gen_c if is_gen else (warn_c if not sup else pal["text"])
+		open_btn.add_theme_color_override("font_color", fg_c)
+		open_btn.add_theme_color_override("font_hover_color", accent_c)
+		open_btn.add_theme_color_override("font_pressed_color", accent_c)
+		var icon_k: String = "file_generated" if is_gen else IconManager.get_icon_for_file_kind(fkind, sup, fext)
+		IconManager.apply_button_icon(open_btn, icon_k, 15, fg_c)
+		var tip: String = "Открыть файл: " + (fpath if fpath != "" else fname)
+		if not sup and reason != "":
+			tip = reason + "\n" + tip
+		open_btn.tooltip_text = tip
+		var p_cap: String = fpath
+		open_btn.pressed.connect(func():
+			if _on_open_attachment_cb.is_valid():
+				_on_open_attachment_cb.call(p_cap)
+			else:
+				FileAttachmentManager.open_attachment_file(p_cap)
+		)
+		row.add_child(open_btn)
+		if is_gen and fpath != "":
+			var fld_btn: Button = Button.new()
+			fld_btn.flat = true
+			fld_btn.focus_mode = Control.FOCUS_NONE
+			fld_btn.text = ""
+			fld_btn.tooltip_text = "Открыть папку с файлом"
+			fld_btn.custom_minimum_size = Vector2(24, 24)
+			IconManager.apply_button_icon(fld_btn, "folder", 14, pal["text_muted"])
+			fld_btn.pressed.connect(func():
+				if _on_open_folder_cb.is_valid():
+					_on_open_folder_cb.call(p_cap)
+				else:
+					FileAttachmentManager.open_containing_folder(p_cap)
+			)
+			row.add_child(fld_btn)
+		chip_panel.add_child(row)
+		flow.add_child(chip_panel)
+	wrap.add_child(flow)
+	return wrap
 
 static func _ensure_assets() -> void:
 	if _re_bbcode == null:
@@ -775,7 +868,8 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 	var asst_wrap: MarginContainer = null
 
 	var action_text: String = str(e.get("action", "")).strip_edges()
-	if action_text != "":
+	var user_atts: Array = e.get("attachments", []) if e.get("attachments", []) is Array else []
+	if action_text != "" or not user_atts.is_empty():
 		var u_in_ctx: bool = bool(e.get("user_in_context", true))
 		var u_in_tmp: bool = bool(e.get("user_temp_context", false))
 		var user_panel: PanelContainer = PanelContainer.new()
@@ -797,8 +891,14 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 		else:
 			var u_col: String = "#38bdf8" if ThemeManager.is_dark() else "#1d4ed8"
 			u_bbcode = "[color=%s][b]Вы:[/b][/color] %s" % [u_col, CommonStyle.linkify_user_bbcode(action_text)]
-		var u_rtl: RichTextLabel = _make_rich_label(u_bbcode, current_font_size)
-		u_vbox.add_child(u_rtl)
+		if action_text != "":
+			var u_rtl: RichTextLabel = _make_rich_label(u_bbcode, current_font_size)
+			u_vbox.add_child(u_rtl)
+		else:
+			var u_hdr_only: RichTextLabel = _make_rich_label("[color=%s][b]Вы:[/b][/color]" % ("#38bdf8" if ThemeManager.is_dark() else "#1d4ed8"), current_font_size)
+			u_vbox.add_child(u_hdr_only)
+		if not user_atts.is_empty():
+			u_vbox.add_child(_create_attachments_flow(user_atts, current_font_size, false))
 
 		var u_actions: HFlowContainer = HFlowContainer.new()
 		u_actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -958,6 +1058,10 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			meta_line = str(e.get("meta", ""))
 		elif saved_model != "":
 			meta_line = "🤖 %s%s" % [saved_model, addr_badge]
+
+		var gen_files: Array = e.get("generated_files", []) if e.get("generated_files", []) is Array else []
+		if not gen_files.is_empty():
+			a_vbox.add_child(_create_attachments_flow(gen_files, current_font_size, true))
 
 		var msg_ts: String = str(e.get("timestamp", "")).strip_edges()
 		if meta_line != "" or thinking_str != "" or msg_ts != "":
@@ -1488,6 +1592,7 @@ static func _populate_mcp_trace_details(details: VBoxContainer, mc: Dictionary, 
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
 	var is_err: bool = bool(mc.get("is_error", false))
+	var is_running: bool = bool(mc.get("running", false))
 	var err_c: Color = Color("#f87171") if dark else Color("#dc2626")
 	var args_var: Variant = mc.get("arguments", {})
 	var req_str: String = JSON.stringify(args_var, "  ") if (args_var is Dictionary or args_var is Array) else str(args_var)
@@ -1501,7 +1606,7 @@ static func _populate_mcp_trace_details(details: VBoxContainer, mc: Dictionary, 
 	details.add_child(_create_code_block_panel(req_str, "json", maxi(13, int(roundf(float(font_size) * 0.90))), on_copy_text))
 
 	var raw_out: String = str(mc.get("output", "")).strip_edges()
-	var out_display: String = raw_out if raw_out != "" else "(пустой ответ)"
+	var out_display: String = "⏳ Ожидание ответа инструмента..." if (is_running and raw_out == "") else (raw_out if raw_out != "" else "(пустой ответ)")
 	var out_lang: String = "text"
 	if (raw_out.begins_with("{") or raw_out.begins_with("[")) and raw_out.length() <= 16000:
 		var parsed_out: Variant = JSON.parse_string(raw_out)
@@ -1509,8 +1614,8 @@ static func _populate_mcp_trace_details(details: VBoxContainer, mc: Dictionary, 
 			out_display = JSON.stringify(parsed_out, "  ")
 			out_lang = "json"
 	var res_lbl: Label = Label.new()
-	res_lbl.text = "📥 Ответ сервера:" if not is_err else "⚠️ Ответ с ошибкой:"
-	res_lbl.add_theme_color_override("font_color", err_c if is_err else pal["text_muted"])
+	res_lbl.text = "⏳ Статус выполнения:" if is_running else ("📥 Ответ сервера:" if not is_err else "⚠️ Ответ с ошибкой:")
+	res_lbl.add_theme_color_override("font_color", pal["accent"] if is_running else (err_c if is_err else pal["text_muted"]))
 	res_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
 	details.add_child(res_lbl)
 	details.add_child(_create_code_block_panel(out_display, out_lang, maxi(13, int(roundf(float(font_size) * 0.90))), on_copy_text, out_lang == "text"))
@@ -1519,6 +1624,7 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
 	var is_err: bool = bool(mc.get("is_error", false))
+	var is_running: bool = bool(mc.get("running", false))
 	var srv_name: String = str(mc.get("server_name", "MCP"))
 	var tool_name: String = str(mc.get("tool_name", "tool"))
 	var elapsed_ms: int = int(mc.get("elapsed_ms", 0))
@@ -1529,9 +1635,10 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	var sb: StyleBoxFlat = StyleBoxFlat.new()
 	var err_c: Color = Color("#f87171") if dark else Color("#dc2626")
 	var ok_c: Color = Color("#34d399") if dark else Color("#15803d")
-	var accent_c: Color = err_c if is_err else pal["accent"]
-	sb.bg_color = Color(accent_c.r, accent_c.g, accent_c.b, 0.08 if dark else 0.06)
-	sb.border_color = Color(accent_c.r, accent_c.g, accent_c.b, 0.38)
+	var run_c: Color = Color("#fbbf24") if dark else Color("#b45309")
+	var accent_c: Color = run_c if is_running else (err_c if is_err else pal["accent"])
+	sb.bg_color = Color(accent_c.r, accent_c.g, accent_c.b, 0.12 if (is_running and dark) else (0.09 if is_running else (0.08 if dark else 0.06)))
+	sb.border_color = Color(accent_c.r, accent_c.g, accent_c.b, 0.62 if is_running else 0.38)
 	sb.set_border_width_all(1)
 	sb.set_corner_radius_all(8)
 	sb.content_margin_left = 10
@@ -1545,8 +1652,8 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	vbox.add_theme_constant_override("separation", 6)
 	panel.add_child(vbox)
 
-	var time_part: String = (" · %d мс" % elapsed_ms) if elapsed_ms > 0 else ""
-	var status_part: String = "⚠️ Ошибка" if is_err else "✓ OK"
+	var time_part: String = "" if is_running else ((" · %d мс" % elapsed_ms) if elapsed_ms > 0 else "")
+	var status_part: String = "⏳ Выполняется..." if is_running else ("⚠️ Ошибка" if is_err else "✓ OK")
 	var hdr_btn: Button = Button.new()
 	hdr_btn.flat = true
 	hdr_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -1554,7 +1661,7 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	hdr_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr_btn.focus_mode = Control.FOCUS_NONE
 	hdr_btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.86))))
-	hdr_btn.add_theme_color_override("font_color", err_c if is_err else ok_c)
+	hdr_btn.add_theme_color_override("font_color", run_c if is_running else (err_c if is_err else ok_c))
 	hdr_btn.add_theme_color_override("font_hover_color", accent_c)
 	hdr_btn.text = "%s 🧩 MCP · %s → %s · %s%s" % ["▼" if is_open else "▶", srv_name, tool_name, status_part, time_part]
 	vbox.add_child(hdr_btn)
@@ -1916,11 +2023,12 @@ static func clear_live_stream_card(ui: Dictionary) -> void:
 				(n as Node).queue_free()
 			ui.erase(k)
 	ui.erase("live_stream_body")
+	ui.erase("live_stream_traces_box")
 	ui.erase("live_stream_status_lbl")
 	ui.erase("live_stream_mode")
 	ui.erase("_live_stream_state")
 
-static func begin_live_stream_card(ui: Dictionary, user_text: String, status_text: String, current_mode: String, current_font_size: int, visible_mode: String = "") -> void:
+static func begin_live_stream_card(ui: Dictionary, user_text: String, status_text: String, current_mode: String, current_font_size: int, visible_mode: String = "", user_attachments: Array = []) -> void:
 	ui.erase("_prepend_lock")
 	clear_live_stream_card(ui)
 	if not ui.has("messages_list"):
@@ -1934,12 +2042,21 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 	ui["live_stream_mode"] = current_mode
 
 	var user_wrap: MarginContainer = null
-	if user_text.strip_edges() != "":
+	if user_text.strip_edges() != "" or not user_attachments.is_empty():
 		var u_panel: PanelContainer = PanelContainer.new()
 		u_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		u_panel.add_theme_stylebox_override("panel", _make_message_card_style(true))
-		var u_bb: String = GameStyle.format_player_action(user_text, current_font_size).strip_edges() if current_mode == "game" else ("[color=%s][b]Вы:[/b][/color] %s" % ["#38bdf8" if ThemeManager.is_dark() else "#1d4ed8", CommonStyle.linkify_user_bbcode(user_text)])
-		u_panel.add_child(_make_rich_label(u_bb, current_font_size))
+		var u_box_live: VBoxContainer = VBoxContainer.new()
+		u_box_live.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		u_box_live.add_theme_constant_override("separation", 4)
+		if user_text.strip_edges() != "":
+			var u_bb: String = GameStyle.format_player_action(user_text, current_font_size).strip_edges() if current_mode == "game" else ("[color=%s][b]Вы:[/b][/color] %s" % ["#38bdf8" if ThemeManager.is_dark() else "#1d4ed8", CommonStyle.linkify_user_bbcode(user_text)])
+			u_box_live.add_child(_make_rich_label(u_bb, current_font_size))
+		else:
+			u_box_live.add_child(_make_rich_label("[color=%s][b]Вы:[/b][/color]" % ("#38bdf8" if ThemeManager.is_dark() else "#1d4ed8"), current_font_size))
+		if not user_attachments.is_empty():
+			u_box_live.add_child(_create_attachments_flow(user_attachments, current_font_size, false))
+		u_panel.add_child(u_box_live)
 		user_wrap = MarginContainer.new()
 		user_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		user_wrap.add_theme_constant_override("margin_left", 18)
@@ -1979,6 +2096,12 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 	hdr_row.add_child(st_lbl)
 	a_vbox.add_child(hdr_row)
 
+	var traces_box: VBoxContainer = VBoxContainer.new()
+	traces_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	traces_box.add_theme_constant_override("separation", 6)
+	traces_box.visible = false
+	a_vbox.add_child(traces_box)
+
 	var body_box: VBoxContainer = VBoxContainer.new()
 	body_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body_box.add_theme_constant_override("separation", 6)
@@ -1999,6 +2122,7 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 	list.add_child(asst_wrap)
 
 	ui["live_stream_wrap"] = asst_wrap
+	ui["live_stream_traces_box"] = traces_box
 	ui["live_stream_body"] = body_box
 	ui["live_stream_status_lbl"] = st_lbl
 	ui["_live_stream_state"] = {
@@ -2109,8 +2233,14 @@ static func render_queued_placeholders(
 		u_hdr.add_child(u_badge)
 		u_vbox.add_child(u_hdr)
 
-		var u_bb: String = GameStyle.format_player_action(item_text, current_font_size).strip_edges() if current_mode == "game" else ("[color=%s][b]Вы:[/b][/color] %s" % ["#38bdf8" if dark else "#1d4ed8", CommonStyle.linkify_user_bbcode(item_text)])
-		u_vbox.add_child(_make_rich_label(u_bb, current_font_size))
+		var q_atts: Array = item.get("attachments", []) if item.get("attachments", []) is Array else []
+		if item_text.strip_edges() != "":
+			var u_bb: String = GameStyle.format_player_action(item_text, current_font_size).strip_edges() if current_mode == "game" else ("[color=%s][b]Вы:[/b][/color] %s" % ["#38bdf8" if dark else "#1d4ed8", CommonStyle.linkify_user_bbcode(item_text)])
+			u_vbox.add_child(_make_rich_label(u_bb, current_font_size))
+		else:
+			u_vbox.add_child(_make_rich_label("[color=%s][b]Вы:[/b][/color]" % ("#38bdf8" if dark else "#1d4ed8"), current_font_size))
+		if not q_atts.is_empty():
+			u_vbox.add_child(_create_attachments_flow(q_atts, current_font_size, false))
 		u_panel.add_child(u_vbox)
 
 		var u_wrap: MarginContainer = MarginContainer.new()
@@ -2214,6 +2344,33 @@ static func render_queued_placeholders(
 		q_box.add_child(a_wrap)
 
 	_enforce_feed_tail_order(ui)
+
+static func sync_live_stream_traces(ui: Dictionary, traces: Array, current_font_size: int, on_copy_text: Callable = Callable()) -> void:
+	if not ui.has("live_stream_traces_box"):
+		return
+	var tb_var: Variant = ui["live_stream_traces_box"]
+	if not (tb_var is VBoxContainer) or not is_instance_valid(tb_var):
+		return
+	var traces_box: VBoxContainer = tb_var as VBoxContainer
+	for ch in traces_box.get_children():
+		traces_box.remove_child(ch)
+		ch.queue_free()
+	var has_running: bool = false
+	for tr_var in traces:
+		if tr_var is Dictionary:
+			var tr_d: Dictionary = tr_var as Dictionary
+			if bool(tr_d.get("running", false)):
+				has_running = true
+			traces_box.add_child(_create_mcp_trace_card(tr_d, current_font_size, on_copy_text))
+	traces_box.visible = traces_box.get_child_count() > 0
+	var st_var: Variant = ui.get("_live_stream_state", null)
+	if st_var is Dictionary:
+		var st: Dictionary = st_var as Dictionary
+		var wl_var: Variant = st.get("wait_lbl", null)
+		if wl_var is Label and is_instance_valid(wl_var) and (wl_var as Label).visible:
+			if has_running:
+				(wl_var as Label).text = "⏳ Выполняю инструмент..."
+	pin_live_stream_bottom_if_needed(ui)
 
 static func reset_live_stream_body_for_next_step(ui: Dictionary, status_text: String, current_font_size: int) -> void:
 	if ui.has("live_stream_status_lbl") and ui["live_stream_status_lbl"] is Label and is_instance_valid(ui["live_stream_status_lbl"]):

@@ -30,6 +30,7 @@ var _pending_narrative: String = ""
 var _pending_calls: Array[Dictionary] = []
 var _user_text: String = ""
 var _user_timestamp: String = ""
+var _user_attachments: Array = []
 var _thinking: String = ""
 var _no_context: bool = false
 var _use_temp_context: bool = false
@@ -209,6 +210,7 @@ func clear_paused_state() -> void:
 	_pending_calls.clear()
 	_user_text = ""
 	_user_timestamp = ""
+	_user_attachments.clear()
 	_thinking = ""
 	_no_context = false
 	_use_temp_context = false
@@ -270,7 +272,7 @@ func clear_result_buffer() -> void:
 	if result_processor != null:
 		result_processor.clear()
 
-func start_chat(user_text: String, user_ts: String, no_context: bool = false, use_temp_context: bool = false) -> void:
+func start_chat(user_text: String, user_ts: String, no_context: bool = false, use_temp_context: bool = false, user_attachments: Array = []) -> void:
 	if _paused:
 		clear_paused_state()
 	if story != null and story.chat_story_log.is_empty():
@@ -285,6 +287,7 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 	_pending_calls.clear()
 	_user_text = user_text
 	_user_timestamp = user_ts
+	_user_attachments = user_attachments.duplicate(true)
 	_thinking = ""
 	_no_context = no_context
 	_use_temp_context = use_temp_context
@@ -342,7 +345,7 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 		if not tool_prompts.is_empty():
 			tool_prompts.append(ToolResultProcessor.build_system_prompt())
 
-	var sys_prompt: String = "Ты — толковый AI-ассистент. Отвечай на языке пользователя, используй Markdown и блоки кода с указанием языка.\n\n" + "\n\n".join(tool_prompts)
+	var sys_prompt: String = "Ты — толковый AI-ассистент. Отвечай на языке пользователя, используй Markdown и блоки кода с указанием языка.\n\n" + FileAttachmentManager.AI_FILE_GEN_PROMPT_HINT + "\n\n" + "\n\n".join(tool_prompts)
 	_messages.append({"role": "system", "content": sys_prompt})
 
 	if use_temp_context:
@@ -382,13 +385,26 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 
 	_est_prev_ctx_tokens = ApiClient.estimate_messages_tokens(_messages)
 	_est_user_msg_tokens = ApiClient.estimate_tokens(user_text)
-	_messages.append({"role": "user", "content": user_text})
+	var cur_u_msg: Dictionary = {"role": "user", "content": user_text}
+	if not _user_attachments.is_empty():
+		cur_u_msg["attachments"] = _user_attachments
+	_messages.append(cur_u_msg)
 
 	var start_status: String = "🤖 Думаю (инструменты активны)..."
 	ui["live_status_label"].text = start_status
 	if host != null and host.has_method("begin_live_stream"):
-		host.call("begin_live_stream", user_text, start_status)
+		host.call("begin_live_stream", user_text, start_status, "chat", _user_attachments)
 	api.send_chat(_messages, host.get_tree(), false)
+
+func _sync_live_traces(active_call: Dictionary = {}) -> void:
+	if host == null or not host.has_method("update_live_stream_traces"):
+		return
+	var combined: Array = []
+	for tr in _traces:
+		combined.append(tr)
+	if not active_call.is_empty():
+		combined.append(active_call)
+	host.call("update_live_stream_traces", combined)
 
 func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 	_step += 1
@@ -408,6 +424,16 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			ui["live_status_label"].text = st_loc
 			if host != null and host.has_method("set_live_stream_status"):
 				host.call("set_live_stream_status", st_loc)
+			_sync_live_traces({
+				"server_name": "⚙️ Локальный фильтр",
+				"tool_name": clean_local,
+				"arguments": args_dict.duplicate(true),
+				"output": "",
+				"is_error": false,
+				"running": true,
+				"elapsed_ms": 0,
+				"expanded": false
+			})
 			var l_t0: int = Time.get_ticks_msec()
 			var l_res: Dictionary = result_processor.execute_local_call(clean_local, args_dict)
 			var l_dt: int = maxi(1, Time.get_ticks_msec() - l_t0)
@@ -424,6 +450,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				"elapsed_ms": l_dt,
 				"expanded": false
 			})
+			_sync_live_traces()
 			results_blocks.append("Результат [Локальный фильтр / %s] (%s):\n%s" % [
 				clean_local, "ОШИБКА" if l_err else "OK", l_out
 			])
@@ -435,6 +462,16 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			ui["live_status_label"].text = st_web
 			if host != null and host.has_method("set_live_stream_status"):
 				host.call("set_live_stream_status", st_web)
+			_sync_live_traces({
+				"server_name": "🌐 Веб-поиск",
+				"tool_name": clean_t,
+				"arguments": args_dict.duplicate(true),
+				"output": "",
+				"is_error": false,
+				"running": true,
+				"elapsed_ms": 0,
+				"expanded": false
+			})
 			var w_t0: int = Time.get_ticks_msec()
 			var w_res: Dictionary = await web_search_manager.execute_tool(host.get_tree(), clean_t, args_dict)
 			if _canceled_by_user:
@@ -462,6 +499,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				"elapsed_ms": w_dt,
 				"expanded": false
 			})
+			_sync_live_traces()
 			results_blocks.append(str(w_fmt.get("agent_text", "")))
 			continue
 
@@ -479,6 +517,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 					"elapsed_ms": 1,
 					"expanded": false
 				})
+				_sync_live_traces()
 				results_blocks.append("Результат [Команда /%s] (ОШИБКА):\n%s" % [tool_name.trim_prefix("/"), denied_msg])
 				continue
 			var slash_err: bool = await _run_agent_slash_command(allowed_cmd, args_dict, extract_dict, results_blocks)
@@ -506,6 +545,16 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			ui["live_status_label"].text = st_api
 			if host != null and host.has_method("set_live_stream_status"):
 				host.call("set_live_stream_status", st_api)
+			_sync_live_traces({
+				"server_name": "API: " + api_name,
+				"tool_name": ep_label,
+				"arguments": args_dict.duplicate(true),
+				"output": "",
+				"is_error": false,
+				"running": true,
+				"elapsed_ms": 0,
+				"expanded": false
+			})
 			var t0_api: int = Time.get_ticks_msec()
 			var api_res: Dictionary = await custom_api_manager.execute_endpoint(host.get_tree(), api_id, str(ep_d.get("id", ep_label)), args_dict)
 			if _canceled_by_user:
@@ -531,6 +580,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				"elapsed_ms": dt_api,
 				"expanded": false
 			})
+			_sync_live_traces()
 			results_blocks.append(str(api_fmt.get("agent_text", "")))
 			continue
 
@@ -554,6 +604,16 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 		ui["live_status_label"].text = st_mcp
 		if host != null and host.has_method("set_live_stream_status"):
 			host.call("set_live_stream_status", st_mcp)
+		_sync_live_traces({
+			"server_name": target_name,
+			"tool_name": tool_name,
+			"arguments": args_dict.duplicate(true),
+			"output": "",
+			"is_error": false,
+			"running": true,
+			"elapsed_ms": 0,
+			"expanded": false
+		})
 		var t0: int = Time.get_ticks_msec()
 		var res: Dictionary = await mcp_manager.call_tool(host.get_tree(), target_id, tool_name, args_dict)
 		if _canceled_by_user:
@@ -582,6 +642,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			"elapsed_ms": dt_ms,
 			"expanded": false
 		})
+		_sync_live_traces()
 		results_blocks.append(str(mcp_fmt.get("agent_text", "")))
 
 	if _canceled_by_user:
@@ -617,6 +678,16 @@ func _run_agent_slash_command(cmd_d: Dictionary, args_dict: Dictionary, extract_
 	ui["live_status_label"].text = st_cmd
 	if host != null and host.has_method("set_live_stream_status"):
 		host.call("set_live_stream_status", st_cmd)
+	_sync_live_traces({
+		"server_name": "⌨️ Команда" if is_builtin else "💻 Shell-команда",
+		"tool_name": "/" + c_name,
+		"arguments": args_dict.duplicate(true),
+		"output": "",
+		"is_error": false,
+		"running": true,
+		"elapsed_ms": 0,
+		"expanded": false
+	})
 	var t0_s: int = Time.get_ticks_msec()
 	var s_res: Dictionary = {}
 	if is_builtin:
@@ -648,6 +719,7 @@ func _run_agent_slash_command(cmd_d: Dictionary, args_dict: Dictionary, extract_
 		"elapsed_ms": dt_s,
 		"expanded": false
 	})
+	_sync_live_traces()
 	results_blocks.append(str(s_fmt.get("agent_text", "")))
 	return s_err
 
@@ -735,15 +807,21 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		"prompt_tokens": total_in,
 		"agent_steps": _acc_steps
 	}
+	var gen_res: Dictionary = FileAttachmentManager.extract_and_save_generated_files(clean_answer)
+	var final_answer_txt: String = str(gen_res.get("cleaned_text", clean_answer))
+	var gen_files_arr: Array = gen_res.get("files", []) if gen_res.get("files", []) is Array else []
+	var saved_u_atts: Array = FileAttachmentManager.strip_heavy_fields_for_history(_user_attachments)
 	var entry: Dictionary = {
 		"action": _user_text,
+		"attachments": saved_u_atts,
+		"generated_files": gen_files_arr,
 		"user_timestamp": _user_timestamp,
 		"user_stats": {
 			"prompt_tokens": total_in,
 			"prev_context_tokens": prev_in,
 			"message_tokens": msg_in
 		},
-		"narrative": clean_answer,
+		"narrative": final_answer_txt,
 		"timestamp": _on_format_now.call(),
 		"thinking": _thinking,
 		"thinking_expanded": false,
@@ -786,6 +864,7 @@ func export_interrupted_snapshot() -> Dictionary:
 	var snap: Dictionary = {
 		"user_text": _user_text,
 		"user_timestamp": _user_timestamp,
+		"attachments": FileAttachmentManager.strip_heavy_fields_for_history(_user_attachments),
 		"traces": _traces.duplicate(true),
 		"thinking": _thinking,
 		"partial_narrative": _pending_narrative,

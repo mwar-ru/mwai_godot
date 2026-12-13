@@ -1,0 +1,339 @@
+class_name StatusControlsPopup
+extends Control
+
+signal toggle_fast_mode
+signal toggle_web_search
+signal toggle_no_context
+signal toggle_temp_context
+signal bulk_main_context
+signal bulk_temp_context
+signal compress_context
+signal open_find_in_page
+signal attach_file_requested
+signal clear_clipboard_cache_requested
+signal closed
+
+var is_open: bool = false
+var _anchor_control: Control = null
+var _backdrop: ColorRect = null
+var _panel: PanelContainer = null
+var _scroll: ScrollContainer = null
+var _vbox: VBoxContainer = null
+var _anim_tween: Tween = null
+
+var _btn_fast: Button = null
+var _btn_web: Button = null
+var _btn_ctx: Button = null
+var _btn_tmp: Button = null
+var _btn_bulk_main: Button = null
+var _btn_bulk_tmp: Button = null
+var _btn_compress: Button = null
+var _btn_find: Button = null
+var _btn_attach: Button = null
+var _btn_clip_cache: Button = null
+var _section_labels: Array[Label] = []
+
+func _ready() -> void:
+	visible = false
+	top_level = true
+	z_index = 92
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_build_ui()
+
+func _build_ui() -> void:
+	_backdrop = ColorRect.new()
+	_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_backdrop.color = Color(0, 0, 0, 0.01)
+	_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
+	_backdrop.gui_input.connect(func(ev: InputEvent):
+		if CommonStyle.is_press_event(ev):
+			close()
+	)
+	add_child(_backdrop)
+
+	_panel = PanelContainer.new()
+	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(_panel)
+
+	var margin: MarginContainer = MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 12)
+	margin.add_theme_constant_override("margin_right", 12)
+	margin.add_theme_constant_override("margin_top", 10)
+	margin.add_theme_constant_override("margin_bottom", 10)
+	_panel.add_child(margin)
+
+	_scroll = ScrollContainer.new()
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	margin.add_child(_scroll)
+
+	_vbox = VBoxContainer.new()
+	_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_vbox.add_theme_constant_override("separation", 8)
+	_scroll.add_child(_vbox)
+
+	# Секция 1: Режим ответа
+	_add_section_header("РЕЖИМ ОТВЕТА")
+	var g1: GridContainer = _make_grid()
+	_btn_fast = _make_item_btn("Режим размышлений", func(): toggle_fast_mode.emit())
+	_btn_web = _make_item_btn("Поиск в сети", func(): toggle_web_search.emit())
+	g1.add_child(_btn_fast)
+	g1.add_child(_btn_web)
+	_vbox.add_child(g1)
+
+	# Секция 2: Контекст диалога
+	_add_section_header("КОНТЕКСТ ДИАЛОГА")
+	var g2: GridContainer = _make_grid()
+	_btn_ctx = _make_item_btn("Учитывать контекст", func(): toggle_no_context.emit())
+	_btn_tmp = _make_item_btn("Временный контекст", func(): toggle_temp_context.emit())
+	_btn_bulk_main = _make_item_btn("Все сообщения в контекст", func(): bulk_main_context.emit())
+	_btn_bulk_tmp = _make_item_btn("Все во временный контекст", func(): bulk_temp_context.emit())
+	g2.add_child(_btn_ctx)
+	g2.add_child(_btn_tmp)
+	g2.add_child(_btn_bulk_main)
+	g2.add_child(_btn_bulk_tmp)
+	_vbox.add_child(g2)
+
+	_btn_compress = _make_item_btn("Сжать контекст (резюме истории)", func():
+		close()
+		compress_context.emit()
+	)
+	_vbox.add_child(_btn_compress)
+
+	# Секция 3: Инструменты и файлы
+	_add_section_header("ИНСТРУМЕНТЫ И ФАЙЛЫ")
+	var g3: GridContainer = _make_grid()
+	_btn_find = _make_item_btn("Поиск по ленте (Ctrl+F)", func():
+		close()
+		open_find_in_page.emit()
+	)
+	_btn_attach = _make_item_btn("Прикрепить файл", func():
+		close()
+		attach_file_requested.emit()
+	)
+	g3.add_child(_btn_find)
+	g3.add_child(_btn_attach)
+	_vbox.add_child(g3)
+
+	_btn_clip_cache = _make_item_btn("Очистить кеш буфера обмена", func():
+		clear_clipboard_cache_requested.emit()
+	)
+	_vbox.add_child(_btn_clip_cache)
+
+	apply_theme()
+
+func _add_section_header(title: String) -> void:
+	var lbl: Label = Label.new()
+	lbl.text = title
+	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_section_labels.append(lbl)
+	_vbox.add_child(lbl)
+
+func _make_grid() -> GridContainer:
+	var g: GridContainer = GridContainer.new()
+	g.columns = 2
+	g.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	g.add_theme_constant_override("h_separation", 6)
+	g.add_theme_constant_override("v_separation", 6)
+	return g
+
+func _make_item_btn(txt: String, cb: Callable) -> Button:
+	var b: Button = Button.new()
+	b.text = txt
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b.focus_mode = Control.FOCUS_NONE
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	b.custom_minimum_size = Vector2(0, 36)
+	b.pressed.connect(cb)
+	return b
+
+func apply_theme() -> void:
+	if _panel == null:
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var bg: Color = pal["bg_panel"]
+	var sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(bg, pal["border"], 1, 14, 0, 0)
+	sb.shadow_color = Color(0, 0, 0, 0.34 if dark else 0.16)
+	sb.shadow_size = 14
+	sb.shadow_offset = Vector2(0, -4)
+	_panel.add_theme_stylebox_override("panel", sb)
+
+	var base_fs: int = ThemeManager.last_font_size
+	var hdr_fs: int = maxi(10, base_fs - 4)
+	var btn_fs: int = maxi(12, base_fs - 2)
+	for lbl in _section_labels:
+		lbl.add_theme_font_size_override("font_size", hdr_fs)
+		lbl.add_theme_color_override("font_color", pal["text_muted"])
+
+	for b in [_btn_fast, _btn_web, _btn_ctx, _btn_tmp, _btn_bulk_main, _btn_bulk_tmp, _btn_compress, _btn_find, _btn_attach, _btn_clip_cache]:
+		if b != null:
+			b.add_theme_font_size_override("font_size", btn_fs)
+	_style_neutral_btn(_btn_compress, "compress")
+	_style_neutral_btn(_btn_find, "search")
+	_style_neutral_btn(_btn_attach, "paperclip")
+	_style_neutral_btn(_btn_clip_cache, "trash")
+
+func _style_neutral_btn(btn: Button, icon_name: String) -> void:
+	if btn == null:
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var sb_n: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 9, 10, 6)
+	var sb_h: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_hover"], pal["accent"], 1, 9, 10, 6)
+	btn.add_theme_stylebox_override("normal", sb_n)
+	btn.add_theme_stylebox_override("hover", sb_h)
+	btn.add_theme_stylebox_override("pressed", sb_h)
+	btn.add_theme_stylebox_override("disabled", sb_n)
+	btn.add_theme_stylebox_override("focus", sb_n)
+	btn.add_theme_color_override("font_color", pal["text"])
+	btn.add_theme_color_override("font_hover_color", pal["text"])
+	btn.add_theme_color_override("font_pressed_color", pal["text"])
+	btn.add_theme_color_override("font_disabled_color", pal["text_muted"])
+	var icon_col: Color = pal["text_muted"] if btn.disabled else pal["text"]
+	IconManager.apply_button_icon(btn, icon_name, 16, icon_col)
+
+func _style_colored_btn(btn: Button, icon_name: String, fg: Color, active: bool) -> void:
+	if btn == null:
+		return
+	var dark: bool = ThemeManager.is_dark()
+	var pal: Dictionary = ThemeManager.get_palette()
+	if btn.disabled:
+		_style_neutral_btn(btn, icon_name)
+		return
+	if not active:
+		_style_neutral_btn(btn, icon_name)
+		return
+	var bg_a: float = 0.18 if dark else 0.13
+	var bd_a: float = 0.56 if dark else 0.48
+	var sb_n: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, bg_a), Color(fg.r, fg.g, fg.b, bd_a), 1, 9, 10, 6)
+	var sb_h: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, bg_a + 0.08), fg, 1, 9, 10, 6)
+	btn.add_theme_stylebox_override("normal", sb_n)
+	btn.add_theme_stylebox_override("hover", sb_h)
+	btn.add_theme_stylebox_override("pressed", sb_h)
+	btn.add_theme_stylebox_override("focus", sb_n)
+	btn.add_theme_color_override("font_color", fg)
+	btn.add_theme_color_override("font_hover_color", fg)
+	btn.add_theme_color_override("font_pressed_color", fg)
+	IconManager.apply_button_icon(btn, icon_name, 16, fg)
+
+func sync_state(state: Dictionary) -> void:
+	if _panel == null:
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var accent: Color = pal["accent"]
+	var green_c: Color = Color("#22c55e") if dark else Color("#15803d")
+	var red_c: Color = Color("#f87171") if dark else Color("#dc2626")
+	var amber_c: Color = Color("#f59e0b") if dark else Color("#b45309")
+
+	var fast_mode: bool = bool(state.get("fast_mode", false))
+	var cap_locked: bool = bool(state.get("reasoning_locked", false))
+	var cap_tip: String = str(state.get("reasoning_tooltip", ""))
+	if _btn_fast != null:
+		var lock_sfx: String = " (авто)" if cap_locked else ""
+		_btn_fast.text = ("Быстрый режим" + lock_sfx) if fast_mode else ("С размышлениями" + lock_sfx)
+		_btn_fast.tooltip_text = cap_tip
+		_style_colored_btn(_btn_fast, "bolt" if fast_mode else "brain", accent, not fast_mode)
+
+	var web_on: bool = bool(state.get("web_search", false))
+	if _btn_web != null:
+		_btn_web.text = "Поиск в сети: Вкл" if web_on else "Поиск в сети: Выкл"
+		_btn_web.tooltip_text = "Поиск актуальной информации в интернете (DuckDuckGo / Wikipedia)"
+		_style_colored_btn(_btn_web, "globe", accent, web_on)
+
+	var is_quest_only: bool = bool(state.get("is_quest_only", false))
+	var is_chat: bool = bool(state.get("is_chat", true))
+	var is_gen: bool = bool(state.get("is_generating", false))
+	var no_ctx: bool = bool(state.get("no_context", false))
+	if _btn_ctx != null:
+		_btn_ctx.disabled = is_gen or is_quest_only
+		_btn_ctx.text = "Без контекста" if no_ctx else "Контекст: Вкл"
+		_btn_ctx.tooltip_text = "Следующее сообщение не использует и не пополняет историю" if no_ctx else "История диалога передаётся в запрос"
+		_style_colored_btn(_btn_ctx, "context_off" if no_ctx else "context_on", red_c if no_ctx else green_c, not is_quest_only)
+
+	var tmp_on: bool = bool(state.get("temp_context", false)) and is_chat
+	if _btn_tmp != null:
+		_btn_tmp.disabled = is_gen or (not is_chat)
+		_btn_tmp.text = "Временный контекст: Вкл" if tmp_on else "Временный контекст"
+		_btn_tmp.tooltip_text = "Использовать только сообщения с отметкой временного контекста"
+		_style_colored_btn(_btn_tmp, "hourglass", amber_c, tmp_on)
+
+	var bulk_main_on: bool = bool(state.get("bulk_main_all_on", true))
+	if _btn_bulk_main != null:
+		_btn_bulk_main.disabled = is_gen or (not is_chat)
+		_btn_bulk_main.text = "Убрать все из контекста" if bulk_main_on else "Вернуть все в контекст"
+		_style_neutral_btn(_btn_bulk_main, "bulk_on")
+
+	var bulk_tmp_on: bool = bool(state.get("bulk_tmp_all_on", false))
+	if _btn_bulk_tmp != null:
+		_btn_bulk_tmp.disabled = is_gen or (not is_chat)
+		_btn_bulk_tmp.text = "Очистить временный контекст" if bulk_tmp_on else "Все во временный контекст"
+		_style_colored_btn(_btn_bulk_tmp, "hourglass", amber_c, bulk_tmp_on)
+
+	if _btn_compress != null:
+		var can_comp: bool = bool(state.get("compress_available", true)) and is_chat and (not is_gen)
+		_btn_compress.disabled = not can_comp
+		_btn_compress.visible = is_chat
+		_style_neutral_btn(_btn_compress, "compress")
+
+	if _btn_clip_cache != null:
+		var c_cnt: int = int(state.get("clip_cache_count", 0))
+		var c_sz: int = int(state.get("clip_cache_bytes", 0))
+		if c_cnt > 0:
+			_btn_clip_cache.text = "Очистить кеш буфера (%d ф., %s)" % [c_cnt, FileAttachmentManager.format_size(c_sz)]
+		else:
+			_btn_clip_cache.text = "Кеш буфера обмена пуст"
+		_btn_clip_cache.disabled = (c_cnt == 0)
+		_style_neutral_btn(_btn_clip_cache, "trash")
+
+func toggle_above(anchor: Control, state: Dictionary) -> void:
+	if is_open:
+		close()
+	else:
+		open_above(anchor, state)
+
+func open_above(anchor: Control, state: Dictionary) -> void:
+	_anchor_control = anchor
+	apply_theme()
+	sync_state(state)
+	visible = true
+	is_open = true
+	_position_panel()
+	call_deferred("_position_panel")
+	if _anim_tween != null and _anim_tween.is_valid():
+		_anim_tween.kill()
+	_panel.modulate.a = 0.0
+	_anim_tween = create_tween()
+	_anim_tween.tween_property(_panel, "modulate:a", 1.0, 0.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+
+func _position_panel() -> void:
+	if not is_open or _panel == null:
+		return
+	var vp: Rect2 = get_viewport_rect()
+	var margin_x: float = 10.0
+	var anchor_rect: Rect2 = _anchor_control.get_global_rect() if (_anchor_control != null and is_instance_valid(_anchor_control)) else Rect2(margin_x, vp.size.y - 120.0, vp.size.x - margin_x * 2.0, 32.0)
+	var target_w: float = clampf(anchor_rect.size.x, minf(320.0, vp.size.x - margin_x * 2.0), minf(680.0, vp.size.x - margin_x * 2.0))
+	var narrow: bool = target_w < 420.0
+	for ch in _vbox.get_children():
+		if ch is GridContainer:
+			(ch as GridContainer).columns = 1 if narrow else 2
+	_panel.size.x = target_w
+	_vbox.custom_minimum_size.x = maxf(200.0, target_w - 28.0)
+	var content_h: float = _vbox.get_combined_minimum_size().y + 24.0
+	var max_h: float = maxf(180.0, minf(vp.size.y * 0.65, anchor_rect.position.y - 16.0))
+	var final_h: float = minf(content_h, max_h)
+	_panel.size = Vector2(target_w, final_h)
+	var px: float = clampf(anchor_rect.position.x, margin_x, maxf(margin_x, vp.size.x - target_w - margin_x))
+	var py: float = maxf(12.0, anchor_rect.position.y - final_h - 6.0)
+	_panel.position = Vector2(px, py)
+
+func close() -> void:
+	if not is_open:
+		return
+	is_open = false
+	visible = false
+	closed.emit()

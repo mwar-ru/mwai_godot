@@ -644,7 +644,19 @@ static func estimate_messages_tokens(messages: Array) -> int:
 	var total: int = 0
 	for m in messages:
 		if m is Dictionary:
-			total += estimate_tokens(str((m as Dictionary).get("content", ""))) + 4
+			var md: Dictionary = m as Dictionary
+			total += estimate_tokens(str(md.get("content", ""))) + 4
+			var atts: Variant = md.get("attachments", [])
+			if atts is Array:
+				for a_var in (atts as Array):
+					if a_var is Dictionary and bool((a_var as Dictionary).get("supported", false)):
+						var ak: String = str((a_var as Dictionary).get("kind", ""))
+						if ak == "image":
+							total += 280
+						elif ak == "pdf":
+							total += 1200
+						else:
+							total += estimate_tokens(str((a_var as Dictionary).get("text_content", "")))
 	return total
 
 static func is_local_host(host: String) -> bool:
@@ -827,10 +839,78 @@ func _inject_current_datetime(msgs: Array) -> void:
 
 func _ensure_has_user_message(msgs: Array, is_game: bool) -> void:
 	for m in msgs:
-		if m is Dictionary and str(m.get("role", "")) == "user" and str(m.get("content", "")).strip_edges() != "":
-			return
+		if m is Dictionary and str(m.get("role", "")) == "user":
+			var has_txt: bool = str(m.get("content", "")).strip_edges() != ""
+			var has_att: bool = m.has("attachments") and m["attachments"] is Array and FileAttachmentManager.has_any_supported_attachment(m["attachments"] as Array)
+			if has_txt or has_att:
+				return
 	var fallback_prompt: String = "Выполни инструкцию выше и верни ответ строго в формате JSON." if is_game else "Продолжи."
 	msgs.append({"role": "user", "content": fallback_prompt})
+
+func _expand_text_attachments_in_messages(msgs: Array) -> void:
+	for i in range(msgs.size()):
+		if not (msgs[i] is Dictionary):
+			continue
+		var m: Dictionary = msgs[i] as Dictionary
+		var atts: Variant = m.get("attachments", [])
+		if not (atts is Array) or (atts as Array).is_empty():
+			continue
+		var block: String = FileAttachmentManager.build_text_attachments_block(atts as Array)
+		if block != "":
+			var cur_c: String = str(m.get("content", "")).strip_edges()
+			m["content"] = (cur_c + "\n\n" + block) if cur_c != "" else block
+
+func _format_openai_chat_messages(msgs: Array, active_prov: String) -> Array:
+	var out: Array = []
+	for m_var in msgs:
+		if not (m_var is Dictionary):
+			continue
+		var m: Dictionary = m_var as Dictionary
+		var role_s: String = str(m.get("role", "user"))
+		var txt_s: String = str(m.get("content", ""))
+		var bin_parts: Array = []
+		if role_s == "user" and m.has("attachments") and m["attachments"] is Array:
+			bin_parts = FileAttachmentManager.collect_binary_parts_for_llm(m["attachments"] as Array, active_prov)
+		var img_parts: Array = []
+		for bp in bin_parts:
+			if bp is Dictionary and str((bp as Dictionary).get("type", "")) == "image":
+				img_parts.append(bp)
+		if img_parts.is_empty():
+			out.append({"role": role_s, "content": txt_s})
+		else:
+			var c_arr: Array = []
+			if txt_s.strip_edges() != "":
+				c_arr.append({"type": "text", "text": txt_s})
+			else:
+				c_arr.append({"type": "text", "text": "Проанализируй прикреплённое изображение."})
+			for ip in img_parts:
+				var d: Dictionary = ip as Dictionary
+				var data_uri: String = "data:%s;base64,%s" % [str(d.get("mime", "image/jpeg")), str(d.get("data", ""))]
+				c_arr.append({"type": "image_url", "image_url": {"url": data_uri}})
+			out.append({"role": role_s, "content": c_arr})
+	return out
+
+func _format_ollama_messages(msgs: Array) -> Array:
+	var out: Array = []
+	for m_var in msgs:
+		if not (m_var is Dictionary):
+			continue
+		var m: Dictionary = m_var as Dictionary
+		var role_s: String = str(m.get("role", "user"))
+		var txt_s: String = str(m.get("content", ""))
+		var entry: Dictionary = {"role": role_s, "content": txt_s}
+		if role_s == "user" and m.has("attachments") and m["attachments"] is Array:
+			var bin_parts: Array = FileAttachmentManager.collect_binary_parts_for_llm(m["attachments"] as Array, "ollama")
+			var imgs: Array = []
+			for bp in bin_parts:
+				if bp is Dictionary and str((bp as Dictionary).get("type", "")) == "image":
+					imgs.append(str((bp as Dictionary).get("data", "")))
+			if not imgs.is_empty():
+				entry["images"] = imgs
+				if txt_s.strip_edges() == "":
+					entry["content"] = "Проанализируй прикреплённое изображение."
+		out.append(entry)
+	return out
 
 static func _messages_total_chars(msgs: Array) -> int:
 	var total_c: int = 0
@@ -870,19 +950,33 @@ func _build_gemini_request(effective_msgs: Array, is_game: bool) -> Dictionary:
 	for m in effective_msgs:
 		if not (m is Dictionary):
 			continue
-		var role_str: String = str(m.get("role", "user"))
-		var text_str: String = str(m.get("content", "")).strip_edges()
-		if text_str == "":
+		var md: Dictionary = m as Dictionary
+		var role_str: String = str(md.get("role", "user"))
+		var text_str: String = str(md.get("content", "")).strip_edges()
+		var bin_parts: Array = []
+		if role_str == "user" and md.has("attachments") and md["attachments"] is Array:
+			bin_parts = FileAttachmentManager.collect_binary_parts_for_llm(md["attachments"] as Array, "gemini")
+		if text_str == "" and bin_parts.is_empty():
 			continue
 		if role_str == "system":
 			sys_parts.append(text_str)
 		else:
 			var g_role: String = "model" if role_str == "assistant" else "user"
+			var msg_parts: Array = []
+			if text_str != "":
+				msg_parts.append({"text": text_str})
+			elif not bin_parts.is_empty():
+				msg_parts.append({"text": "Проанализируй прикреплённые файлы."})
+			for bp in bin_parts:
+				if bp is Dictionary:
+					var bd: Dictionary = bp as Dictionary
+					msg_parts.append({"inline_data": {"mime_type": str(bd.get("mime", "image/jpeg")), "data": str(bd.get("data", ""))}})
 			if contents.size() > 0 and str(contents[-1].get("role", "")) == g_role:
 				var prev_parts: Array = contents[-1]["parts"]
-				prev_parts[0]["text"] = str(prev_parts[0].get("text", "")) + "\n\n" + text_str
+				for mp in msg_parts:
+					prev_parts.append(mp)
 			else:
-				contents.append({"role": g_role, "parts": [{"text": text_str}]})
+				contents.append({"role": g_role, "parts": msg_parts})
 
 	if contents.is_empty():
 		var user_kick: String = "Выполни системную инструкцию и верни ответ строго в формате JSON." if is_game else "Привет."
@@ -908,18 +1002,47 @@ func _build_anthropic_request(effective_msgs: Array, is_game: bool) -> Dictionar
 	for m in effective_msgs:
 		if not (m is Dictionary):
 			continue
-		var role_str: String = str(m.get("role", "user"))
-		var text_str: String = str(m.get("content", "")).strip_edges()
-		if text_str == "":
+		var md: Dictionary = m as Dictionary
+		var role_str: String = str(md.get("role", "user"))
+		var text_str: String = str(md.get("content", "")).strip_edges()
+		var bin_parts: Array = []
+		if role_str == "user" and md.has("attachments") and md["attachments"] is Array:
+			bin_parts = FileAttachmentManager.collect_binary_parts_for_llm(md["attachments"] as Array, "anthropic")
+		if text_str == "" and bin_parts.is_empty():
 			continue
 		if role_str == "system":
 			sys_parts.append(text_str)
 		else:
 			var a_role: String = "assistant" if role_str == "assistant" else "user"
+			var blocks: Array = []
+			for bp in bin_parts:
+				if not (bp is Dictionary):
+					continue
+				var bd: Dictionary = bp as Dictionary
+				var btype: String = str(bd.get("type", ""))
+				if btype == "image":
+					blocks.append({"type": "image", "source": {"type": "base64", "media_type": str(bd.get("mime", "image/jpeg")), "data": str(bd.get("data", ""))}})
+				elif btype == "pdf":
+					blocks.append({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": str(bd.get("data", ""))}})
+			if text_str != "":
+				blocks.append({"type": "text", "text": text_str})
+			elif not blocks.is_empty():
+				blocks.append({"type": "text", "text": "Проанализируй прикреплённые файлы."})
+			var content_val: Variant = text_str if bin_parts.is_empty() else blocks
 			if anth_msgs.size() > 0 and str(anth_msgs[-1].get("role", "")) == a_role:
-				anth_msgs[-1]["content"] = str(anth_msgs[-1].get("content", "")) + "\n\n" + text_str
+				var prev_c: Variant = anth_msgs[-1].get("content", "")
+				if prev_c is String and content_val is String:
+					anth_msgs[-1]["content"] = str(prev_c) + "\n\n" + str(content_val)
+				else:
+					var merged: Array = []
+					if prev_c is Array:
+						merged.append_array(prev_c as Array)
+					elif str(prev_c) != "":
+						merged.append({"type": "text", "text": str(prev_c)})
+					merged.append_array(blocks)
+					anth_msgs[-1]["content"] = merged
 			else:
-				anth_msgs.append({"role": a_role, "content": text_str})
+				anth_msgs.append({"role": a_role, "content": content_val})
 
 	if anth_msgs.is_empty():
 		var user_kick: String = "Выполни системную инструкцию и верни ответ строго в формате JSON." if is_game else "Продолжи."
@@ -943,12 +1066,34 @@ func _build_openai_responses_request(messages: Array, is_game: bool, req_fast_mo
 	for m in messages:
 		if not (m is Dictionary):
 			continue
-		var role_s: String = str(m.get("role", "user"))
-		var txt_s: String = str(m.get("content", ""))
+		var md: Dictionary = m as Dictionary
+		var role_s: String = str(md.get("role", "user"))
+		var txt_s: String = str(md.get("content", ""))
 		if role_s == "system":
 			sys_parts.append(txt_s)
 		else:
-			input_msgs.append({"role": ("assistant" if role_s == "assistant" else "user"), "content": txt_s})
+			var out_role: String = "assistant" if role_s == "assistant" else "user"
+			var bin_parts: Array = []
+			if out_role == "user" and md.has("attachments") and md["attachments"] is Array:
+				bin_parts = FileAttachmentManager.collect_binary_parts_for_llm(md["attachments"] as Array, "openai-responses")
+			if bin_parts.is_empty():
+				input_msgs.append({"role": out_role, "content": txt_s})
+			else:
+				var r_parts: Array = []
+				if txt_s.strip_edges() != "":
+					r_parts.append({"type": "input_text", "text": txt_s})
+				else:
+					r_parts.append({"type": "input_text", "text": "Проанализируй прикреплённые файлы."})
+				for bp in bin_parts:
+					if not (bp is Dictionary):
+						continue
+					var bd: Dictionary = bp as Dictionary
+					var btype: String = str(bd.get("type", ""))
+					if btype == "image":
+						r_parts.append({"type": "input_image", "image_url": "data:%s;base64,%s" % [str(bd.get("mime", "image/jpeg")), str(bd.get("data", ""))]})
+					elif btype == "pdf":
+						r_parts.append({"type": "input_file", "filename": str(bd.get("name", "document.pdf")), "file_data": "data:application/pdf;base64," + str(bd.get("data", ""))})
+				input_msgs.append({"role": out_role, "content": r_parts})
 	if input_msgs.is_empty():
 		input_msgs.append({"role": "user", "content": "Выполни системную инструкцию и верни ответ в JSON." if is_game else "Продолжи."})
 	var payload: Dictionary = {
@@ -1150,6 +1295,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	var endpoint: String = ""
 	var payload_dict: Dictionary = {}
 	var effective_msgs: Array = messages.duplicate(true)
+	_expand_text_attachments_in_messages(effective_msgs)
 	_inject_current_datetime(effective_msgs)
 	var use_json_mode: bool = is_game and expect_json
 
@@ -1185,7 +1331,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			endpoint = ollama_path + "/api/chat"
 			payload_dict = {
 				"model": model_name,
-				"messages": effective_msgs,
+				"messages": _format_ollama_messages(effective_msgs),
 				"stream": true,
 				"options": {"temperature": 0.35 if is_game else 0.7}
 			}
@@ -1199,7 +1345,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			endpoint = path_prefix + "/chat/completions"
 			payload_dict = {
 				"model": model_name,
-				"messages": effective_msgs,
+				"messages": _format_openai_chat_messages(effective_msgs, active_prov),
 				"temperature": 0.4 if is_game else 0.7
 			}
 		"anthropic":
@@ -1234,7 +1380,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 				endpoint += "?" + az_q
 			payload_dict = {
 				"model": req_model_name,
-				"messages": effective_msgs,
+				"messages": _format_openai_chat_messages(effective_msgs, active_prov),
 				"stream": true,
 				"temperature": 0.4 if is_game else 0.7
 			}
@@ -1248,7 +1394,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 				endpoint += "?" + oai_q
 			payload_dict = {
 				"model": req_model_name,
-				"messages": effective_msgs,
+				"messages": _format_openai_chat_messages(effective_msgs, active_prov),
 				"stream": true,
 				"temperature": 0.4 if is_game else 0.7
 			}
