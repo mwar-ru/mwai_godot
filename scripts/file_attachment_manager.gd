@@ -13,15 +13,15 @@ const MAX_PDF_BYTES: int = 8388608 # 8 МБ нативного PDF
 const MAX_OFFICE_BYTES: int = 15728640 # 15 МБ .docx/.xlsx/.pptx/.odt
 const THUMB_SIZE_PX: int = 36
 
-const IMAGE_EXTS: PackedStringArray = PackedStringArray([
+const IMAGE_EXTS: Array[String] = [
 	"png", "jpg", "jpeg", "webp", "bmp", "tga"
-])
+]
 
-const OFFICE_EXTS: PackedStringArray = PackedStringArray([
+const OFFICE_EXTS: Array[String] = [
 	"docx", "xlsx", "pptx", "odt"
-])
+]
 
-const TEXT_EXTS: PackedStringArray = PackedStringArray([
+const TEXT_EXTS: Array[String] = [
 	"txt", "md", "markdown", "json", "jsonl", "csv", "tsv", "xml", "yaml", "yml",
 	"toml", "ini", "cfg", "conf", "env", "log", "sql", "py", "gd", "gdshader",
 	"tres", "tscn", "godot", "js", "mjs", "cjs", "ts", "tsx", "jsx", "html", "htm",
@@ -29,7 +29,7 @@ const TEXT_EXTS: PackedStringArray = PackedStringArray([
 	"java", "kt", "kts", "go", "rs", "rb", "php", "swift", "sh", "bash", "zsh",
 	"ps1", "psm1", "bat", "cmd", "lua", "r", "dart", "scala", "gradle", "svg",
 	"diff", "patch", "tex", "properties", "gitignore", "dockerfile", "makefile"
-])
+]
 
 const AI_FILE_GEN_PROMPT_HINT: String = """[ГЕНЕРАЦИЯ ФАЙЛОВ]
 Если пользователь просит создать, сгенерировать, экспортировать или сохранить файл (код, текст, Markdown, CSV, JSON, HTML, SVG, скрипт, документ), ты можешь вернуть его прямо в ответе в блоке:

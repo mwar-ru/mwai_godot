@@ -465,7 +465,7 @@ func _finish_startup_async() -> void:
 	status_controls_popup.attach_file_requested.connect(_on_attach_file_pressed)
 	status_controls_popup.clear_clipboard_cache_requested.connect(_on_clear_clipboard_cache_requested)
 	status_controls_popup.closed.connect(_sync_status_drawer_chevron)
-	NarrativeManager.set_attachment_callbacks(ui, Callable(self, "_on_open_attachment_path"), Callable(self, "_on_open_attachment_folder"))
+	NarrativeManager.set_attachment_callbacks(Callable(self, "_on_open_attachment_path"), Callable(self, "_on_open_attachment_folder"))
 	if get_window() != null and get_window().has_signal("files_dropped"):
 		get_window().files_dropped.connect(_on_window_files_dropped)
 	for _leg_k in ["fast_mode_btn", "web_search_btn", "no_context_btn", "temp_context_btn"]:
