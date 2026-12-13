@@ -370,7 +370,8 @@ func get_input_stack_height() -> float:
 
 func update_input_actions_grid(base_input_h: float) -> float:
 	var sep: float = 4.0
-	var btn_sz: float = roundf(clampf((36.0 if is_touch_os else 32.0) * ui_pixel_mult, 30.0, 44.0))
+	var is_touch: bool = OS.has_feature("android") or OS.has_feature("ios") or DisplayServer.is_touchscreen_available()
+	var btn_sz: float = roundf(clampf((36.0 if is_touch else 32.0) * ui_pixel_mult, 30.0, 44.0))
 	var cols: int = 2
 	var rows: int = 2
 	# Предпочтительно 1 столбец (4 строки), если базовая высота поля ввода позволяет;
