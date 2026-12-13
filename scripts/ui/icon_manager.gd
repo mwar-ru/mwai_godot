@@ -86,6 +86,12 @@ static func _get_svg_body(icon_name: String) -> String:
 			return '<rect x="3" y="4" width="14" height="14" rx="2"/><polyline points="7 11 9.5 13.5 14 8.5"/><path d="M21 8v11a2 2 0 0 1-2 2H8"/>'
 		"clipboard":
 			return '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/>'
+		"zoom_in":
+			return '<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/>'
+		"zoom_out":
+			return '<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/>'
+		"fit":
+			return '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>'
 		_:
 			return '<circle cx="12" cy="12" r="8"/>'
 

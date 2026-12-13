@@ -76,14 +76,16 @@ static func _create_attachments_flow(attachments: Array, font_size: int, is_gene
 		open_btn.add_theme_color_override("font_pressed_color", accent_c)
 		var icon_k: String = "file_generated" if is_gen else IconManager.get_icon_for_file_kind(fkind, sup, fext)
 		IconManager.apply_button_icon(open_btn, icon_k, 15, fg_c)
-		var tip: String = "Открыть файл: " + (fpath if fpath != "" else fname)
+		var is_img_att: bool = FileAttachmentManager.is_image_attachment(a)
+		var tip: String = ("Просмотр изображения (вид для модели): " if is_img_att else "Открыть файл: ") + (fpath if fpath != "" else fname)
 		if not sup and reason != "":
 			tip = reason + "\n" + tip
 		open_btn.tooltip_text = tip
+		var a_cap: Dictionary = a.duplicate(false)
 		var p_cap: String = fpath
 		open_btn.pressed.connect(func():
 			if _on_open_attachment_cb.is_valid():
-				_on_open_attachment_cb.call(p_cap)
+				_on_open_attachment_cb.call(a_cap)
 			else:
 				FileAttachmentManager.open_attachment_file(p_cap)
 		)

@@ -708,3 +708,100 @@ static func has_any_supported_attachment(attachments: Array) -> bool:
 		if a_var is Dictionary and bool((a_var as Dictionary).get("supported", false)):
 			return true
 	return false
+
+static func is_image_attachment(att_or_path: Variant) -> bool:
+	if att_or_path is Dictionary:
+		var d: Dictionary = att_or_path as Dictionary
+		if str(d.get("kind", "")).to_lower() == "image":
+			return true
+		var ext_d: String = str(d.get("ext", "")).to_lower()
+		if ext_d == "":
+			ext_d = str(d.get("path", d.get("name", ""))).get_extension().to_lower()
+		return ext_d in IMAGE_EXTS
+	var p: String = str(att_or_path).strip_edges()
+	if p == "":
+		return false
+	return p.get_extension().to_lower() in IMAGE_EXTS
+
+static func load_model_preview_image(att: Dictionary) -> Dictionary:
+	var path: String = str(att.get("path", "")).strip_edges()
+	var fname: String = str(att.get("name", "")).strip_edges()
+	if fname == "" and path != "":
+		fname = path.get_file()
+	if fname == "":
+		fname = "image"
+	var ext: String = str(att.get("ext", "")).to_lower()
+	if ext == "" and path != "":
+		ext = path.get_extension().to_lower()
+	var orig_bytes: int = int(att.get("size_bytes", 0))
+	var orig_w: int = 0
+	var orig_h: int = 0
+	var b64: String = str(att.get("image_b64", ""))
+	var mime: String = str(att.get("image_mime", att.get("mime", "image/jpeg")))
+
+	# Если известен путь к исходнику — читаем исходные размеры/размер файла для точной подписи о сжатии
+	var orig_img: Image = null
+	if path != "" and FileAccess.file_exists(path):
+		var raw: PackedByteArray = FileAccess.get_file_as_bytes(path)
+		if not raw.is_empty():
+			if orig_bytes <= 0:
+				orig_bytes = raw.size()
+			orig_img = _load_image_from_bytes_or_path(path, ext, raw)
+			if orig_img != null and not orig_img.is_empty():
+				orig_w = orig_img.get_width()
+				orig_h = orig_img.get_height()
+
+	# Если готовых закодированных байтов в памяти нет — прогоняем через ТОТ ЖЕ пайплайн, что уходит в LLM
+	var model_bytes_arr: PackedByteArray = PackedByteArray()
+	if b64 != "":
+		model_bytes_arr = Marshalls.base64_to_raw(b64)
+	elif orig_img != null and not orig_img.is_empty():
+		var enc: Dictionary = _encode_image_for_llm(orig_img)
+		b64 = str(enc.get("b64", ""))
+		mime = str(enc.get("mime", "image/jpeg"))
+		if b64 != "":
+			model_bytes_arr = Marshalls.base64_to_raw(b64)
+	else:
+		if path == "":
+			return {"ok": false, "error": "Изображение недоступно для просмотра."}
+		return {"ok": false, "error": "Файл изображения не найден на устройстве (возможно, перемещён или удалён): " + fname}
+
+	if model_bytes_arr.is_empty():
+		return {"ok": false, "error": "Не удалось декодировать изображение для просмотра."}
+
+	var view_img: Image = Image.new()
+	var err: int = ERR_CANT_OPEN
+	if mime == "image/png":
+		err = view_img.load_png_from_buffer(model_bytes_arr)
+	elif mime == "image/jpeg" or mime == "image/jpg":
+		err = view_img.load_jpg_from_buffer(model_bytes_arr)
+	elif mime == "image/webp":
+		err = view_img.load_webp_from_buffer(model_bytes_arr)
+	if err != OK or view_img.is_empty():
+		err = view_img.load_jpg_from_buffer(model_bytes_arr)
+	if err != OK or view_img.is_empty():
+		err = view_img.load_png_from_buffer(model_bytes_arr)
+	if err != OK or view_img.is_empty():
+		return {"ok": false, "error": "Ошибка декодирования изображения модели."}
+
+	var model_w: int = view_img.get_width()
+	var model_h: int = view_img.get_height()
+	var model_bytes: int = model_bytes_arr.size()
+	var resized: bool = (orig_w > 0 and orig_h > 0) and (model_w != orig_w or model_h != orig_h)
+	var reencoded: bool = resized or (orig_bytes > 0 and absi(orig_bytes - model_bytes) > 1024) or (ext != "" and ((ext != "jpg" and ext != "jpeg" and mime == "image/jpeg") or (ext != "png" and mime == "image/png")))
+	var tex: ImageTexture = ImageTexture.create_from_image(view_img)
+	return {
+		"ok": true,
+		"texture": tex,
+		"orig_w": orig_w,
+		"orig_h": orig_h,
+		"model_w": model_w,
+		"model_h": model_h,
+		"orig_bytes": orig_bytes,
+		"model_bytes": model_bytes,
+		"mime": mime,
+		"resized": resized,
+		"compressed": reencoded,
+		"name": fname,
+		"path": path
+	}

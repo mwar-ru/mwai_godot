@@ -2,6 +2,15 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.6.8]
+### Added
+- Built-in cross-platform `ImageViewerModal` (`scripts/ui/image_viewer_modal.gd`) and `FileAttachmentManager.load_model_preview_image()`: clicking/tapping any image attachment (pending strip, chat/game history, or AI-generated image) opens the exact image sent to the LLM with resolution/format/compression metadata, full touch gesture support (2-finger pinch-to-zoom, 1-finger pan, double-tap 2×, native trackpad magnify/pan), mouse wheel/drag/double-click, keyboard shortcuts (`Ctrl++`, `Ctrl+-`, `Ctrl+0`, `Esc`), Android Back handling, and an external OS open button.
+- Adaptive 4-button `input_actions_grid` (`GridContainer`) beside the input field containing SVG icon buttons for **Thinking/Fast**, **Web Search**, **Attach File**, and **Send/Stop**, dynamically switching between **1 column (4 rows)** when base input height permits, **2×2**, and **1 row (4 columns)** for compact base input heights.
+
+### Fixed
+- Fixed clicking the status row not opening `StatusControlsPopup`: replaced the `PanelContainer` target (which lacked a `pressed` signal) with a full-rect native flat `Button` hitbox with hover styling inside `ui_builder.gd` and explicitly synced `top_level` popup viewport bounds in `StatusControlsPopup._position_panel()`.
+- Fixed `fast_mode_btn` leaking beneath the input field in v0.6.7 due to `LayoutController.apply_responsive_layout()` forcing hidden legacy buttons visible, and stopped `LayoutController` from overwriting the SVG icon on `copy_all_button` with emoji text.
+
 ## [0.6.7]
 ### Added
 - Full file attachment pipeline (`scripts/file_attachment_manager.gd`) supporting multi-file picker, window Drag & Drop, and `Ctrl+V` clipboard paste (native clipboard images saved persistently to `Downloads/mwai_playground/clipboard_cache` + Windows Explorer file drop list), automatic image downscaling/compression (up to 1600 px), text/code sniffing, Office XML extraction (`.docx`, `.xlsx`, `.pptx`, `.odt`), native PDF attachments for Gemini/Anthropic/OpenAI Responses, and multimodal payloads across all 7 protocols in `ApiClient`.

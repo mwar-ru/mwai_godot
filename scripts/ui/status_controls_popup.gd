@@ -314,6 +314,11 @@ func _position_panel() -> void:
 	if not is_open or _panel == null:
 		return
 	var vp: Rect2 = get_viewport_rect()
+	position = Vector2.ZERO
+	size = vp.size
+	if _backdrop != null:
+		_backdrop.position = Vector2.ZERO
+		_backdrop.size = vp.size
 	var margin_x: float = 10.0
 	var anchor_rect: Rect2 = _anchor_control.get_global_rect() if (_anchor_control != null and is_instance_valid(_anchor_control)) else Rect2(margin_x, vp.size.y - 120.0, vp.size.x - margin_x * 2.0, 32.0)
 	var target_w: float = clampf(anchor_rect.size.x, minf(320.0, vp.size.x - margin_x * 2.0), minf(680.0, vp.size.x - margin_x * 2.0))

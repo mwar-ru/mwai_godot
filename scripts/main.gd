@@ -126,6 +126,7 @@ var _tray_has_unread_response: bool = false
 var _tray_unread_mode: String = ""
 var _user_scrolled_up_during_gen: bool = false
 var status_controls_popup: StatusControlsPopup = null
+var image_viewer_modal: ImageViewerModal = null
 var pending_attachments: Array = []
 var _file_picker_dialog: FileDialog = null
 
@@ -465,12 +466,12 @@ func _finish_startup_async() -> void:
 	status_controls_popup.attach_file_requested.connect(_on_attach_file_pressed)
 	status_controls_popup.clear_clipboard_cache_requested.connect(_on_clear_clipboard_cache_requested)
 	status_controls_popup.closed.connect(_sync_status_drawer_chevron)
+	image_viewer_modal = ImageViewerModal.new()
+	add_child(image_viewer_modal)
+	image_viewer_modal.open_external_requested.connect(_on_open_attachment_path_external)
 	NarrativeManager.set_attachment_callbacks(Callable(self, "_on_open_attachment_path"), Callable(self, "_on_open_attachment_folder"))
 	if get_window() != null and get_window().has_signal("files_dropped"):
 		get_window().files_dropped.connect(_on_window_files_dropped)
-	for _leg_k in ["fast_mode_btn", "web_search_btn", "no_context_btn", "temp_context_btn"]:
-		if ui.has(_leg_k) and ui[_leg_k] is Control:
-			(ui[_leg_k] as Control).visible = false
 	_apply_model_reasoning_mode(false)
 	if api.has_signal("model_context_limit_updated"):
 		api.model_context_limit_updated.connect(func(_lim: int): update_smartbar_ui())
@@ -704,6 +705,12 @@ func open_find_in_page() -> void:
 		find_bar.open_find()
 
 func _handle_back_request() -> void:
+	if image_viewer_modal != null and image_viewer_modal.is_open:
+		image_viewer_modal.close()
+		return
+	if status_controls_popup != null and status_controls_popup.is_open:
+		status_controls_popup.close()
+		return
 	if session_manager != null:
 		if session_manager.file_dialog != null and session_manager.file_dialog.visible:
 			session_manager.file_dialog.hide()
@@ -746,6 +753,15 @@ func _handle_back_request() -> void:
 func _input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var ke: InputEventKey = event as InputEventKey
+		if image_viewer_modal != null and image_viewer_modal.is_open:
+			if image_viewer_modal.handle_shortcut_key(ke):
+				get_viewport().set_input_as_handled()
+				return
+		if status_controls_popup != null and status_controls_popup.is_open:
+			if ke.pressed and not ke.echo and ke.keycode == KEY_ESCAPE:
+				status_controls_popup.close()
+				get_viewport().set_input_as_handled()
+				return
 		if ke.pressed and not ke.echo:
 			if (ke.keycode == KEY_Q or ke.physical_keycode == KEY_Q) and (ke.ctrl_pressed or ke.meta_pressed) and not ke.alt_pressed and not ke.shift_pressed:
 				get_viewport().set_input_as_handled()
@@ -1270,17 +1286,8 @@ func _on_input_text_changed() -> void:
 		lh = font.get_height(font_sz) if font != null else 22.0
 	var pad_v: float = float(LayoutStyle.INPUT_PAD_Y * 2 + 2)
 	var real_min_h: float = roundf(float(min_lines) * lh + pad_v)
-	var action_btn_h: float = clampf(real_min_h, 38.0, 44.0)
-	if ui.has("attach_file_btn") and ui["attach_file_btn"] is Button:
-		var ab: Button = ui["attach_file_btn"] as Button
-		if absf(ab.custom_minimum_size.y - action_btn_h) > 0.5 or absf(ab.custom_minimum_size.x - action_btn_h) > 0.5:
-			ab.custom_minimum_size = Vector2(action_btn_h, action_btn_h)
-	if ui.has("send_button") and ui["send_button"] is Button:
-		var sb_btn: Button = ui["send_button"] as Button
-		var sb_w: float = maxf(44.0, action_btn_h)
-		if absf(sb_btn.custom_minimum_size.y - action_btn_h) > 0.5 or absf(sb_btn.custom_minimum_size.x - sb_w) > 0.5:
-			sb_btn.custom_minimum_size = Vector2(sb_w, action_btn_h)
-	var min_h: float = maxf(real_min_h, action_btn_h)
+	var grid_h: float = layout.update_input_actions_grid(real_min_h) if (layout != null and layout.has_method("update_input_actions_grid")) else 36.0
+	var min_h: float = maxf(real_min_h, grid_h)
 	var max_h: float = maxf(min_h, float(max_lines) * lh + pad_v)
 	var new_h: float = roundf(clampf(float(target_lines) * lh + pad_v, min_h, max_h))
 	if absf(te.custom_minimum_size.y - new_h) > 0.5:
@@ -3097,32 +3104,25 @@ func _on_model_reasoning_capability_updated(_cap: String, _reason: String) -> vo
 func _update_fast_mode_btn_ui() -> void:
 	if not ui.has("fast_mode_btn") or api == null:
 		return
-	var btn: Button = ui["fast_mode_btn"]
+	var btn: Button = ui["fast_mode_btn"] as Button
 	btn.visible = true
-	var is_compact: bool = _is_input_toggle_icon_only()
+	btn.text = ""
+	btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var cap: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
 	var cap_mode: String = str(cap.get("mode", ApiClient.REASONING_HYBRID))
 	var cap_reason: String = str(cap.get("reason", ""))
-	var is_locked_mode: bool = (cap_mode == ApiClient.REASONING_ONLY or cap_mode == ApiClient.REASONING_NONE)
-	btn.autowrap_mode = TextServer.AUTOWRAP_OFF
-	btn.custom_minimum_size.x = 40.0 if is_compact else 112.0
-	if is_compact:
-		if is_locked_mode:
-			btn.text = "🔒⚡" if api.fast_mode else "🔒🧠"
-		else:
-			btn.text = "⚡" if api.fast_mode else "🧠"
-	else:
-		if is_locked_mode:
-			btn.text = "🔒⚡ Быстро" if api.fast_mode else "🔒🧠 Мысли"
-		else:
-			btn.text = "⚡ Быстро" if api.fast_mode else "🧠 Мысли"
+	var pal: Dictionary = ThemeManager.get_palette()
+	var is_thinking: bool = not api.fast_mode
+	var ic_name: String = "brain" if is_thinking else "bolt"
+	var ic_col: Color = pal["accent"] if is_thinking else pal["text_muted"]
+	IconManager.apply_button_icon(btn, ic_name, 17, ic_col)
 	if cap_mode == ApiClient.REASONING_NONE:
-		btn.tooltip_text = "🔒 Авто: модель без размышлений" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nНажмите, чтобы разблокировать ручное переключение"
+		btn.tooltip_text = "Авто: модель без размышлений" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nНажмите, чтобы переключить вручную"
 	elif cap_mode == ApiClient.REASONING_ONLY:
-		btn.tooltip_text = "🔒 Авто: модель только с размышлениями" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nНажмите, чтобы разблокировать ручное переключение"
+		btn.tooltip_text = "Авто: модель только с размышлениями" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nНажмите, чтобы переключить вручную"
 	else:
 		btn.tooltip_text = "Режим: Быстро (без размышлений) — нажмите для включения размышлений" if api.fast_mode else "Режим: С размышлениями — нажмите для быстрого режима"
-	CommonStyle.apply_accent_button_style(btn, not api.fast_mode, 7, 6, 2)
+	CommonStyle.apply_accent_button_style(btn, is_thinking, 8, 4, 4)
 
 func _on_fast_mode_toggled() -> void:
 	var cap: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
@@ -3145,17 +3145,15 @@ func _on_fast_mode_toggled() -> void:
 func _update_web_search_btn_ui() -> void:
 	if not ui.has("web_search_btn") or web_search_manager == null:
 		return
-	var btn: Button = ui["web_search_btn"]
+	var btn: Button = ui["web_search_btn"] as Button
 	btn.visible = true
-	var is_compact: bool = _is_input_toggle_icon_only()
-	btn.autowrap_mode = TextServer.AUTOWRAP_OFF
-	btn.custom_minimum_size.x = 40.0 if is_compact else 112.0
-	if is_compact:
-		btn.text = "🌐"
-	else:
-		btn.text = "🌐 Сеть: Вкл" if web_search_manager.enabled else "🌐 Сеть"
-	btn.tooltip_text = "Поиск в сети: ВКЛ (DuckDuckGo / Wikipedia)" if web_search_manager.enabled else "Поиск в сети: ВЫКЛ — нажмите, чтобы включить"
-	CommonStyle.apply_accent_button_style(btn, web_search_manager.enabled, 7, 6, 2)
+	btn.text = ""
+	btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var pal: Dictionary = ThemeManager.get_palette()
+	var is_on: bool = web_search_manager.enabled
+	IconManager.apply_button_icon(btn, "globe", 17, pal["accent"] if is_on else pal["text_muted"])
+	btn.tooltip_text = "Поиск в сети: ВКЛ (DuckDuckGo / Wikipedia)" if is_on else "Поиск в сети: ВЫКЛ — нажмите, чтобы включить"
+	CommonStyle.apply_accent_button_style(btn, is_on, 8, 4, 4)
 
 func _update_no_context_btn_ui() -> void:
 	if not ui.has("no_context_btn"):
@@ -4664,6 +4662,8 @@ func _apply_theme_to_ui() -> void:
 	_rebuild_pending_attachments_ui()
 	if status_controls_popup != null:
 		status_controls_popup.apply_theme()
+	if image_viewer_modal != null:
+		image_viewer_modal.apply_theme()
 	_refresh_idle_status()
 	if layout != null:
 		layout.apply_floating_bar_styles()
@@ -5094,6 +5094,16 @@ func _apply_svg_icons_theme() -> void:
 		ab.text = ""
 		var ab_col: Color = acc if not pending_attachments.is_empty() else fg
 		IconManager.apply_button_icon(ab, "paperclip", 18, ab_col)
+	_update_fast_mode_btn_ui()
+	_update_web_search_btn_ui()
+	if ui.has("status_drawer_trigger") and ui["status_drawer_trigger"] is Button:
+		var t_btn: Button = ui["status_drawer_trigger"] as Button
+		var sb_tn: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 0, 7, 4, 2)
+		var sb_th: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(acc.r, acc.g, acc.b, 0.12), Color(acc.r, acc.g, acc.b, 0.30), 1, 7, 4, 2)
+		t_btn.add_theme_stylebox_override("normal", sb_tn)
+		t_btn.add_theme_stylebox_override("hover", sb_th)
+		t_btn.add_theme_stylebox_override("pressed", sb_th)
+		t_btn.add_theme_stylebox_override("focus", sb_tn)
 	_sync_status_drawer_chevron()
 	_refresh_send_stop_button()
 
@@ -5145,7 +5155,7 @@ func _sync_status_controls_popup_state() -> void:
 func _on_status_drawer_trigger_pressed() -> void:
 	if status_controls_popup == null:
 		return
-	var anchor: Control = ui.get("status_update_row", ui.get("status_drawer_trigger", null)) as Control
+	var anchor: Control = ui.get("status_update_row", ui.get("status_drawer_panel", ui.get("status_drawer_trigger", null))) as Control
 	status_controls_popup.toggle_above(anchor, _build_status_controls_state())
 	_sync_status_drawer_chevron()
 
@@ -5272,7 +5282,9 @@ func _rebuild_pending_attachments_ui() -> void:
 		var bg_c: Color = Color(0.24, 0.16, 0.05, 0.92) if (not is_sup and dark) else (Color(1.0, 0.95, 0.85, 0.98) if not is_sup else pal["bg_subtle"])
 		var bd_c: Color = (Color("#f59e0b") if dark else Color("#d97706")) if not is_sup else pal["border"]
 		chip.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(bg_c, bd_c, 1, 9, 7, 4))
-		chip.tooltip_text = ("%s (%s)\nВне контекста: %s\nКлик — открыть файл" % [att_name, att_sz, reason]) if not is_sup else ("%s (%s)\nКлик — открыть файл" % [att_name, att_sz])
+		var is_img_chip: bool = FileAttachmentManager.is_image_attachment(a)
+		var act_hint: String = "Клик — просмотр (как видит модель)" if is_img_chip else "Клик — открыть файл"
+		chip.tooltip_text = ("%s (%s)\nВне контекста: %s\n%s" % [att_name, att_sz, reason, act_hint]) if not is_sup else ("%s (%s)\n%s" % [att_name, att_sz, act_hint])
 
 		var row: HBoxContainer = HBoxContainer.new()
 		row.add_theme_constant_override("separation", 6)
@@ -5305,7 +5317,7 @@ func _rebuild_pending_attachments_ui() -> void:
 		var fg_c: Color = (Color("#fbbf24") if dark else Color("#92400e")) if not is_sup else pal["text"]
 		open_btn.add_theme_color_override("font_color", fg_c)
 		open_btn.add_theme_color_override("font_hover_color", pal["accent"])
-		open_btn.pressed.connect(_on_open_attachment_path.bind(att_path))
+		open_btn.pressed.connect(_on_open_attachment_path.bind(a))
 		row.add_child(open_btn)
 
 		var rm_btn: Button = Button.new()
@@ -5321,7 +5333,19 @@ func _rebuild_pending_attachments_ui() -> void:
 	_apply_svg_icons_theme()
 	call_deferred("_sync_feed_spacers")
 
-func _on_open_attachment_path(path: String) -> void:
+func _on_open_attachment_path(target: Variant) -> void:
+	if FileAttachmentManager.is_image_attachment(target) and image_viewer_modal != null:
+		var att_d: Dictionary = (target as Dictionary) if (target is Dictionary) else {"path": str(target), "name": str(target).get_file(), "kind": "image"}
+		var prev: Dictionary = FileAttachmentManager.load_model_preview_image(att_d)
+		if bool(prev.get("ok", false)):
+			image_viewer_modal.open_preview(prev)
+		else:
+			show_toast(str(prev.get("error", "Не удалось открыть изображение")))
+		return
+	var path_str: String = str((target as Dictionary).get("path", "")) if (target is Dictionary) else str(target)
+	_on_open_attachment_path_external(path_str)
+
+func _on_open_attachment_path_external(path: String) -> void:
 	var res: Dictionary = FileAttachmentManager.open_attachment_file(path)
 	if not bool(res.get("ok", false)):
 		show_toast(str(res.get("error", "Не удалось открыть файл")))

@@ -254,9 +254,34 @@ static func build(target: Control) -> Dictionary:
 			var trigger_panel: PanelContainer = PanelContainer.new()
 			trigger_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			trigger_panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-			trigger_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-			trigger_panel.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-			trigger_panel.tooltip_text = "Нажмите, чтобы открыть панель режимов ответа, контекста и инструментов"
+			trigger_panel.mouse_filter = Control.MOUSE_FILTER_PASS
+			var tp_empty: StyleBoxEmpty = StyleBoxEmpty.new()
+			trigger_panel.add_theme_stylebox_override("panel", tp_empty)
+			var hit_btn: Button = Button.new()
+			hit_btn.text = ""
+			hit_btn.flat = true
+			hit_btn.focus_mode = Control.FOCUS_NONE
+			hit_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			hit_btn.size_flags_vertical = Control.SIZE_EXPAND_FILL
+			hit_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			hit_btn.tooltip_text = "Нажмите, чтобы открыть панель режимов ответа, контекста и инструментов"
+			var pal_t: Dictionary = ThemeManager.get_palette()
+			var sb_t_norm: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 0, 7, 4, 2)
+			var sb_t_hov: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(pal_t["accent"].r, pal_t["accent"].g, pal_t["accent"].b, 0.12), Color(pal_t["accent"].r, pal_t["accent"].g, pal_t["accent"].b, 0.30), 1, 7, 4, 2)
+			hit_btn.add_theme_stylebox_override("normal", sb_t_norm)
+			hit_btn.add_theme_stylebox_override("hover", sb_t_hov)
+			hit_btn.add_theme_stylebox_override("pressed", sb_t_hov)
+			hit_btn.add_theme_stylebox_override("focus", sb_t_norm)
+			trigger_panel.add_child(hit_btn)
+
+			var trigger_margin: MarginContainer = MarginContainer.new()
+			trigger_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			trigger_margin.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			trigger_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			trigger_margin.add_theme_constant_override("margin_left", 4)
+			trigger_margin.add_theme_constant_override("margin_right", 4)
+			trigger_margin.add_theme_constant_override("margin_top", 2)
+			trigger_margin.add_theme_constant_override("margin_bottom", 2)
 			var trigger_hbox: HBoxContainer = HBoxContainer.new()
 			trigger_hbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			trigger_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -270,12 +295,14 @@ static func build(target: Control) -> Dictionary:
 			chev_tr.size_flags_horizontal = Control.SIZE_SHRINK_END
 			chev_tr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			chev_tr.custom_minimum_size = Vector2(18, 18)
-			chev_tr.texture = IconManager.get_icon("chevron_up", 14, ThemeManager.get_palette()["text_muted"])
+			chev_tr.texture = IconManager.get_icon("chevron_up", 14, pal_t["text_muted"])
 			trigger_hbox.add_child(chev_tr)
-			trigger_panel.add_child(trigger_hbox)
+			trigger_margin.add_child(trigger_hbox)
+			trigger_panel.add_child(trigger_margin)
 			st_parent.add_child(trigger_panel)
 			st_parent.move_child(trigger_panel, st_idx)
-			r["status_drawer_trigger"] = trigger_panel
+			r["status_drawer_panel"] = trigger_panel
+			r["status_drawer_trigger"] = hit_btn
 			r["status_drawer_chevron"] = chev_tr
 
 	if r.has("copy_all_button") and r["copy_all_button"] is Button:
@@ -301,8 +328,8 @@ static func build(target: Control) -> Dictionary:
 	r["pending_attachments_scroll"] = att_scroll
 	r["pending_attachments_box"] = att_box
 
-	# 3) Перестраиваем строку ввода: [TextEdit во всю ширину] | [Прикрепить файл] | [Отправить / Стоп]
-	# Все переключатели режимов (Мысли, Сеть, Контекст, Временный контекст) перенесены в раскрывающееся меню строки статуса!
+	# 3) Перестраиваем строку ввода: [TextEdit во всю ширину] | [Адаптивная сетка 4 кнопок: Мысли, Сеть, Скрепка, Отправить/Стоп]
+	# Компоновка сетки автоматически подстраивается под базовую высоту поля ввода: 1 столбец → 2×2 → 1 строка
 	if r.has("input_text_edit") and r["input_text_edit"] is TextEdit:
 		var te: TextEdit = r["input_text_edit"]
 		te.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
@@ -317,39 +344,97 @@ static func build(target: Control) -> Dictionary:
 			else:
 				bottom_dock_vbox.add_child(att_scroll)
 			if inp_row is BoxContainer:
-				(inp_row as BoxContainer).add_theme_constant_override("separation", 5)
+				(inp_row as BoxContainer).add_theme_constant_override("separation", 6)
 
-			# Скрываем старые кнопки-переключатели для обратной совместимости (управление идёт через StatusControlsPopup)
-			for legacy_k in ["fast_mode_btn", "web_search_btn"]:
-				var lb: Button = r.get(legacy_k, null) as Button
-				if lb != null:
-					if lb.get_parent() != null:
-						lb.get_parent().remove_child(lb)
-					lb.visible = false
-					bottom_dock_vbox.add_child(lb)
+			# Убираем старые контейнеры кнопок контекста из строки ввода (они в StatusControlsPopup)
+			for ctx_legacy_k in ["no_context_btn", "temp_context_btn"]:
+				var cb: Button = r.get(ctx_legacy_k, null) as Button
+				if cb != null:
+					if cb.get_parent() != null:
+						cb.get_parent().remove_child(cb)
+					cb.visible = false
+					cb.queue_free()
+					r.erase(ctx_legacy_k)
 
+			var actions_grid: GridContainer = GridContainer.new()
+			actions_grid.columns = 2
+			actions_grid.size_flags_horizontal = Control.SIZE_SHRINK_END
+			actions_grid.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			actions_grid.add_theme_constant_override("h_separation", 4)
+			actions_grid.add_theme_constant_override("v_separation", 4)
+			r["input_actions_grid"] = actions_grid
+
+			# Кнопка 1: Режим размышлений / Быстро
+			var fast_btn: Button = r.get("fast_mode_btn", null) as Button
+			if fast_btn == null:
+				fast_btn = Button.new()
+				r["fast_mode_btn"] = fast_btn
+			elif fast_btn.get_parent() != null:
+				fast_btn.get_parent().remove_child(fast_btn)
+			fast_btn.visible = true
+			fast_btn.text = ""
+			fast_btn.focus_mode = Control.FOCUS_NONE
+			fast_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			fast_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			fast_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			fast_btn.custom_minimum_size = Vector2(36, 36)
+			IconManager.apply_button_icon(fast_btn, "brain", 17)
+			actions_grid.add_child(fast_btn)
+
+			# Кнопка 2: Поиск в сети
+			var web_btn: Button = r.get("web_search_btn", null) as Button
+			if web_btn == null:
+				web_btn = Button.new()
+				r["web_search_btn"] = web_btn
+			elif web_btn.get_parent() != null:
+				web_btn.get_parent().remove_child(web_btn)
+			web_btn.visible = true
+			web_btn.text = ""
+			web_btn.focus_mode = Control.FOCUS_NONE
+			web_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			web_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			web_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			web_btn.custom_minimum_size = Vector2(36, 36)
+			IconManager.apply_button_icon(web_btn, "globe", 17)
+			actions_grid.add_child(web_btn)
+
+			# Кнопка 3: Скрепка (прикрепить файл)
 			var attach_btn: Button = Button.new()
+			attach_btn.visible = true
 			attach_btn.text = ""
 			attach_btn.focus_mode = Control.FOCUS_NONE
 			attach_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			attach_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
-			attach_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-			attach_btn.custom_minimum_size = Vector2(40, 40)
+			attach_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			attach_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			attach_btn.custom_minimum_size = Vector2(36, 36)
 			attach_btn.tooltip_text = "Прикрепить файлы с устройства (также поддерживаются перетаскивание и Ctrl+V)"
-			IconManager.apply_button_icon(attach_btn, "paperclip", 18)
+			IconManager.apply_button_icon(attach_btn, "paperclip", 17)
 			r["attach_file_btn"] = attach_btn
+			actions_grid.add_child(attach_btn)
 
+			# Кнопка 4: Отправить / Стоп
 			var send_btn: Button = r.get("send_button", null) as Button
-			if send_btn != null and send_btn.get_parent() != null:
-				send_btn.get_parent().remove_child(send_btn)
-
-			inp_row.add_child(attach_btn)
 			if send_btn != null:
+				if send_btn.get_parent() != null:
+					send_btn.get_parent().remove_child(send_btn)
+				send_btn.visible = true
 				send_btn.focus_mode = Control.FOCUS_NONE
 				send_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-				send_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
-				send_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-				inp_row.add_child(send_btn)
+				send_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+				send_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+				send_btn.custom_minimum_size = Vector2(36, 36)
+				actions_grid.add_child(send_btn)
+
+			# Удаляем пустые промежуточные контейнеры, оставшиеся после переноса кнопок в actions_grid
+			var leftover_nodes: Array[Node] = []
+			for ch in inp_row.get_children():
+				if ch != te and ch != actions_grid:
+					leftover_nodes.append(ch)
+			for ln in leftover_nodes:
+				inp_row.remove_child(ln)
+				ln.queue_free()
+
+			inp_row.add_child(actions_grid)
 
 	# Полноширинная полупрозрачная подложка с блюром + статус-бар поверх всего окна (вкл. правую колонку в горизонтальной вёрстке)
 	var status_bar_blur_copy: BackBufferCopy = BackBufferCopy.new()

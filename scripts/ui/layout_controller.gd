@@ -185,18 +185,10 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 		ui["mode_game_btn"].custom_minimum_size.y = base_btn_h
 		if ui.has("settings_btn"):
 			ui["settings_btn"].custom_minimum_size.y = base_btn_h
-		var m: Dictionary = get_input_button_metrics()
-		var small_btn_h: float = float(m["small_btn_h"])
-		var stack_h: float = float(m["stack_h"])
-		for tk in ["fast_mode_btn", "web_search_btn", "no_context_btn", "temp_context_btn"]:
-			if ui.has(tk) and ui[tk] is Button:
-				var tb: Button = ui[tk] as Button
-				tb.custom_minimum_size.y = small_btn_h
-				tb.add_theme_font_size_override("font_size", compact_font)
-				tb.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-		ui["send_button"].custom_minimum_size = Vector2(roundf((54.0 if is_touch_os else 54.0) * ui_pixel_mult), stack_h)
-		ui["send_button"].size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-		ui["send_button"].add_theme_font_size_override("font_size", CommonStyle.ui_font_size(5, 20))
+		if ui.has("send_button") and ui["send_button"] is Button:
+			(ui["send_button"] as Button).add_theme_font_size_override("font_size", CommonStyle.ui_font_size(1, 16))
+		if host != null and host.has_method("_on_input_text_changed"):
+			host.call_deferred("_on_input_text_changed")
 
 	# Компактный шрифт и перенос до 3 строк без обрезки для модели и статусов
 	ui["smart_bar_button"].add_theme_font_size_override("font_size", compact_font)
@@ -235,23 +227,19 @@ func update_layout(current_mode: String, quest_active: bool, is_generating: bool
 	for hidden_key in ["vendors_btn", "mcp_btn", "theme_btn", "sb_update_status", "sb_tokens_label"]:
 		if ui.has(hidden_key):
 			ui[hidden_key].visible = false
-	for vis_key in ["fast_mode_btn", "web_search_btn", "no_context_btn", "temp_context_btn"]:
+	for vis_key in ["fast_mode_btn", "web_search_btn", "attach_file_btn", "send_button"]:
 		if ui.has(vis_key):
 			ui[vis_key].visible = true
 	if is_compact_bar:
-		ui["mode_chat_btn"].text = "💬" if logical_vp_x < 460.0 else "💬 Чат"
-		ui["mode_game_btn"].text = "🎮" if logical_vp_x < 460.0 else "🎮 Игра"
+		ui["mode_chat_btn"].text = "" if logical_vp_x < 460.0 else "Чат"
+		ui["mode_game_btn"].text = "" if logical_vp_x < 460.0 else "Игра"
 	else:
-		ui["mode_chat_btn"].text = "💬 Чат"
-		ui["mode_game_btn"].text = "🎮 Игра"
+		ui["mode_chat_btn"].text = "Чат"
+		ui["mode_game_btn"].text = "Игра"
 	if ui.has("copy_all_button") and ui["copy_all_button"] is Button:
 		var cp_b: Button = ui["copy_all_button"] as Button
-		if is_mobile_view or is_compact_bar:
-			cp_b.text = "📋"
-			cp_b.custom_minimum_size.x = maxf(34.0, icon_w)
-		else:
-			cp_b.text = "📋 Копировать"
-			cp_b.custom_minimum_size.x = 0.0
+		cp_b.text = ""
+		cp_b.custom_minimum_size = Vector2(maxf(32.0, icon_w), maxf(28.0, base_btn_h))
 
 	# Перестроение settings_drawer планируется отложенно из Main без синхронного подвисания
 
@@ -379,6 +367,35 @@ func get_input_button_metrics() -> Dictionary:
 
 func get_input_stack_height() -> float:
 	return float(get_input_button_metrics()["stack_h"])
+
+func update_input_actions_grid(base_input_h: float) -> float:
+	var sep: float = 4.0
+	var btn_sz: float = roundf(clampf((36.0 if is_touch_os else 32.0) * ui_pixel_mult, 30.0, 44.0))
+	var cols: int = 2
+	var rows: int = 2
+	# Предпочтительно 1 столбец (4 строки), если базовая высота поля ввода позволяет;
+	# иначе 2 столбца (2×2), а при малой базовой высоте — все 4 кнопки в 1 строку
+	if base_input_h >= 4.0 * btn_sz + 3.0 * sep - 6.0:
+		cols = 1
+		rows = 4
+	elif base_input_h >= 2.0 * btn_sz + sep - 6.0:
+		cols = 2
+		rows = 2
+	else:
+		cols = 4
+		rows = 1
+	if ui.has("input_actions_grid") and ui["input_actions_grid"] is GridContainer:
+		var grid: GridContainer = ui["input_actions_grid"] as GridContainer
+		if grid.columns != cols:
+			grid.columns = cols
+		grid.add_theme_constant_override("h_separation", int(sep))
+		grid.add_theme_constant_override("v_separation", int(sep))
+	for bk in ["fast_mode_btn", "web_search_btn", "attach_file_btn", "send_button"]:
+		if ui.has(bk) and ui[bk] is Button:
+			var b: Button = ui[bk] as Button
+			if absf(b.custom_minimum_size.x - btn_sz) > 0.5 or absf(b.custom_minimum_size.y - btn_sz) > 0.5:
+				b.custom_minimum_size = Vector2(btn_sz, btn_sz)
+	return float(rows) * btn_sz + float(rows - 1) * sep
 
 func apply_floating_bar_styles() -> void:
 	if ui.has("smart_bar_panel") and ui["smart_bar_panel"] is PanelContainer:
