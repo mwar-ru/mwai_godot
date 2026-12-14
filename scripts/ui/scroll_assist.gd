@@ -1170,7 +1170,7 @@ func _apply_sticky_bar_style(kind: String = "code") -> void:
 	if _sticky_bar == null or not is_instance_valid(_sticky_bar):
 		return
 	var pal: Dictionary = ThemeManager.get_palette()
-	var is_dark: bool = ThemeManager.is_dark
+	var is_dark: bool = ThemeManager.is_dark()
 	var accent: Color = pal["accent"]
 	var border_col: Color = pal["border"]
 	var bg_col: Color = pal["bg_subtle"] if is_dark else pal["bg_panel"]
@@ -1403,7 +1403,7 @@ func _apply_feed_nav_style() -> void:
 	if _nav_box == null or not is_instance_valid(_nav_box):
 		return
 	var pal: Dictionary = ThemeManager.get_palette()
-	var is_dark: bool = ThemeManager.is_dark
+	var is_dark: bool = ThemeManager.is_dark()
 	var accent: Color = pal["accent"]
 	var bg_base: Color = pal["bg_subtle"] if is_dark else pal["bg_panel"]
 	var sb_n: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(bg_base.r, bg_base.g, bg_base.b, 0.90), pal["border"], 1, 18, 0, 0)
