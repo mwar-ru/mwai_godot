@@ -55,6 +55,7 @@ var recent_models: Array[Dictionary] = []
 var model_status: Dictionary = {}
 var active_vendor_id: String = "pollinations_free"
 var active_model: String = "openai-fast"
+var deleted_builtin_ids: Array[String] = []
 
 func _init() -> void:
 	load_config()
@@ -631,16 +632,83 @@ func add_custom_vendor(v_name: String, base_url: String, protocol: String = "ope
 	save_config()
 	return vid
 
-func remove_vendor(vid: String) -> void:
-	if vendors.size() <= 1:
-		return
-	for i in range(vendors.size()):
-		if str(vendors[i].get("id", "")) == vid:
-			vendors.remove_at(i)
-			break
-	if active_vendor_id == vid and vendors.size() > 0:
-		active_vendor_id = str(vendors[0].get("id", ""))
+func get_builtin_vendor_ids() -> Array[String]:
+	var ids: Array[String] = []
+	for def_v in _default_vendors():
+		var did: String = str(def_v.get("id", "")).strip_edges()
+		if did != "" and not ids.has(did):
+			ids.append(did)
+	return ids
+
+func is_builtin_vendor_id(vid: String) -> bool:
+	return get_builtin_vendor_ids().has(vid.strip_edges())
+
+func get_missing_default_presets_count() -> int:
+	var missing: int = 0
+	for def_v in _default_vendors():
+		var did: String = str(def_v.get("id", "")).strip_edges()
+		if did != "" and get_vendor_by_id(did).is_empty():
+			missing += 1
+	return missing
+
+func restore_default_presets() -> int:
+	var restored: int = 0
+	var defaults: Array[Dictionary] = _default_vendors()
+	for idx in range(defaults.size()):
+		var def_v: Dictionary = defaults[idx]
+		var def_id: String = str(def_v.get("id", "")).strip_edges()
+		if def_id == "":
+			continue
+		if deleted_builtin_ids.has(def_id):
+			deleted_builtin_ids.erase(def_id)
+		if get_vendor_by_id(def_id).is_empty():
+			vendors.insert(mini(idx, vendors.size()), def_v)
+			restored += 1
+	deleted_builtin_ids.clear()
+	if active_vendor_id == "" and vendors.size() > 0:
+		var poll_v: Dictionary = get_vendor_by_id("pollinations_free")
+		if not poll_v.is_empty() and bool(poll_v.get("enabled", false)):
+			active_vendor_id = "pollinations_free"
+			active_model = "openai-fast"
+		else:
+			var en_list: Array[Dictionary] = get_enabled_vendors()
+			var fallback_v: Dictionary = en_list[0] if en_list.size() > 0 else vendors[0]
+			active_vendor_id = str(fallback_v.get("id", ""))
+			var disp: Array[String] = get_display_models_for_vendor(fallback_v)
+			active_model = disp[0] if disp.size() > 0 else ""
 	save_config()
+	return restored
+
+func remove_vendor(vid: String) -> bool:
+	var clean_vid: String = vid.strip_edges()
+	if clean_vid == "":
+		return false
+	var removed: bool = false
+	for i in range(vendors.size()):
+		if str(vendors[i].get("id", "")) == clean_vid:
+			vendors.remove_at(i)
+			removed = true
+			break
+	if not removed:
+		return false
+	if is_builtin_vendor_id(clean_vid) and not deleted_builtin_ids.has(clean_vid):
+		deleted_builtin_ids.append(clean_vid)
+	if active_vendor_id == clean_vid:
+		var en_list: Array[Dictionary] = get_enabled_vendors()
+		var next_v: Dictionary = {}
+		if en_list.size() > 0:
+			next_v = en_list[0]
+		elif vendors.size() > 0:
+			next_v = vendors[0]
+		if not next_v.is_empty():
+			active_vendor_id = str(next_v.get("id", ""))
+			var next_models: Array[String] = get_display_models_for_vendor(next_v)
+			active_model = next_models[0] if next_models.size() > 0 else ""
+		else:
+			active_vendor_id = ""
+			active_model = ""
+	save_config()
+	return true
 
 func add_recent_model(vid: String, model_name: String, do_save: bool = true) -> void:
 	var clean_m: String = model_name.strip_edges()
@@ -740,6 +808,7 @@ func save_config() -> void:
 		"recent_models": recent_models,
 		"active_vendor_id": active_vendor_id,
 		"active_model": active_model,
+		"deleted_builtin_ids": deleted_builtin_ids,
 	}
 	var f: FileAccess = FileAccess.open(VENDORS_PATH, FileAccess.WRITE)
 	if f:
@@ -749,6 +818,7 @@ func load_config() -> void:
 	# По умолчанию отмечаем проверенные безключевые модели Pollinations как доступные (🟢)
 	for pm in POLLINATIONS_FREE_MODELS:
 		set_model_status("pollinations_free", pm, "ok")
+	deleted_builtin_ids.clear()
 	if not FileAccess.file_exists(VENDORS_PATH):
 		vendors = _default_vendors()
 		active_vendor_id = "pollinations_free"
@@ -760,7 +830,9 @@ func load_config() -> void:
 		vendors = _default_vendors()
 		return
 	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	var loaded_from_file: bool = false
 	if parsed is Dictionary and parsed.has("vendors"):
+		loaded_from_file = true
 		vendors.clear()
 		for v in parsed["vendors"]:
 			if v is Dictionary:
@@ -773,59 +845,96 @@ func load_config() -> void:
 		for rec in parsed.get("recent_models", []):
 			if rec is Dictionary:
 				recent_models.append(rec)
-		active_vendor_id = str(parsed.get("active_vendor_id", "pollinations_free"))
-		active_model = str(parsed.get("active_model", "openai-fast"))
-	if vendors.is_empty():
+		var del_var: Variant = parsed.get("deleted_builtin_ids", [])
+		if del_var is Array:
+			for del_id in (del_var as Array):
+				var ds: String = str(del_id).strip_edges()
+				if ds != "" and not deleted_builtin_ids.has(ds):
+					deleted_builtin_ids.append(ds)
+		active_vendor_id = str(parsed.get("active_vendor_id", ""))
+		active_model = str(parsed.get("active_model", ""))
+	if not loaded_from_file:
 		vendors = _default_vendors()
-	else:
-		var changed: bool = false
-		var defaults: Array[Dictionary] = _default_vendors()
-		for idx in range(defaults.size()):
-			var def_v: Dictionary = defaults[idx]
-			var def_id: String = str(def_v["id"])
-			if get_vendor_by_id(def_id).is_empty():
-				if def_id == "llm7_free" or def_id == "pollinations_free" or def_id == "opencode_free":
-					vendors.insert(mini(idx, vendors.size()), def_v)
-				else:
-					vendors.append(def_v)
-				changed = true
-		for v in vendors:
-			if not v.has("timeout_sec") or int(v.get("timeout_sec", 0)) < 15:
-				v["timeout_sec"] = default_timeout_for_url(str(v.get("base_url", "")))
-				changed = true
-			if is_opencode_vendor(v):
-				var cur_tok: String = str(v.get("auth_token", "")).strip_edges()
-				if cur_tok == "" or cur_tok.to_lower() == "public":
-					var det_tok: String = detect_local_opencode_token()
-					if cur_tok != det_tok:
-						v["auth_token"] = det_tok
-						changed = true
-			if is_llm7_vendor(v) and not has_non_public_key(v):
-				if bool(v.get("enabled", false)):
-					v["enabled"] = false
-					changed = true
-				if str(v.get("name", "")) == "LLM7 AI (🆓 Бесплатно без ключа)":
-					v["name"] = "LLM7 AI (🔑 Ключ/баланс)"
-					changed = true
-			if is_z_ai_vendor(v) or is_opencode_vendor(v) or is_pollinations_vendor(v) or is_llm7_vendor(v):
-				var cur_models: Array = v.get("models", []) if v.get("models", []) is Array else []
-				var merged_models: Array[String] = merge_known_models(v, cur_models)
-				if merged_models != cur_models:
-					v["models"] = merged_models
-					changed = true
-		# Если выбранная модель или провайдер недоступны без ключа (например llm7_free или opencode_free без ключа), переключаем на рабочий pollinations_free (openai-fast)
-		var act_v: Dictionary = get_vendor_by_id(active_vendor_id)
-		var allowed_act: Array[String] = get_display_models_for_vendor(act_v)
-		if act_v.is_empty() or not bool(act_v.get("enabled", false)) or not allowed_act.has(active_model):
-			if not act_v.is_empty() and bool(act_v.get("enabled", false)) and not allowed_act.is_empty():
-				active_model = allowed_act[0]
-				changed = true
+		active_vendor_id = "pollinations_free"
+		active_model = "openai-fast"
+		save_config()
+		return
+	if vendors.is_empty() and deleted_builtin_ids.is_empty():
+		vendors = _default_vendors()
+		active_vendor_id = "pollinations_free"
+		active_model = "openai-fast"
+		save_config()
+		return
+	var changed: bool = false
+	var defaults: Array[Dictionary] = _default_vendors()
+	for idx in range(defaults.size()):
+		var def_v: Dictionary = defaults[idx]
+		var def_id: String = str(def_v["id"])
+		if deleted_builtin_ids.has(def_id):
+			continue
+		if get_vendor_by_id(def_id).is_empty():
+			if def_id == "llm7_free" or def_id == "pollinations_free" or def_id == "opencode_free":
+				vendors.insert(mini(idx, vendors.size()), def_v)
 			else:
-				var poll_v: Dictionary = get_vendor_by_id("pollinations_free")
-				if not poll_v.is_empty():
-					poll_v["enabled"] = true
-					active_vendor_id = "pollinations_free"
-					active_model = "openai-fast"
+				vendors.append(def_v)
+			changed = true
+	for v in vendors:
+		if not v.has("timeout_sec") or int(v.get("timeout_sec", 0)) < 15:
+			v["timeout_sec"] = default_timeout_for_url(str(v.get("base_url", "")))
+			changed = true
+		if is_opencode_vendor(v):
+			var cur_tok: String = str(v.get("auth_token", "")).strip_edges()
+			if cur_tok == "" or cur_tok.to_lower() == "public":
+				var det_tok: String = detect_local_opencode_token()
+				if cur_tok != det_tok:
+					v["auth_token"] = det_tok
 					changed = true
-		if changed:
-			save_config()
+		if is_llm7_vendor(v) and not has_non_public_key(v):
+			if bool(v.get("enabled", false)):
+				v["enabled"] = false
+				changed = true
+			if str(v.get("name", "")) == "LLM7 AI (🆓 Бесплатно без ключа)":
+				v["name"] = "LLM7 AI (🔑 Ключ/баланс)"
+				changed = true
+		if is_z_ai_vendor(v) or is_opencode_vendor(v) or is_pollinations_vendor(v) or is_llm7_vendor(v):
+			var cur_models: Array = v.get("models", []) if v.get("models", []) is Array else []
+			var merged_models: Array[String] = merge_known_models(v, cur_models)
+			if merged_models != cur_models:
+				v["models"] = merged_models
+				changed = true
+	# Если выбранная модель или провайдер недоступны, аккуратно выбираем доступный включённый провайдер, не воскрешая удалённые пресеты
+	var act_v: Dictionary = get_vendor_by_id(active_vendor_id)
+	var allowed_act: Array[String] = get_display_models_for_vendor(act_v)
+	if act_v.is_empty() or not bool(act_v.get("enabled", false)) or not allowed_act.has(active_model):
+		if not act_v.is_empty() and bool(act_v.get("enabled", false)) and not allowed_act.is_empty():
+			active_model = allowed_act[0]
+			changed = true
+		else:
+			var picked: bool = false
+			var poll_v: Dictionary = get_vendor_by_id("pollinations_free")
+			if not poll_v.is_empty() and bool(poll_v.get("enabled", false)):
+				active_vendor_id = "pollinations_free"
+				active_model = "openai-fast"
+				picked = true
+				changed = true
+			if not picked:
+				for en_v in get_enabled_vendors():
+					var en_models: Array[String] = get_display_models_for_vendor(en_v)
+					if not en_models.is_empty():
+						active_vendor_id = str(en_v.get("id", ""))
+						active_model = en_models[0]
+						picked = true
+						changed = true
+						break
+			if not picked and act_v.is_empty():
+				if vendors.size() > 0:
+					var first_v: Dictionary = vendors[0]
+					active_vendor_id = str(first_v.get("id", ""))
+					var first_m: Array[String] = get_display_models_for_vendor(first_v)
+					active_model = first_m[0] if not first_m.is_empty() else ""
+				else:
+					active_vendor_id = ""
+					active_model = ""
+				changed = true
+	if changed:
+		save_config()

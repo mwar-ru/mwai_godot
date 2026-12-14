@@ -2,6 +2,18 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.6.9]
+### Changed
+- Redesigned `VendorsModal` (`scripts/ui/vendors_modal.gd`) into a clean two-screen master-detail interface inside the modal:
+  - **Providers List screen**: compact rows displaying only the enable checkbox, clickable provider name row with right chevron, and trash delete button, keeping the list scannable on both desktop and mobile.
+  - **Provider Detail screen**: dedicated per-provider configuration view with a **Back** button (also wired to `Esc` and Android Back via `VendorsModal.handle_back_request()` in `main.gd`), active toggle, clickable limit hints, connection settings, 12B Safe Mode, timeout, searchable models list, and favorites.
+  - Creating a custom provider now navigates directly into its Detail screen, and emoji controls inside `VendorsModal` were replaced with theme-tinted SVG pictograms via `IconManager`.
+
+### Added
+- Persistent `deleted_builtin_ids` tracking in `VendorManager` (`scripts/vendor_manager.gd`): deleting any built-in preset provider via the trash button now keeps it permanently removed across restarts instead of silently re-adding it on startup.
+- Explicit **"Вернуть стандартных провайдеров"** button (`VendorManager.restore_default_presets()` and `get_missing_default_presets_count()`) to restore missing built-in presets on demand without overwriting existing entries.
+- Added `arrow_left`, `chevron_right`, `rotate_ccw`, `plus`, `refresh`, `eye`, `eye_off`, and `star` SVG pictograms to `IconManager`.
+
 ## [0.6.8]
 ### Added
 - Built-in cross-platform `ImageViewerModal` (`scripts/ui/image_viewer_modal.gd`) and `FileAttachmentManager.load_model_preview_image()`: clicking/tapping any image attachment (pending strip, chat/game history, or AI-generated image) opens the exact image sent to the LLM with resolution/format/compression metadata, full touch gesture support (2-finger pinch-to-zoom, 1-finger pan, double-tap 2×, native trackpad magnify/pan), mouse wheel/drag/double-click, keyboard shortcuts (`Ctrl++`, `Ctrl+-`, `Ctrl+0`, `Esc`), Android Back handling, and an external OS open button.

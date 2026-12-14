@@ -733,7 +733,7 @@ func _handle_back_request() -> void:
 		model_switcher.close()
 		return
 	if vendors_modal != null and vendors_modal.visible:
-		vendors_modal.close_modal()
+		vendors_modal.handle_back_request()
 		return
 	if mcp_modal != null and mcp_modal.visible:
 		mcp_modal.close_modal()
