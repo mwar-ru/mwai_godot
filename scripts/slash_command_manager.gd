@@ -252,6 +252,16 @@ const BUILTIN_COMMANDS: Array = [
 		"allow_while_generating": false,
 	},
 	{
+		"name": "project_agents",
+		"aliases": ["agents_init", "agents_merge", "агент_инструкции"],
+		"icon": "📝",
+		"category": "Проект",
+		"description": "Объединить (смержить) AGENTS.md с базовыми принципами (/project_agents [merge | reset])",
+		"takes_args": true,
+		"arg_hint": "[merge | reset]",
+		"allow_while_generating": false,
+	},
+	{
 		"name": "clear_clipboard_cache",
 		"aliases": ["clearclip", "clipcache"],
 		"icon": "🧹",

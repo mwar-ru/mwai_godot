@@ -36,6 +36,9 @@ static var _cached_theme: Theme = null
 static var _cached_theme_font_size: int = -1
 static var _cached_theme_dark: bool = true
 static var _checkbox_icon_cache: Dictionary = {}
+const CODE_FONT_MIN: int = 9
+const CODE_FONT_MAX: int = 26
+static var code_font_size: int = 0 # 0 = Авто (основной шрифт - 2, т.е. на 1 пт меньше прежнего базового)
 
 const _DARK_PALETTE := {
 	"bg_canvas": Color("#0D121A"),
@@ -85,6 +88,8 @@ static func load_prefs() -> void:
 		if BG_PATTERNS.has(saved_pat):
 			bg_pattern = saved_pat
 		bg_random_seed = maxi(1, int(cfg.get_value("ui", "bg_random_seed", 1)))
+		var saved_cfs: int = int(cfg.get_value("ui", "code_font_size", 0))
+		code_font_size = clampi(saved_cfs, CODE_FONT_MIN, CODE_FONT_MAX) if saved_cfs > 0 else 0
 	refresh_system_theme()
 
 static func save_prefs() -> void:
@@ -98,7 +103,18 @@ static func save_prefs() -> void:
 	cfg.set_value("ui", "top_inset_landscape", top_inset_landscape)
 	cfg.set_value("ui", "bg_pattern_v2", bg_pattern)
 	cfg.set_value("ui", "bg_random_seed", bg_random_seed)
+	cfg.set_value("ui", "code_font_size", code_font_size)
 	cfg.save(PREFS_PATH)
+
+static func get_code_font_size(base_font_size: int = -1) -> int:
+	if code_font_size >= CODE_FONT_MIN:
+		return clampi(code_font_size, CODE_FONT_MIN, CODE_FONT_MAX)
+	var bf: int = base_font_size if base_font_size > 0 else last_font_size
+	return clampi(bf - 2, CODE_FONT_MIN, CODE_FONT_MAX)
+
+static func set_code_font_size(sz: int) -> void:
+	code_font_size = clampi(sz, CODE_FONT_MIN, CODE_FONT_MAX) if sz > 0 else 0
+	save_prefs()
 
 static func get_input_min_lines(is_portrait: bool) -> int:
 	return input_min_lines_portrait if is_portrait else input_min_lines_landscape

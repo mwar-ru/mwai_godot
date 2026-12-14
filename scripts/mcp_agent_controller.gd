@@ -44,6 +44,9 @@ var _acc_total_tokens: int = 0
 var _acc_content_time: float = 0.0
 var _acc_thinking_time: float = 0.0
 var _acc_total_time: float = 0.0
+var _acc_gen_time: float = 0.0
+var _acc_gen_tokens: int = 0
+var _last_step_tok_per_sec: float = 0.0
 var _acc_steps: int = 0
 
 var _banner: PanelContainer = null
@@ -227,6 +230,9 @@ func clear_paused_state() -> void:
 	_acc_content_time = 0.0
 	_acc_thinking_time = 0.0
 	_acc_total_time = 0.0
+	_acc_gen_time = 0.0
+	_acc_gen_tokens = 0
+	_last_step_tok_per_sec = 0.0
 	_acc_steps = 0
 	if _banner != null:
 		_banner.visible = false
@@ -302,6 +308,9 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 	_acc_content_time = 0.0
 	_acc_thinking_time = 0.0
 	_acc_total_time = 0.0
+	_acc_gen_time = 0.0
+	_acc_gen_tokens = 0
+	_last_step_tok_per_sec = 0.0
 	_acc_steps = 0
 	_messages.clear()
 	if _banner != null:
@@ -791,6 +800,16 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 	_acc_content_time += float(stats_data.get("content_time", 0.0))
 	_acc_thinking_time += float(stats_data.get("thinking_time", 0.0))
 	_acc_total_time += float(stats_data.get("total_time", stats_data.get("content_time", 0.0)))
+	var step_tps: float = float(stats_data.get("tok_per_sec", 0.0))
+	var step_gt: float = float(stats_data.get("gen_time", 0.0))
+	if step_gt > 0.01 and step_tot > 0:
+		_acc_gen_time += step_gt
+		_acc_gen_tokens += step_tot
+	elif step_tps > 0.01 and step_tot > 0:
+		_acc_gen_time += float(step_tot) / step_tps
+		_acc_gen_tokens += step_tot
+	if step_tps > 0.01:
+		_last_step_tok_per_sec = step_tps
 	if _first_prompt_tokens == 0 and step_p > 0:
 		_first_prompt_tokens = step_p
 	story.chat_tokens += step_tot
@@ -849,6 +868,11 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 	var total_in: int = _first_prompt_tokens if _first_prompt_tokens > 0 else (_est_prev_ctx_tokens + _est_user_msg_tokens)
 	var msg_in: int = mini(total_in, _est_user_msg_tokens)
 	var prev_in: int = maxi(0, total_in - msg_in)
+	var agg_tps: float = 0.0
+	if _acc_gen_time > 0.05 and _acc_gen_tokens > 0:
+		agg_tps = snappedf(float(_acc_gen_tokens) / _acc_gen_time, 0.1)
+	elif _last_step_tok_per_sec > 0.0:
+		agg_tps = snappedf(_last_step_tok_per_sec, 0.1)
 	var agg_stats: Dictionary = {
 		"content_tokens": _acc_content_tokens,
 		"content_time": _acc_content_time,
@@ -856,6 +880,8 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		"thinking_time": _acc_thinking_time,
 		"total_tokens": _acc_total_tokens,
 		"total_time": _acc_total_time,
+		"gen_time": _acc_gen_time,
+		"tok_per_sec": agg_tps,
 		"prompt_tokens": total_in,
 		"agent_steps": _acc_steps
 	}

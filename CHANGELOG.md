@@ -2,6 +2,28 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.7.1]
+### Added
+- **Project Mode recommended `AGENTS.md` & `/project_agents` command** (`scripts/project_mode_manager.gd`, `scripts/slash_command_manager.gd`, `scripts/main.gd`):
+  - Automatically creates an anonymized recommended `AGENTS.md` in the project root on activation if none exists, including a two-script workflow pattern (Script 1: workspace & Git setup supporting separate project/repo paths and local gitignored config; Script 2: automated verification, commit, tag, and push to GitHub/CI).
+  - Added built-in `/project_agents [merge | reset]` command: merges an existing project `AGENTS.md` with the built-in template via the AI agent by default, or overwrites it with the clean default template when called with `reset`.
+- **Centralized & configurable Project Mode context storage**:
+  - Moved per-project chat contexts and shared registry out of project repositories into `<Downloads>/mwai_playground/.mwai_project_default` by default (with backward-compatible read fallback for legacy v0.7.0 `<PROJECT>/.mwai_project/chat_context.json`).
+  - Added **«📁 Контексты проектов»** folder selector (path input, native `FileDialog` browse, apply, and reset to default) in `SettingsDrawer` so users can point storage to synced cloud folders (e.g. OneDrive) for cross-device project context sharing.
+- **Numbered Markdown code blocks & configurable code font size** (`scripts/narrative_manager.gd`, `scripts/ui/theme_manager.gd`, `scripts/ui/settings_drawer.gd`):
+  - Added a pinned non-selectable line-number gutter with horizontal `ScrollContainer` (`AUTOWRAP_OFF`) to both finalized and live-streamed Markdown code blocks so logical line numbers stay pixel-aligned and are excluded from text selection/copy.
+  - Reduced default automatic code block font size by 1 px (`clampi(main_font_size - 2, 9, 26)`) and added a **«Шрифт кода (Markdown)»** control (numeric `LineEdit`, `−`/`+`, and Auto reset) in `SettingsDrawer`.
+- **Accurate decode `tok/s` throughput metric** (`scripts/api_client.gd`, `scripts/mcp_agent_controller.gd`, `scripts/narrative_manager.gd`):
+  - Measures pure decode throughput excluding TTFT/prompt evaluation (preferring server `timings.predicted_per_second`, `timings.predicted_ms`, Ollama `eval_duration`, or `usage.completion_time`, falling back to `output_tokens / (last_token_time - first_token_time)`) and displays `%.1f tok/s` in assistant message footers and full-context copies.
+- Added `chevrons_down` SVG pictogram to `IconManager`.
+
+### Changed
+- **Refined `ScrollAssist` feed navigation & thumb handle positioning** (`scripts/ui/scroll_assist.gd`):
+  - Fixed **↑** (Step Up) and **↓** (Step Down) message navigation buttons in the top-right corner of the chat feed and **⇊** (Jump to Bottom + resume auto-scroll) in the bottom-right corner.
+  - Positioned the quick-scroll thumb handle to the **left** of the fixed navigation column so buttons never jump horizontally when the thumb appears, and suppressed thumb activation during step-up/step-down message jumps.
+- **Fixed `VendorsModal` adaptive height and portrait width** (`scripts/ui/vendors_modal.gd`):
+  - Re-enabled tight content-fitted height on short views (capped at 85% viewport height when tall) and eliminated oversized minimum widths in the Detail screen so it fits cleanly inside vertical/portrait layouts.
+
 ## [0.7.0]
 ### Added
 - **Project Mode («Ведение проекта»)** (`scripts/project_mode_manager.gd`, `scripts/ui/project_picker_modal.gd`):

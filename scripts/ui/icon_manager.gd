@@ -46,6 +46,8 @@ static func _get_svg_body(icon_name: String) -> String:
 			return '<polyline points="18 15 12 9 6 15"/>'
 		"chevron_down":
 			return '<polyline points="6 9 12 15 18 9"/>'
+		"chevrons_down":
+			return '<polyline points="7 6 12 11 17 6"/><polyline points="7 13 12 18 17 13"/>'
 		"lock":
 			return '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'
 		"file_text":

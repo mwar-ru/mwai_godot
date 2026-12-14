@@ -19,6 +19,8 @@ signal fast_mode_toggled
 signal web_search_toggled
 signal top_inset_changed
 signal input_min_lines_changed
+signal code_font_size_changed(new_size: int)
+signal project_contexts_dir_changed(new_dir: String)
 
 var current_anchor: Control = null
 var toggle_button: Control = null
@@ -33,6 +35,7 @@ var mcp_manager: McpManager = null
 var custom_api_manager: CustomApiManager = null
 var sound_manager: SoundManager = null
 var slash_manager: SlashCommandManager = null
+var project_manager: ProjectModeManager = null
 var _sounds_expanded: bool = false
 var _sound_file_dialog: FileDialog = null
 var _picking_sound_id: String = ""
@@ -50,6 +53,12 @@ var _scale_val_lbl: Label = null
 var _input_lines_val_lbl: Label = null
 var _input_lines_minus_btn: Button = null
 var _input_lines_plus_btn: Button = null
+var _code_fs_edit: LineEdit = null
+var _code_fs_minus_btn: Button = null
+var _code_fs_plus_btn: Button = null
+var _code_fs_auto_btn: Button = null
+var _proj_ctx_edit: LineEdit = null
+var _proj_ctx_dir_dialog: FileDialog = null
 var _inset_cur_btn: Button = null
 var _compress_btn: Button = null
 var compress_context_available: bool = true
@@ -86,6 +95,13 @@ func setup(api_client: ApiClient, shared_vendor_manager: VendorManager = null, s
 
 func mark_dirty() -> void:
 	_dirty_rebuild = true
+
+func set_project_manager(pm: ProjectModeManager) -> void:
+	project_manager = pm
+	if is_open:
+		build_ui()
+	else:
+		_dirty_rebuild = true
 
 func set_mcp_managers(p_mcp: McpManager, p_capi: CustomApiManager) -> void:
 	mcp_manager = p_mcp
@@ -546,6 +562,89 @@ func build_ui() -> void:
 	lines_plus.disabled = (cur_lines >= ThemeManager.INPUT_MIN_LINES_MAX)
 	sec_scale.add_child(lines_row)
 
+	# Строка 2б: Размер шрифта блоков кода Markdown (px, с вводом числа и +/-)
+	var code_fs_row: HBoxContainer = HBoxContainer.new()
+	code_fs_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	code_fs_row.add_theme_constant_override("separation", 6)
+	var code_fs_lbl: Label = Label.new()
+	code_fs_lbl.text = "Шрифт кода (Markdown)"
+	code_fs_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	code_fs_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	code_fs_lbl.add_theme_font_size_override("font_size", small_f)
+	code_fs_lbl.add_theme_color_override("font_color", pal["text"])
+	code_fs_row.add_child(code_fs_lbl)
+	var cur_code_fs: int = ThemeManager.get_code_font_size()
+	var code_fs_minus: Button = Button.new()
+	code_fs_minus.text = "−"
+	code_fs_minus.custom_minimum_size = Vector2(34, 34)
+	_code_fs_minus_btn = code_fs_minus
+	code_fs_minus.pressed.connect(func():
+		var eff: int = ThemeManager.get_code_font_size()
+		var nxt: int = clampi(eff - 1, ThemeManager.CODE_FONT_MIN, ThemeManager.CODE_FONT_MAX)
+		ThemeManager.set_code_font_size(nxt)
+		refresh_dynamic_labels()
+		code_font_size_changed.emit(nxt)
+	)
+	code_fs_row.add_child(code_fs_minus)
+	var code_fs_edit: LineEdit = LineEdit.new()
+	code_fs_edit.text = str(cur_code_fs)
+	code_fs_edit.placeholder_text = "Авто"
+	code_fs_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	code_fs_edit.custom_minimum_size = Vector2(54, 34)
+	code_fs_edit.tooltip_text = "Размер шрифта блоков кода (%d–%d px; 0 или пусто = авто)" % [ThemeManager.CODE_FONT_MIN, ThemeManager.CODE_FONT_MAX]
+	code_fs_edit.add_theme_font_size_override("font_size", small_f)
+	_code_fs_edit = code_fs_edit
+	var commit_code_fs: Callable = func(raw_txt: String):
+		var t: String = raw_txt.strip_edges().to_lower()
+		var nxt_v: int = 0
+		if t == "" or t == "0" or t == "auto" or t == "авто":
+			nxt_v = 0
+		elif t.is_valid_int():
+			nxt_v = clampi(int(t), ThemeManager.CODE_FONT_MIN, ThemeManager.CODE_FONT_MAX)
+		else:
+			refresh_dynamic_labels()
+			return
+		if nxt_v != ThemeManager.code_font_size:
+			ThemeManager.set_code_font_size(nxt_v)
+			code_font_size_changed.emit(nxt_v)
+		refresh_dynamic_labels()
+	code_fs_edit.text_submitted.connect(func(nt: String):
+		commit_code_fs.call(nt)
+		code_fs_edit.release_focus()
+	)
+	code_fs_edit.focus_exited.connect(func():
+		commit_code_fs.call(code_fs_edit.text)
+	)
+	code_fs_row.add_child(code_fs_edit)
+	var code_fs_plus: Button = Button.new()
+	code_fs_plus.text = "+"
+	code_fs_plus.custom_minimum_size = Vector2(34, 34)
+	_code_fs_plus_btn = code_fs_plus
+	code_fs_plus.pressed.connect(func():
+		var eff: int = ThemeManager.get_code_font_size()
+		var nxt: int = clampi(eff + 1, ThemeManager.CODE_FONT_MIN, ThemeManager.CODE_FONT_MAX)
+		ThemeManager.set_code_font_size(nxt)
+		refresh_dynamic_labels()
+		code_font_size_changed.emit(nxt)
+	)
+	code_fs_row.add_child(code_fs_plus)
+	var code_fs_auto: Button = Button.new()
+	code_fs_auto.text = "↺"
+	code_fs_auto.tooltip_text = "Автоматический размер шрифта кода (от основного шрифта)"
+	code_fs_auto.custom_minimum_size = Vector2(34, 34)
+	code_fs_auto.add_theme_font_size_override("font_size", small_f)
+	CommonStyle.apply_accent_button_style(code_fs_auto, ThemeManager.code_font_size == 0, 8, 4, 4)
+	_code_fs_auto_btn = code_fs_auto
+	code_fs_auto.pressed.connect(func():
+		ThemeManager.set_code_font_size(0)
+		refresh_dynamic_labels()
+		code_font_size_changed.emit(0)
+	)
+	code_fs_row.add_child(code_fs_auto)
+	code_fs_minus.disabled = (cur_code_fs <= ThemeManager.CODE_FONT_MIN)
+	code_fs_plus.disabled = (cur_code_fs >= ThemeManager.CODE_FONT_MAX)
+	sec_scale.add_child(code_fs_row)
+
 	# Строка 3: Верхний отступ / статус-бар для текущей вёрстки
 	var cur_inset: bool = ThemeManager.top_inset_portrait if is_port else ThemeManager.top_inset_landscape
 	var inset_cur_btn: Button = Button.new()
@@ -877,6 +976,68 @@ func build_ui() -> void:
 		)
 		sec_sess.add_child(sb_btn)
 
+	# ===== 4б. КОНТЕКСТЫ ПРОЕКТОВ =====
+	if project_manager != null:
+		var sec_proj: VBoxContainer = _make_section_card(root_vbox, "📁 Контексты проектов")
+		var proj_hint: Label = Label.new()
+		proj_hint.text = "Папка хранения чатов и реестра режима «Ведение проекта» (можно указать облачную папку вроде OneDrive):"
+		proj_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		proj_hint.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+		proj_hint.add_theme_color_override("font_color", pal["text_muted"])
+		sec_proj.add_child(proj_hint)
+
+		var proj_edit: LineEdit = LineEdit.new()
+		proj_edit.text = project_manager.get_contexts_root_dir()
+		proj_edit.placeholder_text = project_manager.get_default_contexts_root_dir()
+		proj_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		proj_edit.custom_minimum_size = Vector2(0, 34)
+		proj_edit.add_theme_font_size_override("font_size", small_f)
+		proj_edit.text_submitted.connect(func(new_p: String):
+			project_contexts_dir_changed.emit(new_p.strip_edges())
+		)
+		_proj_ctx_edit = proj_edit
+		sec_proj.add_child(proj_edit)
+
+		var proj_btns: HBoxContainer = HBoxContainer.new()
+		proj_btns.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		proj_btns.add_theme_constant_override("separation", 6)
+
+		var browse_proj_btn: Button = Button.new()
+		browse_proj_btn.text = "📂 Обзор"
+		browse_proj_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		browse_proj_btn.custom_minimum_size = Vector2(0, 34)
+		browse_proj_btn.clip_text = true
+		browse_proj_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		browse_proj_btn.add_theme_font_size_override("font_size", small_f)
+		CommonStyle.apply_accent_button_style(browse_proj_btn, false, 8, 8, 4)
+		browse_proj_btn.pressed.connect(_open_project_contexts_dir_picker)
+		proj_btns.add_child(browse_proj_btn)
+
+		var apply_proj_btn: Button = Button.new()
+		apply_proj_btn.text = "✓ Применить"
+		apply_proj_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		apply_proj_btn.custom_minimum_size = Vector2(0, 34)
+		apply_proj_btn.clip_text = true
+		apply_proj_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		apply_proj_btn.add_theme_font_size_override("font_size", small_f)
+		CommonStyle.apply_accent_button_style(apply_proj_btn, true, 8, 8, 4)
+		apply_proj_btn.pressed.connect(func():
+			project_contexts_dir_changed.emit(proj_edit.text.strip_edges())
+		)
+		proj_btns.add_child(apply_proj_btn)
+
+		var reset_proj_btn: Button = Button.new()
+		reset_proj_btn.text = "↺ Сброс"
+		reset_proj_btn.tooltip_text = "Вернуть папку по умолчанию: " + project_manager.get_default_contexts_root_dir()
+		reset_proj_btn.custom_minimum_size = Vector2(76, 34)
+		reset_proj_btn.add_theme_font_size_override("font_size", small_f)
+		CommonStyle.apply_accent_button_style(reset_proj_btn, false, 8, 8, 4)
+		reset_proj_btn.pressed.connect(func():
+			project_contexts_dir_changed.emit("")
+		)
+		proj_btns.add_child(reset_proj_btn)
+		sec_proj.add_child(proj_btns)
+
 	# ===== 5. ОБНОВЛЕНИЯ ПРИЛОЖЕНИЯ =====
 	var sec_upd: VBoxContainer = _make_section_card(root_vbox, "🚀 Обновления приложения")
 	var upd_top_row: HBoxContainer = HBoxContainer.new()
@@ -1000,6 +1161,17 @@ func refresh_dynamic_labels() -> void:
 		_input_lines_minus_btn.disabled = (cur_lines <= ThemeManager.INPUT_MIN_LINES_MIN)
 	if _input_lines_plus_btn != null and is_instance_valid(_input_lines_plus_btn):
 		_input_lines_plus_btn.disabled = (cur_lines >= ThemeManager.INPUT_MIN_LINES_MAX)
+	var cur_cfs: int = ThemeManager.get_code_font_size()
+	if _code_fs_edit != null and is_instance_valid(_code_fs_edit) and not _code_fs_edit.has_focus():
+		_code_fs_edit.text = str(cur_cfs)
+	if _code_fs_minus_btn != null and is_instance_valid(_code_fs_minus_btn):
+		_code_fs_minus_btn.disabled = (cur_cfs <= ThemeManager.CODE_FONT_MIN)
+	if _code_fs_plus_btn != null and is_instance_valid(_code_fs_plus_btn):
+		_code_fs_plus_btn.disabled = (cur_cfs >= ThemeManager.CODE_FONT_MAX)
+	if _code_fs_auto_btn != null and is_instance_valid(_code_fs_auto_btn):
+		CommonStyle.apply_accent_button_style(_code_fs_auto_btn, ThemeManager.code_font_size == 0, 8, 4, 4)
+	if _proj_ctx_edit != null and is_instance_valid(_proj_ctx_edit) and project_manager != null and not _proj_ctx_edit.has_focus():
+		_proj_ctx_edit.text = project_manager.get_contexts_root_dir()
 	if _inset_cur_btn != null and is_instance_valid(_inset_cur_btn):
 		var cur_inset: bool = ThemeManager.top_inset_portrait if is_port else ThemeManager.top_inset_landscape
 		_inset_cur_btn.text = ("📱 Верхний отступ (шторка): " if is_port else "🖥️ Верхний отступ (статус-бар): ") + ("Вкл" if cur_inset else "Выкл")
@@ -1149,6 +1321,33 @@ func _on_sound_file_selected(path: String) -> void:
 	sound_manager.set_custom_path(_picking_sound_id, path)
 	sound_manager.preview_sound(_picking_sound_id)
 	_rebuild_preserving_scroll()
+
+func _open_project_contexts_dir_picker() -> void:
+	if _proj_ctx_dir_dialog == null or not is_instance_valid(_proj_ctx_dir_dialog):
+		_proj_ctx_dir_dialog = FileDialog.new()
+		_proj_ctx_dir_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
+		_proj_ctx_dir_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_proj_ctx_dir_dialog.title = "Выберите папку для хранения контекстов проектов"
+		_proj_ctx_dir_dialog.use_native_dialog = not (OS.has_feature("android") or OS.has_feature("ios"))
+		_proj_ctx_dir_dialog.dir_selected.connect(func(chosen_dir: String):
+			var norm_p: String = ProjectModeManager.normalize_dir_path(chosen_dir)
+			if norm_p != "":
+				if _proj_ctx_edit != null and is_instance_valid(_proj_ctx_edit):
+					_proj_ctx_edit.text = norm_p
+				project_contexts_dir_changed.emit(norm_p)
+		)
+		add_child(_proj_ctx_dir_dialog)
+	var cur_d: String = project_manager.get_contexts_root_dir() if project_manager != null else OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS)
+	if DirAccess.dir_exists_absolute(cur_d):
+		_proj_ctx_dir_dialog.current_dir = cur_d
+	else:
+		_proj_ctx_dir_dialog.current_dir = OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS)
+	if _proj_ctx_dir_dialog.use_native_dialog:
+		_proj_ctx_dir_dialog.popup()
+	else:
+		var vp: Vector2 = get_viewport_rect().size
+		_proj_ctx_dir_dialog.popup_centered(Vector2i(int(vp.x * 0.9), int(vp.y * 0.72)))
+
 
 func _input(event: InputEvent) -> void:
 	if not is_open:

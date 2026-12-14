@@ -3,8 +3,10 @@ extends RefCounted
 
 const CONFIG_PATH: String = "user://project_mode.json"
 const PROJECT_META_DIR: String = ".mwai_project"
+const DEFAULT_CONTEXTS_DIR_NAME: String = ".mwai_project_default"
 const PROJECT_CONTEXT_FILE: String = "chat_context.json"
-const MAX_RECENT_PROJECTS: int = 15
+const REGISTRY_FILE: String = "registry.json"
+const MAX_RECENT_PROJECTS: int = 20
 const MAX_READ_BYTES: int = 262144
 const MAX_AGENTS_TOTAL_CHARS: int = 22000
 const MAX_AGENTS_COMPACT_CHARS: int = 8000
@@ -21,14 +23,50 @@ const PROJECT_TOOLS: Array[String] = [
 	"project_search_text"
 ]
 
+static var _contexts_root_override: String = ""
+
 var is_active: bool = false
 var active_project_dir: String = ""
 var last_project_dir: String = ""
+var contexts_root_dir: String = ""
 var recent_projects: Array[String] = []
 var loaded_agents_files: Array[String] = []
 
 func _init() -> void:
 	load_config()
+
+static func get_default_contexts_root_dir() -> String:
+	var dl: String = OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS).strip_edges()
+	if dl == "":
+		dl = OS.get_user_data_dir()
+	return normalize_dir_path(dl.path_join("mwai_playground").path_join(DEFAULT_CONTEXTS_DIR_NAME))
+
+static func get_contexts_root_dir() -> String:
+	if _contexts_root_override.strip_edges() != "":
+		return normalize_dir_path(_contexts_root_override)
+	return get_default_contexts_root_dir()
+
+func get_custom_contexts_root_dir() -> String:
+	return contexts_root_dir
+
+func set_contexts_root_dir(raw_dir: String) -> Dictionary:
+	var norm: String = normalize_dir_path(raw_dir)
+	var def_dir: String = get_default_contexts_root_dir()
+	var is_win: bool = OS.get_name() == "Windows"
+	var target_dir: String = def_dir if norm == "" else norm
+	if not DirAccess.dir_exists_absolute(target_dir):
+		var err: int = DirAccess.make_dir_recursive_absolute(target_dir)
+		if err != OK:
+			return {"ok": false, "error": "Не удалось создать папку контекстов: %s (код %d)" % [target_dir, err]}
+	var same_as_def: bool = (target_dir.to_lower() == def_dir.to_lower()) if is_win else (target_dir == def_dir)
+	contexts_root_dir = "" if same_as_def else target_dir
+	_contexts_root_override = contexts_root_dir
+	sync_from_shared_registry()
+	save_config()
+	return {"ok": true, "path": get_contexts_root_dir(), "is_default": same_as_def}
+
+func reset_contexts_root_dir() -> Dictionary:
+	return set_contexts_root_dir("")
 
 static func get_default_project_dir() -> String:
 	var docs: String = OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS).strip_edges()
@@ -125,8 +163,14 @@ func activate_project(dir_path: String) -> Dictionary:
 	is_active = true
 	_add_recent_project(norm)
 	save_config()
+	var ag_res: Dictionary = ensure_default_agents_md()
 	refresh_agents_docs_index()
-	return {"ok": true, "path": norm, "name": get_active_project_name()}
+	return {
+		"ok": true,
+		"path": norm,
+		"name": get_active_project_name(),
+		"agents_created": bool(ag_res.get("created", false))
+	}
 
 func deactivate_project() -> void:
 	is_active = false
@@ -161,6 +205,7 @@ func remove_recent_project(dir_path: String) -> void:
 
 func save_config() -> void:
 	var data: Dictionary = {
+		"contexts_root_dir": contexts_root_dir,
 		"last_project_dir": last_project_dir,
 		"recent_projects": recent_projects
 	}
@@ -168,40 +213,185 @@ func save_config() -> void:
 	if f != null:
 		f.store_string(JSON.stringify(data, "  "))
 		f.close()
+	_save_shared_registry_meta()
 
 func load_config() -> void:
 	recent_projects.clear()
 	last_project_dir = ""
-	if not FileAccess.file_exists(CONFIG_PATH):
-		return
-	var f: FileAccess = FileAccess.open(CONFIG_PATH, FileAccess.READ)
+	contexts_root_dir = ""
+	_contexts_root_override = ""
+	if FileAccess.file_exists(CONFIG_PATH):
+		var f: FileAccess = FileAccess.open(CONFIG_PATH, FileAccess.READ)
+		if f != null:
+			var parsed: Variant = JSON.parse_string(f.get_as_text())
+			f.close()
+			if parsed is Dictionary:
+				var pd: Dictionary = parsed as Dictionary
+				contexts_root_dir = normalize_dir_path(str(pd.get("contexts_root_dir", "")))
+				_contexts_root_override = contexts_root_dir
+				last_project_dir = normalize_dir_path(str(pd.get("last_project_dir", "")))
+				var rec_v: Variant = pd.get("recent_projects", [])
+				if rec_v is Array:
+					for item in (rec_v as Array):
+						var s: String = normalize_dir_path(str(item))
+						if s != "" and not recent_projects.has(s):
+							recent_projects.append(s)
+	sync_from_shared_registry()
+
+# ==============================================================================
+# ЦЕНТРАЛИЗОВАННОЕ ХРАНЕНИЕ КОНТЕКСТА ПРОЕКТОВ ВНЕ ПАПКИ ПРОЕКТА
+# (по умолчанию: <Downloads>/mwai_playground/.mwai_project_default, настраивается в Настройках)
+# ==============================================================================
+
+static func _load_shared_registry() -> Dictionary:
+	var reg_path: String = get_contexts_root_dir().path_join(REGISTRY_FILE)
+	if not FileAccess.file_exists(reg_path):
+		return {}
+	var f: FileAccess = FileAccess.open(reg_path, FileAccess.READ)
 	if f == null:
-		return
+		return {}
 	var parsed: Variant = JSON.parse_string(f.get_as_text())
 	f.close()
-	if parsed is Dictionary:
-		var pd: Dictionary = parsed as Dictionary
-		last_project_dir = normalize_dir_path(str(pd.get("last_project_dir", "")))
-		var rec_v: Variant = pd.get("recent_projects", [])
-		if rec_v is Array:
-			for item in (rec_v as Array):
-				var s: String = normalize_dir_path(str(item))
-				if s != "" and not recent_projects.has(s):
-					recent_projects.append(s)
+	return parsed as Dictionary if parsed is Dictionary else {}
 
-# ==============================================================================
-# ХРАНЕНИЕ КОНТЕКСТА ЧАТА ПРОЕКТА ВНУТРИ ПАПКИ ПРОЕКТА (.mwai_project/chat_context.json)
-# ==============================================================================
+func sync_from_shared_registry() -> void:
+	var reg: Dictionary = _load_shared_registry()
+	if reg.is_empty():
+		return
+	var is_win: bool = OS.get_name() == "Windows"
+	var reg_rec: Variant = reg.get("recent_projects", [])
+	if reg_rec is Array:
+		for item in (reg_rec as Array):
+			var s: String = normalize_dir_path(str(item))
+			if s == "":
+				continue
+			var exists_in: bool = false
+			var cmp_s: String = s.to_lower() if is_win else s
+			for ex in recent_projects:
+				if (ex.to_lower() if is_win else ex) == cmp_s:
+					exists_in = true
+					break
+			if not exists_in:
+				recent_projects.append(s)
+	while recent_projects.size() > MAX_RECENT_PROJECTS:
+		recent_projects.pop_back()
+	if last_project_dir == "":
+		last_project_dir = normalize_dir_path(str(reg.get("last_project_dir", "")))
 
-static func get_project_context_file_path(dir_path: String) -> String:
+func _save_shared_registry_meta(slug_to_touch: String = "", dir_to_touch: String = "") -> void:
+	var root_dir: String = get_contexts_root_dir()
+	if not DirAccess.dir_exists_absolute(root_dir):
+		if DirAccess.make_dir_recursive_absolute(root_dir) != OK:
+			return
+	var reg: Dictionary = _load_shared_registry()
+	if not reg.has("projects") or not (reg["projects"] is Dictionary):
+		reg["projects"] = {}
+	var projs: Dictionary = reg["projects"] as Dictionary
+	if slug_to_touch != "" and dir_to_touch != "":
+		var norm_d: String = normalize_dir_path(dir_to_touch)
+		projs[slug_to_touch] = {
+			"name": _extract_folder_name(norm_d),
+			"path": norm_d,
+			"suffix2": _extract_path_suffix2(norm_d),
+			"updated_at": Time.get_datetime_string_from_system()
+		}
+	reg["version"] = 2
+	reg["last_project_dir"] = last_project_dir
+	reg["recent_projects"] = recent_projects
+	reg["updated_at"] = Time.get_datetime_string_from_system()
+	var reg_path: String = root_dir.path_join(REGISTRY_FILE)
+	var f: FileAccess = FileAccess.open(reg_path, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(reg, "  "))
+		f.close()
+
+static func _extract_folder_name(norm_path: String) -> String:
+	var parts: PackedStringArray = norm_path.split("/", false)
+	return parts[parts.size() - 1] if parts.size() > 0 else norm_path
+
+static func _extract_path_suffix2(norm_path: String) -> String:
+	var parts: PackedStringArray = norm_path.split("/", false)
+	if parts.size() >= 2:
+		return (parts[parts.size() - 2] + "/" + parts[parts.size() - 1]).to_lower()
+	elif parts.size() == 1:
+		return parts[0].to_lower()
+	return ""
+
+static func _sanitize_slug_part(raw_name: String) -> String:
+	var out: String = ""
+	var low: String = raw_name.strip_edges().to_lower()
+	for i in range(low.length()):
+		var ch: String = low[i]
+		var code: int = ch.unicode_at(0)
+		var is_ok: bool = (code >= 97 and code <= 122) or (code >= 48 and code <= 57) or ch == "_" or ch == "-"
+		if is_ok:
+			out += ch
+		elif not out.ends_with("_") and out != "":
+			out += "_"
+	out = out.strip_edges().trim_prefix("_").trim_suffix("_")
+	if out.length() > 36:
+		out = out.substr(0, 36)
+	return out if out != "" else "project"
+
+static func _resolve_project_slug(dir_path: String) -> String:
+	var norm: String = normalize_dir_path(dir_path)
+	if norm == "":
+		return ""
+	var canon: String = _canonicalize_path(norm)
+	var canon_low: String = canon.to_lower()
+	var suf2: String = _extract_path_suffix2(norm)
+	var fname_low: String = _extract_folder_name(norm).to_lower()
+	var reg: Dictionary = _load_shared_registry()
+	var projs_v: Variant = reg.get("projects", {})
+	if projs_v is Dictionary:
+		var projs: Dictionary = projs_v as Dictionary
+		# 1) Точное совпадение пути
+		for slug_k in projs.keys():
+			var item_v: Variant = projs[slug_k]
+			if item_v is Dictionary:
+				var p_saved: String = _canonicalize_path(normalize_dir_path(str((item_v as Dictionary).get("path", "")))).to_lower()
+				if p_saved == canon_low:
+					return str(slug_k)
+		# 2) Совпадение по двум последним сегментам пути (например, одинаковая папка внутри OneDrive на разных ПК)
+		if suf2 != "":
+			for slug_k2 in projs.keys():
+				var item_v2: Variant = projs[slug_k2]
+				if item_v2 is Dictionary:
+					if str((item_v2 as Dictionary).get("suffix2", "")).to_lower() == suf2:
+						return str(slug_k2)
+		# 3) Уникальное совпадение по имени папки проекта (если такое имя в реестре ровно одно)
+		if fname_low != "":
+			var matched_slug: String = ""
+			var match_cnt: int = 0
+			for slug_k3 in projs.keys():
+				var item_v3: Variant = projs[slug_k3]
+				if item_v3 is Dictionary and str((item_v3 as Dictionary).get("name", "")).to_lower() == fname_low:
+					matched_slug = str(slug_k3)
+					match_cnt += 1
+			if match_cnt == 1 and matched_slug != "":
+				return matched_slug
+	var base_slug: String = _sanitize_slug_part(_extract_folder_name(norm))
+	var hash_part: String = canon_low.md5_text().substr(0, 8)
+	return "%s_%s" % [base_slug, hash_part]
+
+static func _get_legacy_project_context_path(dir_path: String) -> String:
 	var norm: String = normalize_dir_path(dir_path)
 	if norm == "":
 		return ""
 	return norm.path_join(PROJECT_META_DIR).path_join(PROJECT_CONTEXT_FILE)
 
+static func get_project_context_file_path(dir_path: String) -> String:
+	var slug: String = _resolve_project_slug(dir_path)
+	if slug == "":
+		return ""
+	return get_contexts_root_dir().path_join(slug).path_join(PROJECT_CONTEXT_FILE)
+
 static func has_saved_project_context(dir_path: String) -> bool:
 	var cp: String = get_project_context_file_path(dir_path)
-	return cp != "" and FileAccess.file_exists(cp)
+	if cp != "" and FileAccess.file_exists(cp):
+		return true
+	var leg: String = _get_legacy_project_context_path(dir_path)
+	return leg != "" and FileAccess.file_exists(leg)
 
 static func has_agents_md(dir_path: String) -> bool:
 	var norm: String = normalize_dir_path(dir_path)
@@ -212,17 +402,112 @@ static func has_agents_md(dir_path: String) -> bool:
 			return true
 	return false
 
+static func get_default_agents_template(project_name: String = "") -> String:
+	var title_name: String = project_name.strip_edges() if project_name.strip_edges() != "" else "Project"
+	var tpl: String = """# AGENTS.md — Инструкции для ИИ-агента (%s)
+
+Этот файл задаёт базовые правила разработки, безопасности и автоматизации релиза в проекте. Вы можете свободно дополнять его спецификой вашего стека и архитектуры.
+
+## 1. Границы песочницы и безопасность
+- Работай строго внутри корневой папки проекта и её подпапок.
+- **Никогда не храни в коде и скриптах личные данные, токены, API-ключи, пароли или приватные email.**
+- Для локальных параметров окружения используй некоммитируемые файлы (например, `.workspace.local.json`, `.env.local`) и обязательно добавляй их в `.gitignore`.
+- Перед изменением существующего файла сначала прочитай его (`project_read_file`), затем вноси аккуратные точечные правки (`project_edit_file`).
+
+## 2. Инженерные принципы
+- Поддерживай чистую модульную структуру, избегай дублирования и не ломай существующий рабочий функционал без необходимости.
+- Веди семантическое версионирование (`MAJOR.MINOR.PATCH`, например `0.1.0 -> 0.1.1`) и обновляй `CHANGELOG.md` при каждом значимом изменении.
+- Перед отправкой изменений в репозиторий обязательно проверяй сборку, синтаксис и линтер (если настроены в проекте).
+- Сообщай кратко и по делу: что изменено, чем проверено и какие шаги требуются от пользователя.
+
+## 3. Базовая схема скриптов воркспейса (Git / GitHub / CI)
+Если проект публикуется в Git / GitHub, поддерживай **два понятных скрипта** (PowerShell `.ps1` для Windows и/или Bash `.sh` для Linux/macOS — в зависимости от ОС):
+
+### Скрипт 1 — Настройка воркспейса (`scripts/setup_workspace.ps1` или `scripts/setup_workspace.sh`)
+Назначение: один раз (или при переносе на новое устройство) подготовить окружение без хардкода личных данных:
+1. Определить расположение Git-репозитория (учитывать случай, когда путь Git-репозитория отличается от рабочей папки проекта, и сохранять привязку в локальный `.workspace.local.json`).
+2. Проверить и при необходимости интерактивно настроить локальные `git config user.name` и `git config user.email` (например, `Your Name`, `you@example.com` — только локально, не в коде).
+3. Если используется GitHub — проверить `remote origin` (например, `https://github.com/your-org/your-repo.git`), доступность SSH/HTTPS или GitHub CLI (`gh auth status`), не записывая токены в файлы репозитория.
+4. Проверить наличие нужных инструментов сборки/линтера и убедиться, что локальные конфиги добавлены в `.gitignore`.
+
+### Скрипт 2 — Публикация правок / релиза (`scripts/push_release.ps1` или `scripts/push_release.sh`)
+Назначение: безопасно закоммитить и отправить изменения на удалённый сервер / CI-сборку одной командой:
+1. Прочитать локальные настройки из `.workspace.local.json` (включая путь к Git-репозиторию, если он вынесен отдельно).
+2. Запустить локальную проверку (сборка / тесты / линтер) и прервать публикацию при ошибке.
+3. Показать краткий `git status` / `git diff --stat`, сформировать понятный коммит (Conventional Commits: `feat:`, `fix:`, `chore:`).
+4. При релизе новой версии — создать аннотированный тег `vX.Y.Z` и отправить ветку и тег (`git push` / `git push --tags`), чтобы удалённый CI (например, GitHub Actions) собрал артефакты.
+
+## 4. Дополнительная документация проекта
+Если в проекте есть дополнительные `.md`-файлы с архитектурой, спецификациями или правилами стиля — ссылайся на них из этого файла (например, `docs/ARCHITECTURE.md`), и агент будет автоматически подгружать их в контекст.
+""" % title_name
+	return tpl
+
+func ensure_default_agents_md() -> Dictionary:
+	if not is_active or active_project_dir == "":
+		return {"ok": false, "created": false}
+	if has_agents_md(active_project_dir):
+		return {"ok": true, "created": false}
+	var target: String = active_project_dir.path_join("AGENTS.md")
+	var f: FileAccess = FileAccess.open(target, FileAccess.WRITE)
+	if f == null:
+		return {"ok": false, "created": false, "error": "Не удалось создать AGENTS.md"}
+	f.store_string(get_default_agents_template(get_active_project_name()))
+	f.close()
+	return {"ok": true, "created": true, "path": target}
+
+func overwrite_agents_md_with_default() -> Dictionary:
+	if not is_active or active_project_dir == "":
+		return {"ok": false, "error": "Режим «Ведение проекта» не активен."}
+	var target: String = active_project_dir.path_join("AGENTS.md")
+	var f: FileAccess = FileAccess.open(target, FileAccess.WRITE)
+	if f == null:
+		return {"ok": false, "error": "Не удалось записать AGENTS.md"}
+	f.store_string(get_default_agents_template(get_active_project_name()))
+	f.close()
+	refresh_agents_docs_index()
+	return {"ok": true, "path": target}
+
+func build_agents_merge_user_prompt() -> String:
+	var existing_name: String = "AGENTS.md"
+	var existing_txt: String = ""
+	for cand in ["AGENTS.md", "agents.md", "CLAUDE.md"]:
+		var r: Dictionary = resolve_safe_path(cand)
+		if bool(r.get("ok", false)) and FileAccess.file_exists(str(r["abs_path"])):
+			existing_name = str(r["rel_path"])
+			existing_txt = _read_text_file_safe(str(r["abs_path"]), 16000)
+			break
+	var default_tpl: String = get_default_agents_template(get_active_project_name())
+	if existing_txt.strip_edges() == "":
+		return "Создай файл `AGENTS.md` в корне проекта с базовыми принципами работы, используя этот шаблон:\n\n" + default_tpl
+	return """Обнови файл `%s` в корне проекта: аккуратно объедини (смержи) существующие пользовательские инструкции проекта с базовыми рекомендуемыми принципами работы ниже.
+
+Требования к объединению:
+1. Полностью сохрани все специфичные правила, архитектуру, команды и предпочтения пользователя из текущего `%s`.
+2. Добавь недостающие разделы из базового шаблона (безопасность песочницы, запрет хранения секретов/личных данных в коде, двухскриптовую схему воркспейса setup_workspace + push_release, семантическое версионирование и проверку перед пушем), избегая дублирования.
+3. Запиши итоговый файл через инструмент `project_write_file` (в `AGENTS.md`) и кратко сообщи, что было добавлено и объединено.
+
+=== ТЕКУЩИЙ %s ===
+%s
+
+=== БАЗОВЫЙ РЕКОМЕНДУЕМЫЙ ШАБЛОН ===
+%s""" % [existing_name, existing_name, existing_name, existing_txt, default_tpl]
+
 func save_project_context(chat_log: Array, chat_tokens: int, chat_context_tokens: int) -> bool:
 	if not is_active or active_project_dir == "":
 		return false
-	var meta_dir: String = active_project_dir.path_join(PROJECT_META_DIR)
-	if not DirAccess.dir_exists_absolute(meta_dir):
-		var derr: int = DirAccess.make_dir_recursive_absolute(meta_dir)
+	var slug: String = _resolve_project_slug(active_project_dir)
+	if slug == "":
+		return false
+	var ctx_dir: String = get_contexts_root_dir().path_join(slug)
+	if not DirAccess.dir_exists_absolute(ctx_dir):
+		var derr: int = DirAccess.make_dir_recursive_absolute(ctx_dir)
 		if derr != OK:
 			return false
-	var ctx_path: String = meta_dir.path_join(PROJECT_CONTEXT_FILE)
+	var ctx_path: String = ctx_dir.path_join(PROJECT_CONTEXT_FILE)
 	var payload: Dictionary = {
-		"version": 1,
+		"version": 2,
+		"project_slug": slug,
+		"project_name": get_active_project_name(),
 		"project_dir": active_project_dir,
 		"saved_at": Time.get_datetime_string_from_system(),
 		"chat_story_log": chat_log,
@@ -234,12 +519,18 @@ func save_project_context(chat_log: Array, chat_tokens: int, chat_context_tokens
 		return false
 	f.store_string(JSON.stringify(payload, "  "))
 	f.close()
+	_save_shared_registry_meta(slug, active_project_dir)
 	return true
 
 func load_project_context(dir_path: String) -> Dictionary:
 	var ctx_path: String = get_project_context_file_path(dir_path)
 	if ctx_path == "" or not FileAccess.file_exists(ctx_path):
-		return {}
+		# Миграция из старого формата v0.7.0 (<PROJECT>/.mwai_project/chat_context.json)
+		var leg_path: String = _get_legacy_project_context_path(dir_path)
+		if leg_path != "" and FileAccess.file_exists(leg_path):
+			ctx_path = leg_path
+		else:
+			return {}
 	var f: FileAccess = FileAccess.open(ctx_path, FileAccess.READ)
 	if f == null:
 		return {}

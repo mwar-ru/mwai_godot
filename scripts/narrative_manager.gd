@@ -216,7 +216,12 @@ static func build_entry_full_context(e: Dictionary, is_user_msg: bool) -> String
 		var st_tot: int = int(st.get("total_tokens", st_cont + st_th))
 		var st_tm: float = float(st.get("total_time", st.get("content_time", 0.0)))
 		var tok_s: String = "%d tok (ответ %d + мысли %d)" % [st_tot, st_cont, st_th] if st_th > 0 else "%d tok" % st_tot
-		parts.append("Модель: %s%s | %.1fs | %s" % [saved_model, addr_p, st_tm, tok_s])
+		var st_tps: float = float(st.get("tok_per_sec", 0.0))
+		var st_gen_t: float = float(st.get("gen_time", 0.0))
+		if st_tps <= 0.05 and st_gen_t > 0.05 and st_tot > 0:
+			st_tps = float(st_tot) / st_gen_t
+		var tps_p: String = (" · %.1f tok/s" % st_tps) if st_tps > 0.05 else ""
+		parts.append("Модель: %s%s | %.1fs | %s%s" % [saved_model, addr_p, st_tm, tok_s, tps_p])
 
 	var mcp_calls_var: Variant = e.get("mcp_calls", [])
 	if mcp_calls_var is Array and (mcp_calls_var as Array).size() > 0:
@@ -480,6 +485,68 @@ static func _make_bottom_collapse_btn(label_txt: String, font_size: int, on_coll
 	btn.pressed.connect(on_collapse)
 	return btn
 
+static func _build_line_numbers_bbcode(line_cnt: int) -> String:
+	var n: int = maxi(1, line_cnt)
+	var arr: PackedStringArray = PackedStringArray()
+	arr.resize(n)
+	for i in range(n):
+		arr[i] = str(i + 1)
+	return "[right][code]" + "\n".join(arr) + "[/code][/right]"
+
+static func _update_gutter_numbers(gutter: RichTextLabel, line_cnt: int, code_fs: int) -> void:
+	if gutter == null or not is_instance_valid(gutter):
+		return
+	var n: int = maxi(1, line_cnt)
+	var digits: int = maxi(2, str(n).length())
+	gutter.custom_minimum_size = Vector2(float(digits) * float(code_fs) * 0.68 + 10.0, 0.0)
+	gutter.text = _build_line_numbers_bbcode(n)
+
+static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: int, dark: bool, pal: Dictionary) -> Dictionary:
+	var code_row: HBoxContainer = HBoxContainer.new()
+	code_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	code_row.add_theme_constant_override("separation", 8)
+
+	var gutter: RichTextLabel = RichTextLabel.new()
+	gutter.bbcode_enabled = true
+	gutter.fit_content = true
+	gutter.scroll_active = false
+	gutter.selection_enabled = false
+	gutter.context_menu_enabled = false
+	gutter.autowrap_mode = TextServer.AUTOWRAP_OFF
+	gutter.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	gutter.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	gutter.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	gutter.add_theme_font_size_override("normal_font_size", code_fs)
+	gutter.add_theme_font_size_override("mono_font_size", code_fs)
+	var muted_c: Color = pal["text_muted"]
+	gutter.add_theme_color_override("default_color", Color(muted_c.r, muted_c.g, muted_c.b, 0.68 if dark else 0.78))
+	_update_gutter_numbers(gutter, line_cnt, code_fs)
+	code_row.add_child(gutter)
+
+	var sep: ColorRect = ColorRect.new()
+	sep.custom_minimum_size = Vector2(1.0, 0.0)
+	sep.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sep.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var b_col: Color = pal["border"]
+	sep.color = Color(b_col.r, b_col.g, b_col.b, 0.55)
+	code_row.add_child(sep)
+
+	var code_scroll: ScrollContainer = ScrollContainer.new()
+	code_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	code_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	code_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	code_scroll.follow_focus = false
+	code_scroll.mouse_filter = Control.MOUSE_FILTER_PASS
+	code_row.add_child(code_scroll)
+
+	var code_rtl: RichTextLabel = _make_rich_label(code_bb, code_fs)
+	code_rtl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	code_rtl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	code_rtl.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	code_scroll.add_child(code_rtl)
+
+	return {"root": code_row, "gutter": gutter, "code_rtl": code_rtl, "code_scroll": code_scroll, "code_fs": code_fs}
+
 static func _create_code_block_panel(code_text: String, lang: String, font_size: int, on_copy_text: Callable, linkify_text: bool = false) -> PanelContainer:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
@@ -553,10 +620,16 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 	body_wrap.add_theme_constant_override("separation", 6)
 	box.add_child(body_wrap)
 
-	var body_bb: String = CommonStyle.linkify_user_bbcode(code_text) if linkify_text else ("[code]" + CommonStyle.highlight_code_bbcode(code_text, lang) + "[/code]")
-	var code_rtl: RichTextLabel = _make_rich_label(body_bb, max(12, font_size - 1))
-	code_rtl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if linkify_text else TextServer.AUTOWRAP_ARBITRARY
-	body_wrap.add_child(code_rtl)
+	if linkify_text:
+		var body_bb: String = CommonStyle.linkify_user_bbcode(code_text)
+		var code_rtl: RichTextLabel = _make_rich_label(body_bb, maxi(12, font_size - 1))
+		code_rtl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		body_wrap.add_child(code_rtl)
+	else:
+		var code_fs: int = ThemeManager.get_code_font_size(font_size)
+		var code_bb: String = "[code]" + CommonStyle.highlight_code_bbcode(code_text, lang) + "[/code]"
+		var cv: Dictionary = _build_numbered_code_view(code_bb, line_cnt, code_fs, dark, pal)
+		body_wrap.add_child(cv["root"] as Control)
 
 	var st_box: Dictionary = {"open": true}
 	var do_toggle: Callable = func():
@@ -1132,9 +1205,15 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			var st_time: float = float(st.get("total_time", st.get("content_time", 0.0)))
 			var st_steps: int = int(st.get("agent_steps", 1))
 			var tok_short: String = "%d tok (%d+%d)" % [st_tot, st_cont, st_th] if st_th > 0 else "%d tok" % st_tot
+			var st_tps: float = float(st.get("tok_per_sec", 0.0))
+			var st_gen_t: float = float(st.get("gen_time", 0.0))
+			if st_tps <= 0.05 and st_gen_t > 0.05 and st_tot > 0:
+				st_tps = float(st_tot) / st_gen_t
+			var tps_part: String = (" · %.1f tok/s" % st_tps) if st_tps > 0.05 else ""
 			var step_part: String = (" · %d ш." % st_steps) if st_steps > 1 else ""
-			stats_seg = "%.1fs · %s%s" % [st_time, tok_short, step_part]
-			stats_tip = "Время: %.1fs | Токены: %d%s" % [st_time, st_tot, (" (ответ %d + мысли %d)" % [st_cont, st_th]) if st_th > 0 else ""]
+			stats_seg = "%.1fs · %s%s%s" % [st_time, tok_short, tps_part, step_part]
+			var tps_tip: String = (" | Скорость: %.1f tok/s" % st_tps) if st_tps > 0.05 else ""
+			stats_tip = "Время: %.1fs | Токены: %d%s%s" % [st_time, st_tot, (" (ответ %d + мысли %d)" % [st_cont, st_th]) if st_th > 0 else "", tps_tip]
 		elif model_seg == "" and str(e.get("meta", "")) != "":
 			fallback_meta = str(e.get("meta", ""))
 
@@ -2172,11 +2251,13 @@ static func _create_live_code_panel(lang: String, font_size: int) -> Dictionary:
 	body_wrap.add_theme_constant_override("separation", 6)
 	box.add_child(body_wrap)
 
-	var code_rtl: RichTextLabel = _make_rich_label("", max(12, font_size - 1))
-	code_rtl.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
-	body_wrap.add_child(code_rtl)
+	var code_fs: int = ThemeManager.get_code_font_size(font_size)
+	var cv: Dictionary = _build_numbered_code_view("", 1, code_fs, dark, pal)
+	var code_rtl: RichTextLabel = cv["code_rtl"] as RichTextLabel
+	var gutter: RichTextLabel = cv["gutter"] as RichTextLabel
+	body_wrap.add_child(cv["root"] as Control)
 
-	var st_live: Dictionary = {"open": true, "lines": 0}
+	var st_live: Dictionary = {"open": true, "lines": 1}
 	var toggle_live: Callable = func():
 		var next_o: bool = not bool(st_live.get("open", true))
 		st_live["open"] = next_o
@@ -2197,7 +2278,7 @@ static func _create_live_code_panel(lang: String, font_size: int) -> Dictionary:
 	})
 	return {
 		"panel": panel, "hdr": hdr, "toggle_btn": toggle_btn, "body_wrap": body_wrap,
-		"code_rtl": code_rtl, "copy_btn": copy_btn, "lang": lang, "lang_title": lang_title,
+		"code_rtl": code_rtl, "gutter": gutter, "code_fs": code_fs, "copy_btn": copy_btn, "lang": lang, "lang_title": lang_title,
 		"font_size": font_size, "st_live": st_live, "toggle_live": toggle_live
 	}
 
@@ -2210,6 +2291,9 @@ static func _finalize_live_code_panel(code_info: Dictionary, code_text: String, 
 	st_live["lines"] = line_cnt
 	if code_rtl != null and is_instance_valid(code_rtl):
 		code_rtl.text = "[code]" + CommonStyle.highlight_code_bbcode(code_text, lang) + "[/code]"
+	var gutter: RichTextLabel = code_info.get("gutter", null) as RichTextLabel
+	if gutter != null and is_instance_valid(gutter):
+		_update_gutter_numbers(gutter, line_cnt, int(code_info.get("code_fs", ThemeManager.get_code_font_size(int(code_info.get("font_size", 16))))))
 	var toggle_btn: Button = code_info.get("toggle_btn", null) as Button
 	if toggle_btn != null and is_instance_valid(toggle_btn):
 		var is_o: bool = bool(st_live.get("open", true))
@@ -2922,6 +3006,13 @@ static func update_live_stream_card(ui: Dictionary, raw_text: String, status_tex
 					c_rtl.append_text("[code]" + CommonStyle.escape_bbcode(d_code) + "[/code]")
 				else:
 					c_rtl.text = "[code]" + CommonStyle.escape_bbcode(tail) + "[/code]"
+			var live_lines: int = maxi(1, tail.count("\n") + 1)
+			var st_lv: Dictionary = c_info2.get("st_live", {}) as Dictionary
+			if live_lines != int(st_lv.get("lines", 1)):
+				st_lv["lines"] = live_lines
+				var g_rtl: RichTextLabel = c_info2.get("gutter", null) as RichTextLabel
+				if g_rtl != null and is_instance_valid(g_rtl):
+					_update_gutter_numbers(g_rtl, live_lines, int(c_info2.get("code_fs", ThemeManager.get_code_font_size(current_font_size))))
 			state["active_raw"] = tail
 	else:
 		var pending_fence: int = -1

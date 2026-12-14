@@ -171,8 +171,17 @@ func _build_shell() -> void:
 	_recent_vbox.add_theme_constant_override("separation", 6)
 	scroll.add_child(_recent_vbox)
 
+	var ctx_info: Label = Label.new()
+	ctx_info.text = "Хранилище контекстов: %s (можно изменить в Настройках)" % ProjectModeManager.get_contexts_root_dir()
+	ctx_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ctx_info.add_theme_font_size_override("font_size", maxi(10, CommonStyle.caption_font_size() - 1))
+	ctx_info.add_theme_color_override("font_color", pal["text_muted"])
+	root_v.add_child(ctx_info)
+
 func open_modal() -> void:
 	_is_closing = false
+	if project_manager != null:
+		project_manager.sync_from_shared_registry()
 	_build_shell()
 	if project_manager != null and _path_edit != null:
 		var init_p: String = project_manager.active_project_dir if project_manager.is_active else project_manager.get_target_default_or_last_dir()

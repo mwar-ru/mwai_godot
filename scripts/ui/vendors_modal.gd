@@ -275,6 +275,10 @@ func _run_deferred_content_fit(seq: int) -> void:
 	await get_tree().process_frame
 	if seq != _fit_seq or not visible or _is_closing or _opening_pending or not is_instance_valid(self):
 		return
+	_apply_modal_frame(true)
+	await get_tree().process_frame
+	if seq != _fit_seq or not visible or _is_closing or _opening_pending or not is_instance_valid(self):
+		return
 	if _is_any_option_popup_open():
 		return
 	_apply_modal_frame(true)
@@ -322,6 +326,7 @@ func _navigate_to_vendor(vid: String) -> void:
 	refresh_list()
 	if _scroll != null and is_instance_valid(_scroll):
 		_scroll.scroll_vertical = 0
+	_schedule_content_fit()
 
 func _navigate_to_list() -> void:
 	_selected_vendor_id = ""
@@ -330,6 +335,7 @@ func _navigate_to_list() -> void:
 	refresh_list()
 	if _scroll != null and is_instance_valid(_scroll):
 		_scroll.set_deferred("scroll_vertical", _list_scroll_pos)
+	_schedule_content_fit()
 
 func _is_narrow_layout() -> bool:
 	var vp: Vector2 = get_viewport_rect().size
@@ -374,14 +380,16 @@ func _apply_modal_frame(fit_content: bool = true) -> void:
 	var top_safe: float = float(CommonStyle.get_top_safe_inset_ui(self))
 	var is_narrow: bool = _is_narrow_layout()
 	var usable_h: float = maxf(160.0, vp.y - kb_h - top_safe)
-	var w: float = ModalsStyle.compute_modal_width(vp.x)
+	var w: float = minf(ModalsStyle.compute_modal_width(vp.x), maxf(240.0, vp.x - 12.0))
 	var max_h: float = ModalsStyle.compute_modal_max_height(usable_h, kb_h)
-	var h: float = max_h
-	if fit_content and false:
-		var _unused_h: float = _measure_desired_height(is_narrow)
-		h = clampf(_unused_h, minf(240.0, max_h), max_h)
 	_apply_panel_style(_panel, is_narrow)
 	_panel.custom_minimum_size = Vector2.ZERO
+	_panel.size.x = w
+	var h: float = max_h
+	if fit_content:
+		var desired_h: float = _measure_desired_height(is_narrow)
+		if desired_h > 1.0:
+			h = clampf(desired_h, minf(220.0, max_h), max_h)
 	_panel.anchor_left = 0.0
 	_panel.anchor_top = 0.0
 	_panel.anchor_right = 0.0
@@ -533,7 +541,10 @@ func _populate_vendor_favorites(vid: String, v_url: String, is_active: bool, fav
 		chip.add_theme_constant_override("separation", 2)
 
 		var m_btn: Button = Button.new()
-		m_btn.text = "★ " + ("🆓 " if VendorManager.is_free_model_by_id(vid, v_url, m_name) else "") + m_name
+		var disp_m: String = m_name
+		if _is_narrow_layout() and disp_m.length() > 26:
+			disp_m = disp_m.substr(0, 24) + "…"
+		m_btn.text = "★ " + ("🆓 " if VendorManager.is_free_model_by_id(vid, v_url, m_name) else "") + disp_m
 		m_btn.custom_minimum_size = Vector2(0, 28)
 		m_btn.tooltip_text = "Выбрать модель " + m_name
 		if is_active and m_name == vendor_manager.active_model:
@@ -801,6 +812,8 @@ func _build_vendors_list_view(pal: Dictionary, _is_narrow: bool) -> void:
 	var restore_btn: Button = Button.new()
 	restore_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	restore_btn.custom_minimum_size = Vector2(0, 38)
+	restore_btn.clip_text = true
+	restore_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	if missing_cnt > 0:
 		restore_btn.text = "Вернуть стандартных провайдеров (+%d)" % missing_cnt
 		restore_btn.tooltip_text = "Восстановить удалённые преднастроенные провайдеры без перезаписи существующих"
@@ -832,6 +845,7 @@ func _build_vendor_detail_view(v_dict: Dictionary, pal: Dictionary, is_narrow: b
 
 	var en_cb: CheckBox = CheckBox.new()
 	en_cb.text = "Включён в списке моделей"
+	en_cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	en_cb.button_pressed = bool(v_dict.get("enabled", false))
 	en_cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	en_cb.toggled.connect(func(pressed: bool):
@@ -938,7 +952,8 @@ func _build_vendor_detail_view(v_dict: Dictionary, pal: Dictionary, is_narrow: b
 		l_toggle.flat = true
 		l_toggle.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		l_toggle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		l_toggle.text = "Подсказка: настройка metadata (контекст и размышления в llama-swap / llama.cpp)"
+		l_toggle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l_toggle.text = "Подсказка: metadata (контекст и размышления)" if is_narrow else "Подсказка: настройка metadata (контекст и размышления в llama-swap / llama.cpp)"
 		l_toggle.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 		l_toggle.add_theme_color_override("font_color", pal["accent"])
 		IconManager.apply_button_icon(l_toggle, "chevron_down", 14, pal["accent"])
@@ -969,6 +984,7 @@ func _build_vendor_detail_view(v_dict: Dictionary, pal: Dictionary, is_narrow: b
 		var l_desc: Label = Label.new()
 		l_desc.text = "Укажите в конфиге llama-swap стандартные поля metadata — клиент прочитает их из /v1/models при нажатии «Обновить модели» и автоматически зафиксирует режим размышлений и окно контекста:"
 		l_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l_desc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		l_desc.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 		l_desc.add_theme_color_override("font_color", pal["text_muted"])
 		l_body.add_child(l_desc)
@@ -976,9 +992,10 @@ func _build_vendor_detail_view(v_dict: Dictionary, pal: Dictionary, is_narrow: b
 		var l_code: TextEdit = TextEdit.new()
 		l_code.text = yaml_example
 		l_code.editable = false
-		l_code.wrap_mode = TextEdit.LINE_WRAPPING_NONE
+		l_code.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY if is_narrow else TextEdit.LINE_WRAPPING_NONE
 		l_code.scroll_fit_content_height = true
-		l_code.custom_minimum_size = Vector2(0, 150)
+		l_code.scroll_fit_content_width = false
+		l_code.custom_minimum_size = Vector2(0, 140)
 		l_code.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		l_code.add_theme_font_size_override("font_size", maxi(11, CommonStyle.caption_font_size() - 1))
 		l_body.add_child(l_code)
@@ -996,6 +1013,7 @@ func _build_vendor_detail_view(v_dict: Dictionary, pal: Dictionary, is_narrow: b
 		l_toggle.pressed.connect(func():
 			l_body.visible = not l_body.visible
 			IconManager.apply_button_icon(l_toggle, "chevron_up" if l_body.visible else "chevron_down", 14, pal["accent"])
+			_schedule_content_fit()
 		)
 
 		lv.add_child(l_body)
@@ -1165,6 +1183,7 @@ func _build_vendor_detail_view(v_dict: Dictionary, pal: Dictionary, is_narrow: b
 	mv.add_child(_make_field_caption("Доступные модели (%d)" % models_arr.size(), pal))
 
 	var favs_host: VBoxContainer = VBoxContainer.new()
+	favs_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	favs_host.add_theme_constant_override("separation", 5)
 
 	var dropdown_panel: PanelContainer = PanelContainer.new()

@@ -63,11 +63,13 @@ var _sticky_target_meta: Dictionary = {}
 var _sticky_last_kind: String = ""
 var _sticky_copied_until_ms: int = 0
 
-# Плавающие кнопки навигации по ленте (вверх к началу сообщения / вниз + возобновление автопрокрутки)
-var _nav_box: VBoxContainer = null
-var _btn_jump_up: Button = null
-var _btn_jump_down: Button = null
+# Плавающие кнопки навигации по ленте (фиксированные: вверх/вниз по сообщениям справа сверху, в конец + автопрокрутка справа снизу)
+var _btn_step_up: Button = null
+var _btn_step_down: Button = null
+var _btn_jump_bottom: Button = null
 var _nav_scroll_tween: Tween = null
+var _nav_suppress_thumb: bool = false
+var _suppress_thumb_until_ms: int = 0
 
 const TOUCH_DEADZONE_PX: float = 10.0
 const INERTIA_FRICTION: float = 6.5
@@ -254,7 +256,7 @@ func _deselect_control(ctrl: Control) -> void:
 func _find_selectable_text_control(node: Node, pos: Vector2) -> Control:
 	if node == null or not is_instance_valid(node):
 		return null
-	if node == _sel_menu_bar or node == _thumb_handle or node == _mmb_indicator or node == _sticky_bar or node == _nav_box:
+	if node == _sel_menu_bar or node == _thumb_handle or node == _mmb_indicator or node == _sticky_bar or node == _btn_step_up or node == _btn_step_down or node == _btn_jump_bottom:
 		return null
 	if node is CanvasItem and not (node as CanvasItem).visible:
 		return null
@@ -639,10 +641,14 @@ func _set_target_scroll_ratio(target: Control, ratio: float) -> void:
 func _on_scrollbar_value_changed(_val: float, target: Control) -> void:
 	if target == null or not is_instance_valid(target) or not _is_scrollable(target):
 		return
+	if target == ui.get("messages_scroll", null) and (_nav_suppress_thumb or Time.get_ticks_msec() < _suppress_thumb_until_ms):
+		return
 	_show_thumb_for(target)
 
 func _show_thumb_for(target: Control) -> void:
 	if _thumb_handle == null or target == null or not is_instance_valid(target) or not _is_scrollable(target):
+		return
+	if not _thumb_dragging and target == ui.get("messages_scroll", null) and (_nav_suppress_thumb or Time.get_ticks_msec() < _suppress_thumb_until_ms):
 		return
 	_thumb_target = target
 	_thumb_visible_timer = THUMB_IDLE_HIDE_SEC
@@ -662,16 +668,19 @@ func _sync_thumb_position() -> void:
 	var vp: Vector2 = host.get_viewport_rect().size
 	var top_inset_pad: float = 6.0
 	var bot_inset_pad: float = 6.0
+	var right_reserve: float = 4.0
 	if _thumb_target == ui.get("messages_scroll", null):
 		if ui.has("feed_top_spacer") and ui["feed_top_spacer"] is Control:
 			top_inset_pad = maxf(6.0, (ui["feed_top_spacer"] as Control).custom_minimum_size.y + 4.0)
 		if ui.has("feed_bottom_spacer") and ui["feed_bottom_spacer"] is Control:
 			bot_inset_pad = maxf(6.0, (ui["feed_bottom_spacer"] as Control).custom_minimum_size.y + 4.0)
+		# В ленте ярлычок всегда располагается левее фиксированных кнопок навигации, чтобы они не скакали
+		right_reserve = _get_feed_nav_btn_size() + _get_feed_nav_right_pad() + 8.0
 	var thumb_h: float = minf(THUMB_HEIGHT, maxf(30.0, rect.size.y * 0.42))
 	var track_top: float = rect.position.y + top_inset_pad
 	var track_bottom: float = maxf(track_top + 1.0, rect.position.y + rect.size.y - thumb_h - bot_inset_pad)
 	var ty: float = lerpf(track_top, track_bottom, ratio)
-	var tx: float = clampf(rect.position.x + rect.size.x - THUMB_WIDTH - 4.0, 4.0, maxf(4.0, vp.x - THUMB_WIDTH - 4.0))
+	var tx: float = clampf(rect.position.x + rect.size.x - THUMB_WIDTH - right_reserve, 4.0, maxf(4.0, vp.x - THUMB_WIDTH - 4.0))
 	_thumb_handle.position = Vector2(tx, clampf(ty, 4.0, maxf(4.0, vp.y - thumb_h - 4.0)))
 	_thumb_handle.size = Vector2(THUMB_WIDTH, thumb_h)
 
@@ -864,8 +873,11 @@ func _input(event: InputEvent) -> void:
 		if te.pressed:
 			if _sticky_bar != null and _sticky_bar.visible and _sticky_bar.get_global_rect().grow(4.0).has_point(te.position):
 				return
-			if _nav_box != null and _nav_box.visible and _nav_box.get_global_rect().grow(4.0).has_point(te.position):
-				return
+			for nb in [_btn_step_up, _btn_step_down, _btn_jump_bottom]:
+				if nb != null and nb.visible and nb.get_global_rect().grow(4.0).has_point(te.position):
+					return
+			_nav_suppress_thumb = false
+			_suppress_thumb_until_ms = 0
 			_cancel_nav_scroll_tween()
 			if not _touch_active:
 				_touch_velocity_y = 0.0
@@ -933,6 +945,8 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
 		if mb.pressed and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
+			_nav_suppress_thumb = false
+			_suppress_thumb_until_ms = 0
 			_cancel_nav_scroll_tween()
 			var wheel_sc: Control = _find_scroll_under_pos(host, mb.position)
 			if wheel_sc != null:
@@ -1308,13 +1322,10 @@ func _update_sticky_header() -> void:
 	if _sticky_collapse_btn != null:
 		_sticky_collapse_btn.text = "▲" if is_compact else "▲ Свернуть"
 
-	var right_margin: float = 16.0
-	if ui.has("feed_vscrollbar") and ui["feed_vscrollbar"] is Control and is_instance_valid(ui["feed_vscrollbar"]):
-		if (ui["feed_vscrollbar"] as Control).visible:
-			right_margin = 18.0
-	var bar_x: float = clampf(br.position.x, sc_r.position.x + 6.0, sc_r.end.x - 140.0)
-	var max_w: float = maxf(140.0, sc_r.end.x - right_margin - bar_x)
-	var bar_w: float = clampf(br.size.x, minf(220.0, max_w), max_w)
+	var right_margin: float = _get_feed_nav_btn_size() + _get_feed_nav_right_pad() + 8.0
+	var bar_x: float = clampf(br.position.x, sc_r.position.x + 6.0, sc_r.end.x - right_margin - 120.0)
+	var max_w: float = maxf(120.0, sc_r.end.x - right_margin - bar_x)
+	var bar_w: float = clampf(br.size.x, minf(200.0, max_w), max_w)
 	var bar_h: float = maxf(32.0, _sticky_bar.get_combined_minimum_size().y)
 	var bar_y: float = minf(top_y, br.end.y - bar_h)
 
@@ -1367,41 +1378,40 @@ func _on_sticky_collapse_pressed() -> void:
 			sc.scroll_vertical = int(roundf(clampf(restore_v, 0.0, max_sc)))
 		apply_restore.call_deferred()
 
-func _setup_feed_nav_buttons() -> void:
-	if host == null or _nav_box != null:
-		return
-	_nav_box = VBoxContainer.new()
-	_nav_box.visible = false
-	_nav_box.top_level = true
-	_nav_box.z_index = 46
-	_nav_box.mouse_filter = Control.MOUSE_FILTER_PASS
-	_nav_box.add_theme_constant_override("separation", 6)
-
+func _get_feed_nav_btn_size() -> float:
 	var is_touch: bool = (DisplayServer.is_touchscreen_available() or OS.has_feature("android") or OS.has_feature("ios"))
-	var sz: float = 40.0 if is_touch else 34.0
+	return 40.0 if is_touch else 34.0
 
-	_btn_jump_up = Button.new()
-	_btn_jump_up.custom_minimum_size = Vector2(sz, sz)
-	_btn_jump_up.focus_mode = Control.FOCUS_NONE
-	_btn_jump_up.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	_btn_jump_up.tooltip_text = "К началу сообщения / выше"
-	_btn_jump_up.pressed.connect(_on_jump_up_pressed)
-	_nav_box.add_child(_btn_jump_up)
+func _get_feed_nav_right_pad() -> float:
+	if ui.has("feed_vscrollbar") and ui["feed_vscrollbar"] is Control and is_instance_valid(ui["feed_vscrollbar"]):
+		if (ui["feed_vscrollbar"] as Control).visible:
+			return 16.0
+	return 12.0
 
-	_btn_jump_down = Button.new()
-	_btn_jump_down.custom_minimum_size = Vector2(sz, sz)
-	_btn_jump_down.focus_mode = Control.FOCUS_NONE
-	_btn_jump_down.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	_btn_jump_down.tooltip_text = "Вниз к последнему сообщению и автопрокрутке"
-	_btn_jump_down.pressed.connect(_on_jump_down_pressed)
-	_nav_box.add_child(_btn_jump_down)
+func _make_feed_nav_button(tooltip: String, cb: Callable) -> Button:
+	var sz: float = _get_feed_nav_btn_size()
+	var b: Button = Button.new()
+	b.visible = false
+	b.top_level = true
+	b.z_index = 46
+	b.custom_minimum_size = Vector2(sz, sz)
+	b.size = Vector2(sz, sz)
+	b.focus_mode = Control.FOCUS_NONE
+	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	b.tooltip_text = tooltip
+	b.pressed.connect(cb)
+	host.add_child(b)
+	return b
 
-	host.add_child(_nav_box)
+func _setup_feed_nav_buttons() -> void:
+	if host == null or _btn_step_up != null:
+		return
+	_btn_step_up = _make_feed_nav_button("К началу сообщения / выше", _on_step_up_pressed)
+	_btn_step_down = _make_feed_nav_button("К концу сообщения / ниже", _on_step_down_pressed)
+	_btn_jump_bottom = _make_feed_nav_button("Вниз к последнему сообщению и автопрокрутке", _on_jump_bottom_pressed)
 	_apply_feed_nav_style()
 
 func _apply_feed_nav_style() -> void:
-	if _nav_box == null or not is_instance_valid(_nav_box):
-		return
 	var pal: Dictionary = ThemeManager.get_palette()
 	var is_dark: bool = ThemeManager.is_dark()
 	var accent: Color = pal["accent"]
@@ -1416,79 +1426,94 @@ func _apply_feed_nav_style() -> void:
 	sb_h.shadow_offset = Vector2(0, 2)
 
 	var icon_sz: int = 18 if (DisplayServer.is_touchscreen_available() or OS.has_feature("android") or OS.has_feature("ios")) else 16
-	if _btn_jump_up != null:
-		_btn_jump_up.text = ""
-		_btn_jump_up.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		IconManager.apply_button_icon(_btn_jump_up, "chevron_up", icon_sz, pal["text"])
-		_btn_jump_up.add_theme_stylebox_override("normal", sb_n)
-		_btn_jump_up.add_theme_stylebox_override("hover", sb_h)
-		_btn_jump_up.add_theme_stylebox_override("pressed", sb_h)
-	if _btn_jump_down != null:
-		_btn_jump_down.text = ""
-		_btn_jump_down.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		IconManager.apply_button_icon(_btn_jump_down, "chevron_down", icon_sz, accent)
-		_btn_jump_down.add_theme_stylebox_override("normal", sb_n)
-		_btn_jump_down.add_theme_stylebox_override("hover", sb_h)
-		_btn_jump_down.add_theme_stylebox_override("pressed", sb_h)
+	var specs: Array = [
+		[_btn_step_up, "chevron_up", pal["text"]],
+		[_btn_step_down, "chevron_down", pal["text"]],
+		[_btn_jump_bottom, "chevrons_down", accent]
+	]
+	for sp in specs:
+		var btn: Button = sp[0] as Button
+		if btn == null or not is_instance_valid(btn):
+			continue
+		btn.text = ""
+		btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		IconManager.apply_button_icon(btn, str(sp[1]), icon_sz, sp[2] as Color)
+		btn.add_theme_stylebox_override("normal", sb_n)
+		btn.add_theme_stylebox_override("hover", sb_h)
+		btn.add_theme_stylebox_override("pressed", sb_h)
+
+func _hide_all_feed_nav_buttons() -> void:
+	for b in [_btn_step_up, _btn_step_down, _btn_jump_bottom]:
+		if b != null and is_instance_valid(b):
+			b.visible = false
 
 func _update_feed_nav_buttons() -> void:
-	if _nav_box == null or not is_instance_valid(_nav_box):
+	if _btn_step_up == null or not is_instance_valid(_btn_step_up):
 		return
 	var sc: ScrollContainer = _get_feed_scroll_container()
 	if sc == null:
-		_nav_box.visible = false
+		_hide_all_feed_nav_buttons()
 		return
 	var max_sc: float = NarrativeManager.get_max_scroll(sc)
 	if max_sc < 48.0:
-		_nav_box.visible = false
+		_hide_all_feed_nav_buttons()
 		return
+	var bounds: Vector2 = _get_feed_viewport_bounds(sc)
+	var top_y: float = bounds.x
+	var bottom_y: float = bounds.y
+	var sz: float = _get_feed_nav_btn_size()
+	if bottom_y - top_y < sz + 24.0:
+		_hide_all_feed_nav_buttons()
+		return
+
 	var cur_v: float = float(sc.scroll_vertical)
 	var show_up: bool = cur_v > 18.0
 	var show_down: bool = (max_sc - cur_v) > 28.0
-	if _btn_jump_up != null:
-		_btn_jump_up.visible = show_up
-	if _btn_jump_down != null:
-		_btn_jump_down.visible = show_down
-	if not show_up and not show_down:
-		_nav_box.visible = false
-		return
-
-	var bounds: Vector2 = _get_feed_viewport_bounds(sc)
-	var bottom_y: float = bounds.y
-	var top_y: float = bounds.x
-	if bottom_y - top_y < 70.0:
-		_nav_box.visible = false
-		return
 
 	var sc_r: Rect2 = sc.get_global_rect()
-	var box_sz: Vector2 = _nav_box.get_combined_minimum_size()
-	var right_pad: float = 12.0
-	if ui.has("feed_vscrollbar") and ui["feed_vscrollbar"] is Control and is_instance_valid(ui["feed_vscrollbar"]):
-		if (ui["feed_vscrollbar"] as Control).visible:
-			right_pad = 16.0
-	if _thumb_handle != null and _thumb_handle.visible and _thumb_target == sc:
-		right_pad = maxf(right_pad, THUMB_WIDTH + 14.0)
+	var right_pad: float = _get_feed_nav_right_pad()
+	var fixed_x: float = roundf(maxf(sc_r.position.x + 8.0, sc_r.end.x - sz - right_pad))
 
-	var nx: float = maxf(sc_r.position.x + 8.0, sc_r.end.x - box_sz.x - right_pad)
-	var ny: float = maxf(top_y + 4.0, bottom_y - box_sz.y - 6.0)
-	_nav_box.position = Vector2(roundf(nx), roundf(ny))
-	_nav_box.size = box_sz
-	_nav_box.visible = true
+	# Фиксированные координаты всех 3 кнопок (не смещаются при появлении ярлычка или скрытии соседней кнопки)
+	var up_y: float = roundf(top_y + 6.0)
+	var step_down_y: float = roundf(up_y + sz + 6.0)
+	var bottom_btn_y: float = roundf(bottom_y - sz - 6.0)
+	var can_fit_step_down: bool = (step_down_y + sz + 8.0 <= bottom_btn_y)
+
+	_btn_step_up.position = Vector2(fixed_x, up_y)
+	_btn_step_up.size = Vector2(sz, sz)
+	_btn_step_up.visible = show_up
+
+	if _btn_step_down != null and is_instance_valid(_btn_step_down):
+		_btn_step_down.position = Vector2(fixed_x, step_down_y)
+		_btn_step_down.size = Vector2(sz, sz)
+		_btn_step_down.visible = show_down and can_fit_step_down
+
+	if _btn_jump_bottom != null and is_instance_valid(_btn_jump_bottom):
+		_btn_jump_bottom.position = Vector2(fixed_x, bottom_btn_y)
+		_btn_jump_bottom.size = Vector2(sz, sz)
+		_btn_jump_bottom.visible = show_down
 
 func _mark_user_scrolled_up() -> void:
 	ui["_user_scrolling_until_ms"] = Time.get_ticks_msec() + 1200
 	if ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
 		(ui["_live_stream_state"] as Dictionary)["auto_scroll"] = false
 
-func _animate_feed_scroll_to(sc: ScrollContainer, target_v: float, on_done: Callable = Callable()) -> void:
+func _animate_feed_scroll_to(sc: ScrollContainer, target_v: float, on_done: Callable = Callable(), suppress_thumb: bool = false) -> void:
 	_cancel_nav_scroll_tween()
 	_inertia_target = null
 	_touch_velocity_y = 0.0
 	if sc == null or not is_instance_valid(sc):
 		return
+	if suppress_thumb:
+		_nav_suppress_thumb = true
+		_suppress_thumb_until_ms = Time.get_ticks_msec() + 420
 	var start_v: float = float(sc.scroll_vertical)
 	if absf(target_v - start_v) < 3.0:
 		sc.scroll_vertical = int(roundf(target_v))
+		if suppress_thumb:
+			_nav_suppress_thumb = false
+			_suppress_thumb_until_ms = Time.get_ticks_msec() + 160
 		if on_done.is_valid():
 			on_done.call()
 		return
@@ -1496,10 +1521,15 @@ func _animate_feed_scroll_to(sc: ScrollContainer, target_v: float, on_done: Call
 	_nav_scroll_tween.set_trans(Tween.TRANS_CUBIC)
 	_nav_scroll_tween.set_ease(Tween.EASE_OUT)
 	_nav_scroll_tween.tween_property(sc, "scroll_vertical", int(roundf(target_v)), 0.22)
-	if on_done.is_valid():
-		_nav_scroll_tween.finished.connect(on_done)
+	_nav_scroll_tween.finished.connect(func():
+		if suppress_thumb:
+			_nav_suppress_thumb = false
+			_suppress_thumb_until_ms = Time.get_ticks_msec() + 180
+		if on_done.is_valid():
+			on_done.call()
+	)
 
-func _on_jump_up_pressed() -> void:
+func _on_step_up_pressed() -> void:
 	var sc: ScrollContainer = _get_feed_scroll_container()
 	if sc == null:
 		return
@@ -1521,9 +1551,36 @@ func _on_jump_up_pressed() -> void:
 	if not found:
 		target_v = 0.0
 	_mark_user_scrolled_up()
-	_animate_feed_scroll_to(sc, target_v)
+	_animate_feed_scroll_to(sc, target_v, Callable(), true)
 
-func _on_jump_down_pressed() -> void:
+func _on_step_down_pressed() -> void:
+	var sc: ScrollContainer = _get_feed_scroll_container()
+	if sc == null:
+		return
+	var bounds: Vector2 = _get_feed_viewport_bounds(sc)
+	var bottom_y: float = bounds.y
+	var max_sc: float = NarrativeManager.get_max_scroll(sc)
+	var cards: Array[Control] = NarrativeManager.get_visible_feed_cards(ui)
+	var target_v: float = max_sc
+	for c in cards:
+		if c == null or not is_instance_valid(c):
+			continue
+		var cr: Rect2 = c.get_global_rect()
+		if cr.end.y > bottom_y + 12.0:
+			target_v = clampf(float(sc.scroll_vertical) + (cr.end.y - (bottom_y - 6.0)), 0.0, max_sc)
+			break
+	if max_sc - target_v <= 16.0:
+		var resume_cb := func() -> void:
+			if host != null and is_instance_valid(host) and host.has_method("resume_feed_autoscroll"):
+				host.call("resume_feed_autoscroll")
+			else:
+				NarrativeManager.scroll_to_bottom_and_resume_autoscroll(ui)
+		_animate_feed_scroll_to(sc, target_v, resume_cb, true)
+	else:
+		_mark_user_scrolled_up()
+		_animate_feed_scroll_to(sc, target_v, Callable(), true)
+
+func _on_jump_bottom_pressed() -> void:
 	var sc: ScrollContainer = _get_feed_scroll_container()
 	if sc == null:
 		return
@@ -1543,4 +1600,4 @@ func _on_jump_down_pressed() -> void:
 			host.call("resume_feed_autoscroll")
 		else:
 			NarrativeManager.scroll_to_bottom_and_resume_autoscroll(ui)
-	_animate_feed_scroll_to(sc, max_sc, finish_cb)
+	_animate_feed_scroll_to(sc, max_sc, finish_cb, false)

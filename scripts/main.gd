@@ -392,6 +392,10 @@ func _finish_startup_async() -> void:
 		settings_drawer.open_last_sandbox_requested.connect(_on_open_last_sandbox_requested)
 	if settings_drawer.has_signal("compress_context_requested"):
 		settings_drawer.compress_context_requested.connect(_on_compress_context_requested)
+	if settings_drawer.has_signal("code_font_size_changed"):
+		settings_drawer.code_font_size_changed.connect(_on_code_font_size_changed)
+	if settings_drawer.has_signal("project_contexts_dir_changed"):
+		settings_drawer.project_contexts_dir_changed.connect(_on_project_contexts_dir_changed)
 
 	vendors_modal = VendorsModal.new()
 	add_child(vendors_modal)
@@ -452,6 +456,8 @@ func _finish_startup_async() -> void:
 	mcp_agent.set_slash_manager(slash_manager)
 	project_manager = ProjectModeManager.new()
 	mcp_agent.set_project_manager(project_manager)
+	if settings_drawer != null and settings_drawer.has_method("set_project_manager"):
+		settings_drawer.set_project_manager(project_manager)
 
 	model_switcher = ModelSwitcherPopup.new()
 	add_child(model_switcher)
@@ -3056,6 +3062,27 @@ func _on_ui_scale_changed() -> void:
 	# Объединяем быстрые нажатия +/- в один плавный пересчёт без фризов
 	_schedule_viewport_resize(true)
 
+func _on_code_font_size_changed(_new_size: int) -> void:
+	if story != null:
+		rebuild_narrative()
+	var eff_c: int = ThemeManager.get_code_font_size(current_font_size)
+	show_toast("🔤 Шрифт кода: %s" % (("Авто (%d px)" % eff_c) if ThemeManager.code_font_size <= 0 else ("%d px" % ThemeManager.code_font_size)))
+
+func _on_project_contexts_dir_changed(new_dir: String) -> void:
+	if project_manager == null:
+		return
+	var res: Dictionary = project_manager.reset_contexts_root_dir() if new_dir.strip_edges() == "" else project_manager.set_contexts_root_dir(new_dir)
+	if not bool(res.get("ok", false)):
+		show_toast("❌ " + str(res.get("error", "Не удалось изменить папку контекстов")))
+		return
+	if settings_drawer != null:
+		settings_drawer.refresh_dynamic_labels()
+	if project_picker_modal != null and project_picker_modal.visible:
+		project_picker_modal.refresh_list()
+	if project_manager.is_active and story != null:
+		project_manager.save_project_context(story.chat_story_log, story.chat_tokens, story.chat_context_tokens)
+	show_toast("📁 Контексты проектов: " + str(res.get("path", project_manager.get_contexts_root_dir())))
+
 func _sync_android_window_background(bg_col: Color) -> void:
 	if not OS.has_feature("android") or not Engine.has_singleton("AndroidRuntime"):
 		return
@@ -4305,6 +4332,8 @@ func _execute_slash_command(cmd: Dictionary, args_str: String = "") -> void:
 			_handle_project_slash_command(args_str)
 		"project_select":
 			_on_open_project_picker_pressed()
+		"project_agents":
+			_handle_project_agents_slash_command(args_str)
 		"clear_clipboard_cache":
 			_on_clear_clipboard_cache_requested(true)
 		"quit":
@@ -5626,6 +5655,37 @@ func _on_open_project_picker_pressed() -> void:
 	if project_picker_modal != null:
 		project_picker_modal.open_modal()
 
+func _handle_project_agents_slash_command(args_str: String) -> void:
+	if project_manager == null or not project_manager.is_active:
+		show_toast("Команда /project_agents работает только в режиме «Ведение проекта» (/project)")
+		return
+	var arg_low: String = args_str.strip_edges().to_lower()
+	if arg_low in ["reset", "overwrite", "default", "сброс", "перезаписать", "новый"]:
+		var ov_res: Dictionary = project_manager.overwrite_agents_md_with_default()
+		if not bool(ov_res.get("ok", false)):
+			show_toast("❌ " + str(ov_res.get("error", "Не удалось перезаписать AGENTS.md")))
+			return
+		_append_system_notice_to_chat("📋 /project_agents reset", "Файл `AGENTS.md` перезаписан рекомендуемым шаблоном (с двумя скриптами: настройка окружения/Git и релиз/пуш).\n\nПуть: `" + str(ov_res.get("path", "")) + "`")
+		show_toast("📋 AGENTS.md перезаписан стандартным шаблоном")
+		return
+	var agents_path: String = project_manager.active_project_dir.path_join("AGENTS.md")
+	if not FileAccess.file_exists(agents_path):
+		var ens_res: Dictionary = project_manager.ensure_default_agents_md(project_manager.active_project_dir)
+		project_manager.reload_project_docs()
+		if bool(ens_res.get("ok", false)):
+			_append_system_notice_to_chat("📋 /project_agents", "В корне проекта не было `AGENTS.md` — создан рекомендуемый шаблон.\n\nПуть: `" + str(ens_res.get("path", agents_path)) + "`")
+			show_toast("📋 Создан стандартный AGENTS.md")
+		else:
+			show_toast("❌ " + str(ens_res.get("error", "Не удалось создать AGENTS.md")))
+		return
+	if is_generating:
+		show_toast("Дождитесь завершения текущего ответа")
+		return
+	if story.current_mode != "chat":
+		set_mode("chat")
+	var merge_prompt: String = project_manager.build_agents_merge_user_prompt()
+	_launch_chat_request(merge_prompt, false, false, "", [])
+
 func _handle_project_slash_command(args_str: String) -> void:
 	if is_generating:
 		show_toast("Дождитесь завершения текущего ответа")
@@ -5701,7 +5761,8 @@ func _enter_project_mode(dir_path: String) -> void:
 	update_smartbar_ui()
 	_sync_status_controls_popup_state()
 	var docs_cnt: int = project_manager.loaded_agents_files.size()
-	var docs_note: String = (" · AGENTS.md (%d)" % docs_cnt) if docs_cnt > 0 else ""
+	var agents_created: bool = bool(act_res.get("agents_created", false))
+	var docs_note: String = " · создан AGENTS.md" if agents_created else ((" · AGENTS.md (%d)" % docs_cnt) if docs_cnt > 0 else "")
 	var hist_note: String = (" · история: %d" % story.chat_story_log.size()) if not story.chat_story_log.is_empty() else " · новый чат"
 	show_toast("📁 Проект «%s»%s%s" % [project_manager.get_active_project_name(), docs_note, hist_note])
 

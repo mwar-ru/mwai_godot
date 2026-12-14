@@ -1272,6 +1272,10 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 				var th_part: String = parts[0]
 				var post_part: String = parts[1] if parts.size() > 1 else ""
 
+				var now_tok_th: int = Time.get_ticks_msec()
+				if int(state.get("first_token_time", 0)) == 0:
+					state["first_token_time"] = now_tok_th
+				state["last_token_time"] = now_tok_th
 				state["thinking_tokens"] = int(state["thinking_tokens"]) + int(ceil(th_part.length() / 3.0))
 				state["raw_thinking_text"] = str(state.get("raw_thinking_text", "")) + th_part
 				state["thinking_text"] = str(state["thinking_text"]) + th_part
@@ -1296,6 +1300,10 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 
 		if c_chunk != "":
 			state["narrative_text"] = str(state["narrative_text"]) + c_chunk
+			var now_tok_c: int = Time.get_ticks_msec()
+			if int(state.get("first_token_time", 0)) == 0:
+				state["first_token_time"] = now_tok_c
+			state["last_token_time"] = now_tok_c
 			state["content_tokens"] = int(state["content_tokens"]) + int(ceil(c_chunk.length() / 3.0))
 			if not is_game:
 				token_received.emit(c_chunk)
@@ -1360,6 +1368,17 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 	if json.has("eval_count") and int(json["eval_count"]) > 0:
 		state["api_output_tokens"] = int(json["eval_count"])
 		state["usage_exact"] = true
+	if json.has("eval_duration") and float(json["eval_duration"]) > 0.0:
+		state["api_eval_duration_sec"] = float(json["eval_duration"]) / 1000000000.0
+	var tm_v: Variant = json.get("timings", null)
+	if tm_v is Dictionary:
+		var tm_d: Dictionary = tm_v as Dictionary
+		if tm_d.has("predicted_per_second") and float(tm_d["predicted_per_second"]) > 0.0:
+			state["api_tok_per_sec"] = float(tm_d["predicted_per_second"])
+		elif tm_d.has("predicted_ms") and float(tm_d["predicted_ms"]) > 0.0:
+			state["api_eval_duration_sec"] = float(tm_d["predicted_ms"]) / 1000.0
+	if usage is Dictionary and (usage as Dictionary).has("completion_time") and float((usage as Dictionary)["completion_time"]) > 0.0:
+		state["api_eval_duration_sec"] = float((usage as Dictionary)["completion_time"])
 
 func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_json: bool = true) -> void:
 	_cancel_requested = false
@@ -1568,6 +1587,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	var state: Dictionary = {
 		"thinking_tokens": 0, "content_tokens": 0, "prompt_tokens": 0,
 		"api_output_tokens": 0, "api_content_tokens": 0, "api_thinking_tokens": 0, "usage_exact": false,
+		"first_token_time": 0, "last_token_time": 0, "api_tok_per_sec": 0.0, "api_eval_duration_sec": 0.0,
 		"thinking_end_time": 0, "content_start_time": 0,
 		"stream_parsed_any": false, "is_in_think_tag": false, "is_in_reasoning_field": false,
 		"narrative_text": "", "thinking_text": ""
@@ -1797,10 +1817,35 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		thinking_sec = (th_end - start_time) / 1000.0
 		content_sec = max(0.0, total_sec - thinking_sec)
 
+	var gen_sec: float = 0.0
+	var tok_per_sec: float = 0.0
+	var api_tps: float = float(state.get("api_tok_per_sec", 0.0))
+	var api_eval_s: float = float(state.get("api_eval_duration_sec", 0.0))
+	var first_tok_ms: int = int(state.get("first_token_time", 0))
+	var last_tok_ms: int = int(state.get("last_token_time", 0))
+	if api_tps > 0.05:
+		tok_per_sec = api_tps
+		gen_sec = (float(final_total_tok) / api_tps) if final_total_tok > 0 else 0.0
+	elif api_eval_s > 0.02 and final_total_tok > 0:
+		gen_sec = api_eval_s
+		tok_per_sec = float(final_total_tok) / api_eval_s
+	elif first_tok_ms > 0 and final_total_tok > 0:
+		var eff_end_ms: int = last_tok_ms if last_tok_ms > first_tok_ms else end_time
+		gen_sec = maxf(0.0, float(eff_end_ms - first_tok_ms) / 1000.0)
+		if gen_sec >= 0.08:
+			tok_per_sec = float(final_total_tok) / gen_sec
+		elif total_sec >= 0.05:
+			gen_sec = total_sec
+			tok_per_sec = float(final_total_tok) / total_sec
+	elif total_sec >= 0.05 and final_total_tok > 0:
+		gen_sec = total_sec
+		tok_per_sec = float(final_total_tok) / total_sec
 	var stats_dict: Dictionary = {
 		"content_tokens": final_cont_tok, "content_time": content_sec,
 		"thinking_tokens": final_think_tok, "thinking_time": thinking_sec,
 		"total_tokens": final_total_tok, "total_time": total_sec,
+		"gen_time": snappedf(gen_sec, 0.01),
+		"tok_per_sec": snappedf(tok_per_sec, 0.1),
 		"prompt_tokens": int(state["prompt_tokens"]),
 		"usage_exact": bool(state["usage_exact"])
 	}
