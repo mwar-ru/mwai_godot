@@ -11,6 +11,7 @@ var mcp_manager: McpManager
 var custom_api_manager: CustomApiManager
 var web_search_manager: WebSearchManager
 var slash_manager: SlashCommandManager = null
+var project_manager: ProjectModeManager = null
 
 var _on_rebuild: Callable
 var _on_toast: Callable
@@ -83,6 +84,9 @@ func setup(
 
 func set_slash_manager(p_slash: SlashCommandManager) -> void:
 	slash_manager = p_slash
+
+func set_project_manager(p_mgr: ProjectModeManager) -> void:
+	project_manager = p_mgr
 
 func is_active() -> bool:
 	return _active
@@ -325,6 +329,10 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 			var sp_c: String = slash_manager.build_agent_system_prompt(true)
 			if sp_c != "":
 				tool_prompts.append(sp_c)
+		if is_chat_mode and project_manager != null and project_manager.is_active:
+			var prj_c: String = project_manager.build_project_system_prompt(true)
+			if prj_c != "":
+				tool_prompts.append(prj_c)
 	else:
 		if web_search_manager != null and web_search_manager.enabled:
 			var wp: String = web_search_manager.build_agent_system_prompt()
@@ -342,6 +350,10 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 			var sp: String = slash_manager.build_agent_system_prompt(false)
 			if sp != "":
 				tool_prompts.append(sp)
+		if is_chat_mode and project_manager != null and project_manager.is_active:
+			var prj_p: String = project_manager.build_project_system_prompt(false)
+			if prj_p != "":
+				tool_prompts.append(prj_p)
 		if not tool_prompts.is_empty():
 			tool_prompts.append(ToolResultProcessor.build_system_prompt())
 
@@ -418,6 +430,46 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 		var extract_var: Variant = call_item.get("extract", {})
 		var extract_dict: Dictionary = extract_var if extract_var is Dictionary else {}
 
+		if project_manager != null and project_manager.is_active and (srv_id.to_lower() == "project" or ProjectModeManager.is_project_tool(tool_name)):
+			var prj_srv_label: String = "📁 Проект: " + project_manager.get_active_project_name()
+			var p_target: String = str(args_dict.get("path", args_dict.get("query", ""))).strip_edges()
+			var st_prj: String = "📁 Проект → %s%s" % [tool_name, (" (" + p_target.substr(0, 42) + ")") if p_target != "" else ""]
+			ui["live_status_label"].text = st_prj
+			if host != null and host.has_method("set_live_stream_status"):
+				host.call("set_live_stream_status", st_prj)
+			_sync_live_traces({
+				"server_name": prj_srv_label,
+				"tool_name": tool_name,
+				"arguments": args_dict.duplicate(true),
+				"output": "",
+				"is_error": false,
+				"running": true,
+				"elapsed_ms": 0,
+				"expanded": false
+			})
+			var p_t0: int = Time.get_ticks_msec()
+			var p_res: Dictionary = project_manager.execute_tool(tool_name, args_dict)
+			var p_dt: int = maxi(1, Time.get_ticks_msec() - p_t0)
+			var p_ok: bool = bool(p_res.get("ok", false))
+			var p_err: bool = not p_ok
+			if p_err:
+				had_errors = true
+			var p_out: String = str(p_res.get("output", p_res.get("error", ""))).strip_edges()
+			if p_out == "":
+				p_out = "(пустой ответ)"
+			var p_fmt: Dictionary = result_processor.format_tool_output(prj_srv_label, tool_name, p_out, p_err, extract_dict)
+			_traces.append({
+				"server_name": prj_srv_label,
+				"tool_name": tool_name,
+				"arguments": args_dict.duplicate(true),
+				"output": str(p_fmt.get("trace_text", "")),
+				"is_error": p_err,
+				"elapsed_ms": p_dt,
+				"expanded": false
+			})
+			_sync_live_traces()
+			results_blocks.append(str(p_fmt.get("agent_text", "")))
+			continue
 		if ToolResultProcessor.is_local_data_call(srv_id, tool_name):
 			var clean_local: String = "list_results" if tool_name.to_lower() == "list_results" else "query_result"
 			var st_loc: String = "⚙️ Локальный фильтр: %s..." % clean_local

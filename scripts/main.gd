@@ -129,6 +129,15 @@ var status_controls_popup: StatusControlsPopup = null
 var image_viewer_modal: ImageViewerModal = null
 var pending_attachments: Array = []
 var _file_picker_dialog: FileDialog = null
+var project_manager: ProjectModeManager = null
+var project_picker_modal: ProjectPickerModal = null
+var _regular_chat_backup: Dictionary = {}
+var _project_banner: PanelContainer = null
+var _project_banner_icon: TextureRect = null
+var _project_banner_title: Label = null
+var _project_banner_badge: Label = null
+var _project_banner_switch_btn: Button = null
+var _project_banner_exit_btn: Button = null
 
 func _log_step(msg: String) -> void:
 	var logger: Node = get_node_or_null("/root/AppLogger")
@@ -388,6 +397,8 @@ func _finish_startup_async() -> void:
 	add_child(vendors_modal)
 	vendors_modal.setup(vendor_manager)
 	vendors_modal.vendor_applied.connect(_on_vendor_applied)
+	if vendors_modal.has_signal("models_refreshed"):
+		vendors_modal.models_refreshed.connect(_on_vendor_models_refreshed)
 	vendors_modal.vendors_changed.connect(func():
 		var cur_v: Dictionary = vendor_manager.get_vendor_by_id(vendor_manager.active_vendor_id)
 		if cur_v.is_empty():
@@ -439,6 +450,8 @@ func _finish_startup_async() -> void:
 		append_latest_narrative_entry, show_toast, set_ui_locked, _trigger_auto_save, _format_now_timestamp, _stamp_latest_log_entry
 	)
 	mcp_agent.set_slash_manager(slash_manager)
+	project_manager = ProjectModeManager.new()
+	mcp_agent.set_project_manager(project_manager)
 
 	model_switcher = ModelSwitcherPopup.new()
 	add_child(model_switcher)
@@ -446,6 +459,8 @@ func _finish_startup_async() -> void:
 	model_switcher.model_selected.connect(_on_vendor_applied)
 	model_switcher.favorites_changed.connect(func(): update_smartbar_ui())
 	model_switcher.open_vendors_requested.connect(_on_open_vendors_pressed)
+	if model_switcher.has_signal("vendor_models_refreshed"):
+		model_switcher.vendor_models_refreshed.connect(_on_vendor_models_refreshed)
 	settings_drawer.settings_changed.connect(update_smartbar_ui)
 	settings_drawer.clear_requested.connect(_on_clear_mode_pressed)
 	settings_drawer.models_loaded.connect(_on_models_loaded)
@@ -465,7 +480,15 @@ func _finish_startup_async() -> void:
 	status_controls_popup.open_find_in_page.connect(open_find_in_page)
 	status_controls_popup.attach_file_requested.connect(_on_attach_file_pressed)
 	status_controls_popup.clear_clipboard_cache_requested.connect(_on_clear_clipboard_cache_requested)
+	status_controls_popup.toggle_project_mode.connect(_on_toggle_project_mode_pressed)
+	status_controls_popup.select_project_requested.connect(_on_open_project_picker_pressed)
 	status_controls_popup.closed.connect(_sync_status_drawer_chevron)
+	project_picker_modal = ProjectPickerModal.new()
+	add_child(project_picker_modal)
+	project_picker_modal.setup(project_manager)
+	project_picker_modal.project_selected.connect(_enter_project_mode)
+	project_picker_modal.exit_project_requested.connect(_exit_project_mode)
+	_setup_project_banner()
 	image_viewer_modal = ImageViewerModal.new()
 	add_child(image_viewer_modal)
 	image_viewer_modal.open_external_requested.connect(_on_open_attachment_path_external)
@@ -710,6 +733,9 @@ func _handle_back_request() -> void:
 		return
 	if status_controls_popup != null and status_controls_popup.is_open:
 		status_controls_popup.close()
+		return
+	if project_picker_modal != null and project_picker_modal.visible:
+		project_picker_modal.close_modal()
 		return
 	if session_manager != null:
 		if session_manager.file_dialog != null and session_manager.file_dialog.visible:
@@ -999,6 +1025,20 @@ func _flush_auto_save() -> void:
 			"mode_rendered_count": _mode_rendered_count.duplicate(),
 			"sandbox_active": (sandbox_manager != null and sandbox_manager.is_active)
 		}
+		if project_manager != null and project_manager.is_active:
+			project_manager.save_project_context(story.chat_story_log, story.chat_tokens, story.chat_context_tokens)
+			if _regular_chat_backup.has("chat_story_log"):
+				var p_log: Array = story.chat_story_log
+				var p_tok: int = story.chat_tokens
+				var p_ctx: int = story.chat_context_tokens
+				story.chat_story_log = _regular_chat_backup["chat_story_log"]
+				story.chat_tokens = int(_regular_chat_backup.get("chat_tokens", 0))
+				story.chat_context_tokens = int(_regular_chat_backup.get("chat_context_tokens", 0))
+				session_manager.auto_save(story.current_mode, story, quest, api, active_pending_task, sb_state, ui_state)
+				story.chat_story_log = p_log
+				story.chat_tokens = p_tok
+				story.chat_context_tokens = p_ctx
+			return
 		session_manager.auto_save(story.current_mode, story, quest, api, active_pending_task, sb_state, ui_state)
 
 func _restore_session_state(data: Dictionary, defer_render: bool = false) -> void:
@@ -1591,7 +1631,7 @@ func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, cus
 	if story.current_mode == "chat":
 		ui["_restore_scroll_from_bottom"] = 0.0
 	var saved_atts_meta: Array = FileAttachmentManager.strip_heavy_fields_for_history(req_atts)
-	var has_tools: bool = (mcp_manager != null and mcp_manager.has_active_tools()) or (custom_api_manager != null and custom_api_manager.has_active_apis()) or (web_search_manager != null and web_search_manager.enabled) or (slash_manager != null and slash_manager.has_agent_commands())
+	var has_tools: bool = (mcp_manager != null and mcp_manager.has_active_tools()) or (custom_api_manager != null and custom_api_manager.has_active_apis()) or (web_search_manager != null and web_search_manager.enabled) or (slash_manager != null and slash_manager.has_agent_commands()) or (project_manager != null and project_manager.is_active)
 	if has_tools and mcp_agent != null:
 		_pending_plain_chat = {
 			"user_text": text,
@@ -3100,6 +3140,21 @@ func _apply_model_reasoning_mode(show_notice: bool = false) -> void:
 
 func _on_model_reasoning_capability_updated(_cap: String, _reason: String) -> void:
 	_apply_model_reasoning_mode(true)
+	_sync_status_controls_popup_state()
+
+func _on_vendor_models_refreshed(_vendor_id: String, _base_url: String) -> void:
+	if api != null:
+		if api.has_method("reload_caches"):
+			api.reload_caches()
+		_apply_model_reasoning_mode(true)
+		if api.has_method("fetch_active_model_context_limit"):
+			api.fetch_active_model_context_limit(get_tree())
+	if model_switcher != null and model_switcher.is_open:
+		model_switcher.refresh_list()
+	_refresh_idle_status()
+	update_smartbar_ui()
+	_sync_status_controls_popup_state()
+	show_toast("🔄 Список моделей и автоопределение размышлений обновлены")
 
 func _update_fast_mode_btn_ui() -> void:
 	if not ui.has("fast_mode_btn") or api == null:
@@ -3111,36 +3166,40 @@ func _update_fast_mode_btn_ui() -> void:
 	var cap: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
 	var cap_mode: String = str(cap.get("mode", ApiClient.REASONING_HYBRID))
 	var cap_reason: String = str(cap.get("reason", ""))
+	var is_locked: bool = (cap_mode == ApiClient.REASONING_ONLY or cap_mode == ApiClient.REASONING_NONE)
+	btn.disabled = is_generating or is_locked
 	var pal: Dictionary = ThemeManager.get_palette()
 	var is_thinking: bool = not api.fast_mode
-	var ic_name: String = "brain" if is_thinking else "bolt"
-	var ic_col: Color = pal["accent"] if is_thinking else pal["text_muted"]
+	var ic_name: String = ("brain_lock" if is_thinking else "bolt_lock") if is_locked else ("brain" if is_thinking else "bolt")
+	var accent_c: Color = pal["accent"]
+	var ic_col: Color = (Color(accent_c.r, accent_c.g, accent_c.b, 0.72) if is_thinking else pal["text_muted"]) if is_locked else (accent_c if is_thinking else pal["text_muted"])
 	IconManager.apply_button_icon(btn, ic_name, 17, ic_col)
 	if cap_mode == ApiClient.REASONING_NONE:
-		btn.tooltip_text = "Авто: модель без размышлений" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nНажмите, чтобы переключить вручную"
+		btn.tooltip_text = "🔒 Зафиксировано моделью: без размышлений" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nДля сброса кеша нажмите «Обновить модели» у провайдера."
 	elif cap_mode == ApiClient.REASONING_ONLY:
-		btn.tooltip_text = "Авто: модель только с размышлениями" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nНажмите, чтобы переключить вручную"
+		btn.tooltip_text = "🔒 Зафиксировано моделью: только с размышлениями" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nДля сброса кеша нажмите «Обновить модели» у провайдера."
 	else:
 		btn.tooltip_text = "Режим: Быстро (без размышлений) — нажмите для включения размышлений" if api.fast_mode else "Режим: С размышлениями — нажмите для быстрого режима"
-	CommonStyle.apply_accent_button_style(btn, is_thinking, 8, 4, 4)
+	CommonStyle.apply_accent_button_style(btn, is_thinking and not is_locked, 8, 4, 4)
 
 func _on_fast_mode_toggled() -> void:
 	var cap: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
 	var cap_mode: String = str(cap.get("mode", ApiClient.REASONING_HYBRID))
-	var unlocked_now: bool = false
-	if cap_mode == ApiClient.REASONING_ONLY or cap_mode == ApiClient.REASONING_NONE:
-		api.set_model_reasoning_manual_override(api.base_url, api.model_name)
-		unlocked_now = true
+	if cap_mode == ApiClient.REASONING_ONLY:
+		show_toast("🔒 Модель работает только с размышлениями (обновите модели для перепроверки)")
+		_update_fast_mode_btn_ui()
+		return
+	if cap_mode == ApiClient.REASONING_NONE:
+		show_toast("🔒 Модель работает без размышлений (обновите модели для перепроверки)")
+		_update_fast_mode_btn_ui()
+		return
 	api.fast_mode = !api.fast_mode
 	_user_preferred_fast_mode = api.fast_mode
 	_update_fast_mode_btn_ui()
 	_refresh_idle_status()
 	_sync_status_controls_popup_state()
 	settings_drawer.save_settings()
-	if unlocked_now:
-		show_toast("Ручной режим: " + ("Быстро" if api.fast_mode else "С размышлениями"))
-	else:
-		show_toast("Быстрый режим" if api.fast_mode else "Режим с размышлениями")
+	show_toast("Быстрый режим" if api.fast_mode else "Режим с размышлениями")
 
 func _update_web_search_btn_ui() -> void:
 	if not ui.has("web_search_btn") or web_search_manager == null:
@@ -3320,6 +3379,8 @@ func _count_context_stats() -> Dictionary:
 
 func _get_active_modes_short_summary() -> String:
 	var tags: PackedStringArray = PackedStringArray()
+	if project_manager != null and project_manager.is_active:
+		tags.append("Проект: " + project_manager.get_active_project_name())
 	if api != null:
 		tags.append("Быстро" if api.fast_mode else "Мысли")
 	if web_search_manager != null and web_search_manager.enabled:
@@ -3519,6 +3580,7 @@ func set_mode(mode: String) -> void:
 	layout.apply_mode_visibility(mode, is_generating, quest.is_game_active, sb_on)
 	if mcp_agent != null:
 		mcp_agent.set_banner_visible_for_mode(mode)
+	_update_project_banner()
 	_sync_relief_background()
 	_update_root_margins()
 	_update_no_context_btn_ui()
@@ -3591,8 +3653,13 @@ func append_latest_narrative_entry() -> void:
 	refresh_choices()
 	_sync_feed_spacers()
 	var keep_scroll: bool = _user_scrolled_up_during_gen
-	if not keep_scroll and ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
-		keep_scroll = not bool((ui["_live_stream_state"] as Dictionary).get("auto_scroll", true))
+	if ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
+		var live_auto: bool = bool((ui["_live_stream_state"] as Dictionary).get("auto_scroll", true))
+		if live_auto:
+			keep_scroll = false
+			_user_scrolled_up_during_gen = false
+		else:
+			keep_scroll = true
 	if keep_scroll:
 		ui["_preserve_scroll_on_append"] = true
 	NarrativeManager.append_entry_cards(
@@ -3609,6 +3676,10 @@ func append_latest_narrative_entry() -> void:
 	)
 	_refresh_queue_placeholders_ui()
 	call_deferred("_sync_feed_spacers")
+
+func resume_feed_autoscroll() -> void:
+	_user_scrolled_up_during_gen = false
+	NarrativeManager.scroll_to_bottom_and_resume_autoscroll(ui)
 
 func rebuild_narrative() -> void:
 	_kb_anim_lock_until_ms = 0
@@ -3799,8 +3870,7 @@ func set_ui_locked(locked: bool) -> void:
 		_stop_holding = false
 		_stop_hold_elapsed = 0.0
 	_refresh_send_stop_button()
-	if ui.has("fast_mode_btn"):
-		ui["fast_mode_btn"].disabled = locked
+	_update_fast_mode_btn_ui()
 	if ui.has("web_search_btn"):
 		ui["web_search_btn"].disabled = locked
 	_update_no_context_btn_ui()
@@ -4153,21 +4223,29 @@ func _execute_slash_command(cmd: Dictionary, args_str: String = "") -> void:
 				if model_switcher != null and ui.has("smart_bar_panel") and ui.has("smart_bar_button"):
 					model_switcher.toggle_below(ui["smart_bar_panel"], ui["smart_bar_button"])
 		"think":
-			api.set_model_reasoning_manual_override(api.base_url, api.model_name)
-			api.fast_mode = false
-			_user_preferred_fast_mode = false
-			_update_fast_mode_btn_ui()
-			if settings_drawer != null:
-				settings_drawer.save_settings()
-			show_toast("🧠 Включён режим с размышлениями")
+			var cap_t: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
+			if str(cap_t.get("mode", ApiClient.REASONING_HYBRID)) == ApiClient.REASONING_NONE:
+				show_toast("🔒 Модель работает без размышлений — переключение заблокировано")
+			else:
+				api.fast_mode = false
+				_user_preferred_fast_mode = false
+				_update_fast_mode_btn_ui()
+				_sync_status_controls_popup_state()
+				if settings_drawer != null:
+					settings_drawer.save_settings()
+				show_toast("🧠 Включён режим с размышлениями")
 		"fast":
-			api.set_model_reasoning_manual_override(api.base_url, api.model_name)
-			api.fast_mode = true
-			_user_preferred_fast_mode = true
-			_update_fast_mode_btn_ui()
-			if settings_drawer != null:
-				settings_drawer.save_settings()
-			show_toast("⚡ Включён быстрый режим без размышлений")
+			var cap_f: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
+			if str(cap_f.get("mode", ApiClient.REASONING_HYBRID)) == ApiClient.REASONING_ONLY:
+				show_toast("🔒 Модель работает только с размышлениями — переключение заблокировано")
+			else:
+				api.fast_mode = true
+				_user_preferred_fast_mode = true
+				_update_fast_mode_btn_ui()
+				_sync_status_controls_popup_state()
+				if settings_drawer != null:
+					settings_drawer.save_settings()
+				show_toast("⚡ Включён быстрый режим без размышлений")
 		"nocontext":
 			_on_no_context_toggled()
 			show_toast("🧼 Режим «Без контекста»: %s" % ("Вкл" if no_context_mode else "Выкл"))
@@ -4223,6 +4301,10 @@ func _execute_slash_command(cmd: Dictionary, args_str: String = "") -> void:
 				show_toast("🧹 Очередь очищена")
 			else:
 				show_toast("Сейчас ничего не генерируется")
+		"project":
+			_handle_project_slash_command(args_str)
+		"project_select":
+			_on_open_project_picker_pressed()
 		"clear_clipboard_cache":
 			_on_clear_clipboard_cache_requested(true)
 		"quit":
@@ -4271,18 +4353,24 @@ func execute_builtin_command_for_agent(cmd_name: String, args_str: String = "") 
 				model_switcher.toggle_below(ui["smart_bar_panel"], ui["smart_bar_button"])
 			return {"is_error": false, "output": "Открыт выбор модели. Текущая модель: %s." % api.model_name}
 		"think":
-			api.set_model_reasoning_manual_override(api.base_url, api.model_name)
+			var cap_at: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
+			if str(cap_at.get("mode", ApiClient.REASONING_HYBRID)) == ApiClient.REASONING_NONE:
+				return {"is_error": true, "output": "Модель зафиксирована в режиме без размышлений."}
 			api.fast_mode = false
 			_user_preferred_fast_mode = false
 			_update_fast_mode_btn_ui()
+			_sync_status_controls_popup_state()
 			if settings_drawer != null:
 				settings_drawer.save_settings()
 			return {"is_error": false, "output": "Включён режим с размышлениями (🧠 Мысли)."}
 		"fast":
-			api.set_model_reasoning_manual_override(api.base_url, api.model_name)
+			var cap_af: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
+			if str(cap_af.get("mode", ApiClient.REASONING_HYBRID)) == ApiClient.REASONING_ONLY:
+				return {"is_error": true, "output": "Модель зафиксирована в режиме с обязательными размышлениями."}
 			api.fast_mode = true
 			_user_preferred_fast_mode = true
 			_update_fast_mode_btn_ui()
+			_sync_status_controls_popup_state()
 			if settings_drawer != null:
 				settings_drawer.save_settings()
 			return {"is_error": false, "output": "Включён быстрый режим без размышлений (⚡ Быстро)."}
@@ -4664,6 +4752,9 @@ func _apply_theme_to_ui() -> void:
 		status_controls_popup.apply_theme()
 	if image_viewer_modal != null:
 		image_viewer_modal.apply_theme()
+	if project_picker_modal != null:
+		project_picker_modal.apply_theme()
+	_style_project_banner()
 	_refresh_idle_status()
 	if layout != null:
 		layout.apply_floating_bar_styles()
@@ -4688,6 +4779,8 @@ func _apply_theme_to_ui() -> void:
 		sandbox_manager.apply_theme()
 	if find_bar != null:
 		find_bar.apply_theme()
+	if scroll_assist != null and scroll_assist.has_method("apply_theme"):
+		scroll_assist.apply_theme()
 	if slash_popup != null:
 		slash_popup.apply_theme()
 	if slash_modal != null:
@@ -5125,9 +5218,9 @@ func _build_status_controls_state() -> Dictionary:
 	var is_locked: bool = (cap_mode == ApiClient.REASONING_ONLY or cap_mode == ApiClient.REASONING_NONE)
 	var cap_tip: String = "Переключить быстрый режим / размышления"
 	if cap_mode == ApiClient.REASONING_NONE:
-		cap_tip = "Авто: модель без размышлений" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nНажмите для ручного переключения"
+		cap_tip = "🔒 Зафиксировано моделью: без размышлений" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nДля сброса нажмите «Обновить модели» у провайдера."
 	elif cap_mode == ApiClient.REASONING_ONLY:
-		cap_tip = "Авто: модель только с размышлениями" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nНажмите для ручного переключения"
+		cap_tip = "🔒 Зафиксировано моделью: только с размышлениями" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nДля сброса нажмите «Обновить модели» у провайдера."
 	var st_cnt: Dictionary = _count_context_stats() if is_chat else {"main_on": 0, "temp_on": 0}
 	var clip_st: Dictionary = FileAttachmentManager.get_clipboard_cache_stats()
 	return {
@@ -5144,7 +5237,9 @@ func _build_status_controls_state() -> Dictionary:
 		"bulk_tmp_all_on": int(st_cnt.get("temp_on", 0)) > 0,
 		"compress_available": settings_drawer == null or settings_drawer.compress_context_available,
 		"clip_cache_count": int(clip_st.get("count", 0)),
-		"clip_cache_bytes": int(clip_st.get("bytes", 0))
+		"clip_cache_bytes": int(clip_st.get("bytes", 0)),
+		"project_active": project_manager != null and project_manager.is_active,
+		"project_name": project_manager.get_active_project_name() if project_manager != null else ""
 	}
 
 func _sync_status_controls_popup_state() -> void:
@@ -5397,3 +5492,240 @@ func _append_unsupported_only_files_entry(atts: Array, ts: String) -> void:
 		NarrativeManager.invalidate_mode_cache(ui, "chat")
 	_trigger_auto_save()
 	show_toast("Файлы сохранены в ленте с пометкой «вне контекста»")
+
+# ==============================================================================
+# РЕЖИМ «ВЕДЕНИЕ ПРОЕКТА» (v0.7.0)
+# ==============================================================================
+
+func _setup_project_banner() -> void:
+	if not ui.has("left_vbox") or _project_banner != null:
+		return
+	var left_vbox: VBoxContainer = ui["left_vbox"] as VBoxContainer
+	if left_vbox == null:
+		return
+	_project_banner = PanelContainer.new()
+	_project_banner.visible = false
+	_project_banner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+	var flow: HFlowContainer = HFlowContainer.new()
+	flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	flow.add_theme_constant_override("h_separation", 8)
+	flow.add_theme_constant_override("v_separation", 6)
+	_project_banner.add_child(flow)
+
+	var left_row: HBoxContainer = HBoxContainer.new()
+	left_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	left_row.add_theme_constant_override("separation", 6)
+	left_row.alignment = BoxContainer.ALIGNMENT_BEGIN
+	flow.add_child(left_row)
+
+	_project_banner_icon = TextureRect.new()
+	_project_banner_icon.custom_minimum_size = Vector2(18, 18)
+	_project_banner_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_project_banner_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	left_row.add_child(_project_banner_icon)
+
+	_project_banner_title = Label.new()
+	_project_banner_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_project_banner_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_project_banner_title.mouse_filter = Control.MOUSE_FILTER_PASS
+	left_row.add_child(_project_banner_title)
+
+	_project_banner_badge = Label.new()
+	_project_banner_badge.visible = false
+	left_row.add_child(_project_banner_badge)
+
+	var btns: HBoxContainer = HBoxContainer.new()
+	btns.size_flags_horizontal = Control.SIZE_SHRINK_END
+	btns.add_theme_constant_override("separation", 6)
+	flow.add_child(btns)
+
+	_project_banner_switch_btn = Button.new()
+	_project_banner_switch_btn.text = "Папка..."
+	_project_banner_switch_btn.focus_mode = Control.FOCUS_NONE
+	_project_banner_switch_btn.custom_minimum_size = Vector2(0, 28)
+	_project_banner_switch_btn.pressed.connect(_on_open_project_picker_pressed)
+	btns.add_child(_project_banner_switch_btn)
+
+	_project_banner_exit_btn = Button.new()
+	_project_banner_exit_btn.text = "Выйти в чат"
+	_project_banner_exit_btn.focus_mode = Control.FOCUS_NONE
+	_project_banner_exit_btn.custom_minimum_size = Vector2(0, 28)
+	_project_banner_exit_btn.pressed.connect(_exit_project_mode)
+	btns.add_child(_project_banner_exit_btn)
+
+	var insert_idx: int = left_vbox.get_child_count()
+	if ui.has("bottom_dock_panel") and ui["bottom_dock_panel"].get_parent() == left_vbox:
+		insert_idx = ui["bottom_dock_panel"].get_index()
+	elif ui.has("input_container") and ui["input_container"].get_parent() == left_vbox:
+		insert_idx = ui["input_container"].get_index()
+	left_vbox.add_child(_project_banner)
+	left_vbox.move_child(_project_banner, insert_idx)
+	_style_project_banner()
+
+func _style_project_banner() -> void:
+	if _project_banner == null:
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var green_c: Color = Color("#22c55e") if dark else Color("#15803d")
+	var bg_c: Color = Color(green_c.r, green_c.g, green_c.b, 0.14 if dark else 0.10)
+	var bd_c: Color = Color(green_c.r, green_c.g, green_c.b, 0.45 if dark else 0.36)
+	_project_banner.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(bg_c, bd_c, 1, 10, 10, 6))
+	var fs: int = maxi(11, ThemeManager.last_font_size - 3)
+	if _project_banner_icon != null:
+		_project_banner_icon.texture = IconManager.get_icon("folder_code", 17, green_c)
+	if _project_banner_title != null:
+		_project_banner_title.add_theme_font_size_override("font_size", fs)
+		_project_banner_title.add_theme_color_override("font_color", pal["text"])
+	if _project_banner_badge != null:
+		_project_banner_badge.add_theme_font_size_override("font_size", maxi(10, fs - 1))
+		_project_banner_badge.add_theme_color_override("font_color", green_c)
+	for b in [_project_banner_switch_btn, _project_banner_exit_btn]:
+		if b != null:
+			b.add_theme_font_size_override("font_size", maxi(11, fs - 1))
+			CommonStyle.apply_accent_button_style(b, false, 8, 8, 3)
+	if _project_banner_switch_btn != null:
+		IconManager.apply_button_icon(_project_banner_switch_btn, "folder_open", 14, pal["text"])
+
+func _update_project_banner() -> void:
+	if _project_banner == null:
+		return
+	var show_b: bool = project_manager != null and project_manager.is_active and story != null and story.current_mode == "chat"
+	_project_banner.visible = show_b
+	if not show_b:
+		return
+	var p_name: String = project_manager.get_active_project_name()
+	var p_dir: String = project_manager.active_project_dir
+	if _project_banner_title != null:
+		_project_banner_title.text = "Проект: %s" % p_name
+		_project_banner_title.tooltip_text = "Рабочая папка: " + p_dir + "\nКонтекст чата хранится в .mwai_project/chat_context.json"
+	if _project_banner_badge != null:
+		var docs_n: int = project_manager.loaded_agents_files.size()
+		if docs_n > 0:
+			_project_banner_badge.text = "· AGENTS.md (%d)" % docs_n
+			_project_banner_badge.tooltip_text = "Загруженные инструкции: " + ", ".join(project_manager.loaded_agents_files)
+			_project_banner_badge.visible = true
+		else:
+			_project_banner_badge.visible = false
+	_style_project_banner()
+
+func _on_toggle_project_mode_pressed() -> void:
+	if is_generating:
+		show_toast("Дождитесь завершения текущего ответа")
+		return
+	if project_manager != null and project_manager.is_active:
+		_exit_project_mode()
+	else:
+		_enter_project_mode(project_manager.get_target_default_or_last_dir())
+
+func _on_open_project_picker_pressed() -> void:
+	if is_generating:
+		show_toast("Дождитесь завершения текущего ответа")
+		return
+	if project_picker_modal != null:
+		project_picker_modal.open_modal()
+
+func _handle_project_slash_command(args_str: String) -> void:
+	if is_generating:
+		show_toast("Дождитесь завершения текущего ответа")
+		return
+	var arg_clean: String = args_str.strip_edges()
+	var arg_low: String = arg_clean.to_lower()
+	if arg_low in ["off", "exit", "close", "выкл", "выход"]:
+		if project_manager != null and project_manager.is_active:
+			_exit_project_mode()
+		else:
+			show_toast("Режим «Ведение проекта» уже выключен")
+		return
+	if arg_clean != "":
+		_enter_project_mode(arg_clean)
+		return
+	if project_manager != null and project_manager.is_active:
+		if story.current_mode != "chat":
+			set_mode("chat")
+		show_toast("📁 Активен проект: %s (сменить: /project_select, выйти: /project off)" % project_manager.get_active_project_name())
+		return
+	_enter_project_mode(project_manager.get_target_default_or_last_dir())
+
+func _enter_project_mode(dir_path: String) -> void:
+	if project_manager == null or story == null:
+		return
+	if is_generating:
+		show_toast("Дождитесь завершения текущего ответа")
+		return
+	var target_norm: String = ProjectModeManager.normalize_dir_path(dir_path)
+	if target_norm == "":
+		target_norm = project_manager.get_target_default_or_last_dir()
+	if project_manager.is_active:
+		var same_dir: bool = (target_norm.to_lower() == project_manager.active_project_dir.to_lower()) if OS.get_name() == "Windows" else (target_norm == project_manager.active_project_dir)
+		if same_dir:
+			if story.current_mode != "chat":
+				set_mode("chat")
+			_update_project_banner()
+			show_toast("📁 Проект уже открыт: " + project_manager.get_active_project_name())
+			return
+		# Сохраняем контекст предыдущего проекта перед переключением
+		project_manager.save_project_context(story.chat_story_log, story.chat_tokens, story.chat_context_tokens)
+	else:
+		# Сохраняем обычный чат в резервную копию и сбрасываем автосохранение
+		_regular_chat_backup = {
+			"chat_story_log": story.chat_story_log.duplicate(true),
+			"chat_tokens": story.chat_tokens,
+			"chat_context_tokens": story.chat_context_tokens
+		}
+		_flush_auto_save()
+
+	var act_res: Dictionary = project_manager.activate_project(target_norm)
+	if not bool(act_res.get("ok", false)):
+		show_toast("❌ " + str(act_res.get("error", "Не удалось открыть папку проекта")))
+		return
+
+	if mcp_agent != null and (mcp_agent.is_paused() or mcp_agent.is_active()):
+		mcp_agent.clear_paused_state()
+	var p_ctx: Dictionary = project_manager.load_project_context(project_manager.active_project_dir)
+	var p_log_v: Variant = p_ctx.get("chat_story_log", [])
+	story.chat_story_log = (p_log_v as Array).duplicate(true) if p_log_v is Array else []
+	story.chat_tokens = int(p_ctx.get("chat_tokens", 0))
+	story.chat_context_tokens = int(p_ctx.get("chat_context_tokens", 0))
+	no_context_mode = false
+	temp_context_mode = false
+	if story.current_mode != "chat":
+		set_mode("chat")
+	layout.apply_mode_visibility("chat", false, false, false)
+	rebuild_narrative()
+	_update_project_banner()
+	_update_no_context_btn_ui()
+	_update_temp_context_btn_ui()
+	_refresh_idle_status()
+	update_smartbar_ui()
+	_sync_status_controls_popup_state()
+	var docs_cnt: int = project_manager.loaded_agents_files.size()
+	var docs_note: String = (" · AGENTS.md (%d)" % docs_cnt) if docs_cnt > 0 else ""
+	var hist_note: String = (" · история: %d" % story.chat_story_log.size()) if not story.chat_story_log.is_empty() else " · новый чат"
+	show_toast("📁 Проект «%s»%s%s" % [project_manager.get_active_project_name(), docs_note, hist_note])
+
+func _exit_project_mode() -> void:
+	if project_manager == null or not project_manager.is_active or story == null:
+		return
+	if is_generating:
+		show_toast("Дождитесь завершения текущего ответа")
+		return
+	project_manager.save_project_context(story.chat_story_log, story.chat_tokens, story.chat_context_tokens)
+	project_manager.deactivate_project()
+	if mcp_agent != null and (mcp_agent.is_paused() or mcp_agent.is_active()):
+		mcp_agent.clear_paused_state()
+	var r_log_v: Variant = _regular_chat_backup.get("chat_story_log", [])
+	story.chat_story_log = (r_log_v as Array).duplicate(true) if r_log_v is Array else []
+	story.chat_tokens = int(_regular_chat_backup.get("chat_tokens", 0))
+	story.chat_context_tokens = int(_regular_chat_backup.get("chat_context_tokens", 0))
+	_regular_chat_backup.clear()
+	_update_project_banner()
+	if story.current_mode == "chat":
+		layout.apply_mode_visibility("chat", false, false, false)
+		rebuild_narrative()
+	_refresh_idle_status()
+	update_smartbar_ui()
+	_sync_status_controls_popup_state()
+	_flush_auto_save()
+	show_toast("💬 Вы вернулись в обычный чат")

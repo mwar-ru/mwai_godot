@@ -4,6 +4,7 @@ extends PanelContainer
 signal model_selected(vendor: Dictionary, model_name: String)
 signal favorites_changed()
 signal open_vendors_requested()
+signal vendor_models_refreshed(vendor_id: String, base_url: String)
 
 var vendor_manager: VendorManager
 var api: ApiClient
@@ -301,7 +302,7 @@ func _is_active_entry(v_dict: Dictionary, m_name: String) -> bool:
 	var act_vid: String = _active_vendor_id()
 	return m_name == api.model_name and (vid == act_vid or str(v_dict.get("base_url", "")).rstrip("/").to_lower() == api.base_url.rstrip("/").to_lower())
 
-func _make_collapsible_group_header(group_key: String, title_text: String, subtitle_text: String, count: int, is_expanded: bool) -> Control:
+func _make_collapsible_group_header(group_key: String, title_text: String, subtitle_text: String, count: int, is_expanded: bool, refresh_vendor: Dictionary = {}) -> Control:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
 	var hdr_panel: PanelContainer = PanelContainer.new()
@@ -391,7 +392,65 @@ func _make_collapsible_group_header(group_key: String, title_text: String, subti
 	)
 	hdr_panel.add_child(hit_btn)
 
-	return hdr_panel
+	if refresh_vendor.is_empty():
+		return hdr_panel
+
+	var wrap: HBoxContainer = HBoxContainer.new()
+	wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wrap.add_theme_constant_override("separation", 4)
+	hdr_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wrap.add_child(hdr_panel)
+
+	var ref_btn: Button = Button.new()
+	ref_btn.text = ""
+	ref_btn.custom_minimum_size = Vector2(32, 32)
+	ref_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	ref_btn.focus_mode = Control.FOCUS_NONE
+	ref_btn.tooltip_text = "Обновить список моделей и сбросить кэш автоопределения режимов"
+	IconManager.apply_button_icon(ref_btn, "refresh", 15, pal["accent"])
+	ref_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var r_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_canvas"], pal["border"], 1, 8, 4, 4)
+	var r_hv: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_hover"], pal["accent"], 1, 8, 4, 4)
+	ref_btn.add_theme_stylebox_override("normal", r_sb)
+	ref_btn.add_theme_stylebox_override("hover", r_hv)
+	ref_btn.add_theme_stylebox_override("pressed", r_hv)
+	ref_btn.add_theme_stylebox_override("disabled", r_sb)
+	var rv_copy: Dictionary = refresh_vendor
+	ref_btn.pressed.connect(func():
+		_refresh_vendor_models_inline(rv_copy, ref_btn)
+	)
+	wrap.add_child(ref_btn)
+	return wrap
+
+func _refresh_vendor_models_inline(v_dict: Dictionary, btn: Button) -> void:
+	if vendor_manager == null or v_dict.is_empty():
+		return
+	var vid: String = str(v_dict.get("id", ""))
+	var v_url: String = str(v_dict.get("base_url", ""))
+	var v_name: String = str(v_dict.get("name", vid))
+	if is_instance_valid(btn):
+		btn.disabled = true
+		btn.tooltip_text = "Обновление моделей (%s)..." % v_name
+	if api != null:
+		api.clear_provider_caches(v_url)
+	var temp_api: ApiClient = ApiClient.new()
+	temp_api.base_url = v_url
+	temp_api.provider = str(v_dict.get("protocol", "auto"))
+	temp_api.auth_token = str(v_dict.get("auth_token", ""))
+	temp_api.clear_provider_caches(v_url)
+	var res: Dictionary = await temp_api.fetch_models(get_tree())
+	if api != null:
+		api.reload_caches()
+	if is_instance_valid(btn):
+		btn.disabled = false
+		btn.tooltip_text = "Обновить список моделей и сбросить кэш автоопределения режимов"
+	if res.has("models") and res["models"] is Array and (res["models"] as Array).size() > 0:
+		vendor_manager.set_vendor_models(vid, res["models"] as Array)
+		_group_expanded["vendor_" + vid] = true
+		vendor_models_refreshed.emit(vid, v_url)
+		refresh_list()
+	else:
+		vendor_models_refreshed.emit(vid, v_url)
 
 func _make_model_row(v_dict: Dictionary, m_name: String, show_vendor_tag: bool) -> HBoxContainer:
 	var pal: Dictionary = ThemeManager.get_palette()
@@ -567,8 +626,6 @@ func refresh_list() -> void:
 			var v_name: String = str(v_dict.get("name", "Провайдер"))
 			var v_lower: String = v_name.to_lower()
 			var avail_models: Array[String] = vendor_manager.get_display_models_for_vendor(v_dict)
-			if avail_models.is_empty():
-				continue
 			var matched_models: Array[String] = []
 			for ms in avail_models:
 				if only_free and not VendorManager.is_free_model(v_dict, ms):
@@ -577,7 +634,8 @@ func refresh_list() -> void:
 					matched_models.append(ms)
 
 			if matched_models.is_empty():
-				continue
+				if is_searching or only_free:
+					continue
 
 			any_provider_shown = true
 			var grp_key: String = "vendor_" + vid
@@ -593,7 +651,7 @@ func refresh_list() -> void:
 				badge_parts.append(lim_short)
 			if bool(v_dict.get("safe_12b_mode", false)):
 				badge_parts.append("12B Safe")
-			grp.add_child(_make_collapsible_group_header(grp_key, "🔌 " + v_name, " · ".join(badge_parts), matched_models.size(), grp_open))
+			grp.add_child(_make_collapsible_group_header(grp_key, v_name, " · ".join(badge_parts), matched_models.size(), grp_open, v_dict))
 			if grp_open:
 				for ms in matched_models:
 					grp.add_child(_make_model_row(v_dict, ms, false))

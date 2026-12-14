@@ -11,6 +11,8 @@ signal compress_context
 signal open_find_in_page
 signal attach_file_requested
 signal clear_clipboard_cache_requested
+signal toggle_project_mode
+signal select_project_requested
 signal closed
 
 var is_open: bool = false
@@ -31,6 +33,8 @@ var _btn_compress: Button = null
 var _btn_find: Button = null
 var _btn_attach: Button = null
 var _btn_clip_cache: Button = null
+var _btn_project_mode: Button = null
+var _btn_project_select: Button = null
 var _section_labels: Array[Label] = []
 
 func _ready() -> void:
@@ -123,6 +127,21 @@ func _build_ui() -> void:
 	)
 	_vbox.add_child(_btn_clip_cache)
 
+	# Секция 4: Ведение проекта
+	_add_section_header("ВЕДЕНИЕ ПРОЕКТА")
+	var g4: GridContainer = _make_grid()
+	_btn_project_mode = _make_item_btn("Ведение проекта: Выкл", func():
+		close()
+		toggle_project_mode.emit()
+	)
+	_btn_project_select = _make_item_btn("Выбрать папку проекта...", func():
+		close()
+		select_project_requested.emit()
+	)
+	g4.add_child(_btn_project_mode)
+	g4.add_child(_btn_project_select)
+	_vbox.add_child(g4)
+
 	apply_theme()
 
 func _add_section_header(title: String) -> void:
@@ -170,13 +189,15 @@ func apply_theme() -> void:
 		lbl.add_theme_font_size_override("font_size", hdr_fs)
 		lbl.add_theme_color_override("font_color", pal["text_muted"])
 
-	for b in [_btn_fast, _btn_web, _btn_ctx, _btn_tmp, _btn_bulk_main, _btn_bulk_tmp, _btn_compress, _btn_find, _btn_attach, _btn_clip_cache]:
+	for b in [_btn_fast, _btn_web, _btn_ctx, _btn_tmp, _btn_bulk_main, _btn_bulk_tmp, _btn_compress, _btn_find, _btn_attach, _btn_clip_cache, _btn_project_mode, _btn_project_select]:
 		if b != null:
 			b.add_theme_font_size_override("font_size", btn_fs)
 	_style_neutral_btn(_btn_compress, "compress")
 	_style_neutral_btn(_btn_find, "search")
 	_style_neutral_btn(_btn_attach, "paperclip")
 	_style_neutral_btn(_btn_clip_cache, "trash")
+	_style_neutral_btn(_btn_project_mode, "folder_code")
+	_style_neutral_btn(_btn_project_select, "folder_open")
 
 func _style_neutral_btn(btn: Button, icon_name: String) -> void:
 	if btn == null:
@@ -230,24 +251,28 @@ func sync_state(state: Dictionary) -> void:
 	var red_c: Color = Color("#f87171") if dark else Color("#dc2626")
 	var amber_c: Color = Color("#f59e0b") if dark else Color("#b45309")
 
+	var is_quest_only: bool = bool(state.get("is_quest_only", false))
+	var is_chat: bool = bool(state.get("is_chat", true))
+	var is_gen: bool = bool(state.get("is_generating", false))
+
 	var fast_mode: bool = bool(state.get("fast_mode", false))
 	var cap_locked: bool = bool(state.get("reasoning_locked", false))
 	var cap_tip: String = str(state.get("reasoning_tooltip", ""))
 	if _btn_fast != null:
-		var lock_sfx: String = " (авто)" if cap_locked else ""
+		_btn_fast.disabled = cap_locked or is_gen
+		var lock_sfx: String = " (зафиксирован)" if cap_locked else ""
 		_btn_fast.text = ("Быстрый режим" + lock_sfx) if fast_mode else ("С размышлениями" + lock_sfx)
 		_btn_fast.tooltip_text = cap_tip
-		_style_colored_btn(_btn_fast, "bolt" if fast_mode else "brain", accent, not fast_mode)
+		var fast_ic: String = ("bolt_lock" if fast_mode else "brain_lock") if cap_locked else ("bolt" if fast_mode else "brain")
+		_style_colored_btn(_btn_fast, fast_ic, accent, not fast_mode)
 
 	var web_on: bool = bool(state.get("web_search", false))
 	if _btn_web != null:
+		_btn_web.disabled = is_gen
 		_btn_web.text = "Поиск в сети: Вкл" if web_on else "Поиск в сети: Выкл"
 		_btn_web.tooltip_text = "Поиск актуальной информации в интернете (DuckDuckGo / Wikipedia)"
 		_style_colored_btn(_btn_web, "globe", accent, web_on)
 
-	var is_quest_only: bool = bool(state.get("is_quest_only", false))
-	var is_chat: bool = bool(state.get("is_chat", true))
-	var is_gen: bool = bool(state.get("is_generating", false))
 	var no_ctx: bool = bool(state.get("no_context", false))
 	if _btn_ctx != null:
 		_btn_ctx.disabled = is_gen or is_quest_only
@@ -289,6 +314,19 @@ func sync_state(state: Dictionary) -> void:
 			_btn_clip_cache.text = "Кеш буфера обмена пуст"
 		_btn_clip_cache.disabled = (c_cnt == 0)
 		_style_neutral_btn(_btn_clip_cache, "trash")
+
+	var proj_active: bool = bool(state.get("project_active", false))
+	var proj_name: String = str(state.get("project_name", ""))
+	if _btn_project_mode != null:
+		_btn_project_mode.disabled = is_gen
+		_btn_project_mode.text = ("Проект: %s (Выйти)" % proj_name) if proj_active else "Ведение проекта (/project)"
+		_btn_project_mode.tooltip_text = "Выйти из режима «Ведение проекта» и вернуть обычный чат" if proj_active else "Открыть последний проект (или «Проект по умолчанию») с отдельным контекстом и автономной работой с файлами"
+		_style_colored_btn(_btn_project_mode, "folder_code", green_c if proj_active else accent, proj_active)
+	if _btn_project_select != null:
+		_btn_project_select.disabled = is_gen
+		_btn_project_select.text = "Сменить папку проекта..." if proj_active else "Выбрать папку проекта..."
+		_btn_project_select.tooltip_text = "Открыть окно выбора папки проекта (/project_select)"
+		_style_neutral_btn(_btn_project_select, "folder_open")
 
 func toggle_above(anchor: Control, state: Dictionary) -> void:
 	if is_open:

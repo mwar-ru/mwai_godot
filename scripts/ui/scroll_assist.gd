@@ -53,6 +53,22 @@ var _tree_hooked: bool = false
 var _last_tooltip_ctrl: Control = null
 var _last_tooltip_vp_w: float = 0.0
 
+# Sticky-шапка активного раскрытого сворачиваемого блока (код / мысли / инструмент)
+var _sticky_bar: PanelContainer = null
+var _sticky_title_btn: Button = null
+var _sticky_copy_btn: Button = null
+var _sticky_collapse_btn: Button = null
+var _sticky_target_ctrl: Control = null
+var _sticky_target_meta: Dictionary = {}
+var _sticky_last_kind: String = ""
+var _sticky_copied_until_ms: int = 0
+
+# Плавающие кнопки навигации по ленте (вверх к началу сообщения / вниз + возобновление автопрокрутки)
+var _nav_box: VBoxContainer = null
+var _btn_jump_up: Button = null
+var _btn_jump_down: Button = null
+var _nav_scroll_tween: Tween = null
+
 const TOUCH_DEADZONE_PX: float = 10.0
 const INERTIA_FRICTION: float = 6.5
 const THUMB_WIDTH: float = 30.0
@@ -68,6 +84,8 @@ func setup(p_host: Control, p_ui: Dictionary) -> void:
 	_setup_mmb_indicator()
 	_setup_thumb_handle()
 	_setup_selection_menu()
+	_setup_sticky_header()
+	_setup_feed_nav_buttons()
 	_hook_known_scroll_containers()
 	if not _tree_hooked and host != null and host.get_tree() != null:
 		_tree_hooked = true
@@ -236,7 +254,7 @@ func _deselect_control(ctrl: Control) -> void:
 func _find_selectable_text_control(node: Node, pos: Vector2) -> Control:
 	if node == null or not is_instance_valid(node):
 		return null
-	if node == _sel_menu_bar or node == _thumb_handle or node == _mmb_indicator:
+	if node == _sel_menu_bar or node == _thumb_handle or node == _mmb_indicator or node == _sticky_bar or node == _nav_box:
 		return null
 	if node is CanvasItem and not (node as CanvasItem).visible:
 		return null
@@ -844,6 +862,11 @@ func _input(event: InputEvent) -> void:
 				return
 
 		if te.pressed:
+			if _sticky_bar != null and _sticky_bar.visible and _sticky_bar.get_global_rect().grow(4.0).has_point(te.position):
+				return
+			if _nav_box != null and _nav_box.visible and _nav_box.get_global_rect().grow(4.0).has_point(te.position):
+				return
+			_cancel_nav_scroll_tween()
 			if not _touch_active:
 				_touch_velocity_y = 0.0
 				_inertia_target = null
@@ -910,6 +933,7 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
 		if mb.pressed and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
+			_cancel_nav_scroll_tween()
 			var wheel_sc: Control = _find_scroll_under_pos(host, mb.position)
 			if wheel_sc != null:
 				_show_thumb_for(wheel_sc)
@@ -1034,3 +1058,489 @@ func _process(delta: float) -> void:
 					_thumb_handle.visible = false
 				elif _thumb_visible_timer < THUMB_FADE_SEC:
 					_thumb_handle.modulate = Color(1, 1, 1, clampf(_thumb_visible_timer / THUMB_FADE_SEC, 0.0, 1.0))
+
+	# Sticky-шапка активного сворачиваемого блока и кнопки быстрой навигации ленты
+	_update_sticky_header()
+	_update_feed_nav_buttons()
+
+func apply_theme() -> void:
+	_apply_sticky_bar_style(_sticky_last_kind if _sticky_last_kind != "" else "code")
+	_apply_feed_nav_style()
+
+func _cancel_nav_scroll_tween() -> void:
+	if _nav_scroll_tween != null and is_instance_valid(_nav_scroll_tween):
+		_nav_scroll_tween.kill()
+	_nav_scroll_tween = null
+
+func _get_feed_scroll_container() -> ScrollContainer:
+	if ui.is_empty() or not ui.has("messages_scroll"):
+		return null
+	var sc_v: Variant = ui["messages_scroll"]
+	if not (sc_v is ScrollContainer) or not is_instance_valid(sc_v):
+		return null
+	var sc: ScrollContainer = sc_v as ScrollContainer
+	if not sc.is_visible_in_tree():
+		return null
+	if ui.has("welcome_scroll") and ui["welcome_scroll"] is Control and is_instance_valid(ui["welcome_scroll"]):
+		if (ui["welcome_scroll"] as Control).is_visible_in_tree():
+			return null
+	if ui.has("sandbox_panel") and ui["sandbox_panel"] is Control and is_instance_valid(ui["sandbox_panel"]):
+		if (ui["sandbox_panel"] as Control).is_visible_in_tree():
+			return null
+	return sc
+
+func _get_feed_viewport_bounds(sc: ScrollContainer) -> Vector2:
+	var sc_r: Rect2 = sc.get_global_rect()
+	var top_y: float = sc_r.position.y + 4.0
+	var bottom_y: float = sc_r.end.y - 8.0
+	if ui.has("smart_bar_panel") and ui["smart_bar_panel"] is Control and is_instance_valid(ui["smart_bar_panel"]):
+		var sb_c: Control = ui["smart_bar_panel"] as Control
+		if sb_c.is_visible_in_tree():
+			var sb_r: Rect2 = sb_c.get_global_rect()
+			if sb_r.size.y > 4.0:
+				top_y = maxf(top_y, sb_r.end.y + 4.0)
+	if ui.has("mobile_top_row") and ui["mobile_top_row"] is Control and is_instance_valid(ui["mobile_top_row"]):
+		var mt_c: Control = ui["mobile_top_row"] as Control
+		if mt_c.is_visible_in_tree():
+			var mt_r: Rect2 = mt_c.get_global_rect()
+			if mt_r.size.y > 4.0:
+				top_y = maxf(top_y, mt_r.end.y + 4.0)
+	if ui.has("bottom_dock_panel") and ui["bottom_dock_panel"] is Control and is_instance_valid(ui["bottom_dock_panel"]):
+		var bd_c: Control = ui["bottom_dock_panel"] as Control
+		if bd_c.is_visible_in_tree():
+			var bd_r: Rect2 = bd_c.get_global_rect()
+			if bd_r.size.y > 4.0:
+				bottom_y = minf(bottom_y, bd_r.position.y - 8.0)
+	if ui.has("choices_scroll") and ui["choices_scroll"] is Control and is_instance_valid(ui["choices_scroll"]):
+		var cs_c: Control = ui["choices_scroll"] as Control
+		if cs_c.is_visible_in_tree():
+			var cs_r: Rect2 = cs_c.get_global_rect()
+			if cs_r.size.y > 4.0:
+				bottom_y = minf(bottom_y, cs_r.position.y - 8.0)
+	return Vector2(top_y, bottom_y)
+
+func _setup_sticky_header() -> void:
+	if host == null or _sticky_bar != null:
+		return
+	_sticky_bar = PanelContainer.new()
+	_sticky_bar.visible = false
+	_sticky_bar.top_level = true
+	_sticky_bar.z_index = 42
+	_sticky_bar.mouse_filter = Control.MOUSE_FILTER_STOP
+	_sticky_bar.clip_contents = true
+
+	var row: HBoxContainer = HBoxContainer.new()
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 6)
+
+	_sticky_title_btn = Button.new()
+	_sticky_title_btn.flat = true
+	_sticky_title_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_sticky_title_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sticky_title_btn.clip_text = true
+	_sticky_title_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_sticky_title_btn.focus_mode = Control.FOCUS_NONE
+	_sticky_title_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_sticky_title_btn.tooltip_text = "Перейти к началу блока"
+	_sticky_title_btn.pressed.connect(_on_sticky_title_pressed)
+	row.add_child(_sticky_title_btn)
+
+	_sticky_copy_btn = Button.new()
+	_sticky_copy_btn.text = "📋 Копировать"
+	_sticky_copy_btn.focus_mode = Control.FOCUS_NONE
+	_sticky_copy_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_sticky_copy_btn.tooltip_text = "Копировать содержимое блока"
+	_sticky_copy_btn.pressed.connect(_on_sticky_copy_pressed)
+	row.add_child(_sticky_copy_btn)
+
+	_sticky_collapse_btn = Button.new()
+	_sticky_collapse_btn.text = "▲ Свернуть"
+	_sticky_collapse_btn.focus_mode = Control.FOCUS_NONE
+	_sticky_collapse_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_sticky_collapse_btn.tooltip_text = "Свернуть этот блок"
+	_sticky_collapse_btn.pressed.connect(_on_sticky_collapse_pressed)
+	row.add_child(_sticky_collapse_btn)
+
+	_sticky_bar.add_child(row)
+	host.add_child(_sticky_bar)
+	_apply_sticky_bar_style("code")
+
+func _apply_sticky_bar_style(kind: String = "code") -> void:
+	if _sticky_bar == null or not is_instance_valid(_sticky_bar):
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var is_dark: bool = ThemeManager.is_dark
+	var accent: Color = pal["accent"]
+	var border_col: Color = pal["border"]
+	var bg_col: Color = pal["bg_subtle"] if is_dark else pal["bg_panel"]
+	if kind == "thinking":
+		border_col = Color(accent.r, accent.g, accent.b, 0.55)
+		bg_col = Color(bg_col.r, bg_col.g, bg_col.b, 0.96)
+	elif kind == "tool":
+		border_col = Color(0.95, 0.68, 0.28, 0.62) if is_dark else Color(0.80, 0.50, 0.10, 0.55)
+		bg_col = Color(bg_col.r, bg_col.g, bg_col.b, 0.96)
+	else:
+		border_col = Color(accent.r, accent.g, accent.b, 0.45)
+		bg_col = Color(bg_col.r, bg_col.g, bg_col.b, 0.96)
+
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.bg_color = bg_col
+	sb.border_color = border_col
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(8)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 8
+	sb.content_margin_top = 4
+	sb.content_margin_bottom = 4
+	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.24 if is_dark else 0.12)
+	sb.shadow_size = 4
+	sb.shadow_offset = Vector2(0, 2)
+	_sticky_bar.add_theme_stylebox_override("panel", sb)
+
+	var fs: int = maxi(12, CommonStyle.caption_font_size())
+	if _sticky_title_btn != null:
+		_sticky_title_btn.add_theme_font_size_override("font_size", fs)
+		_sticky_title_btn.add_theme_color_override("font_color", pal["text"])
+		_sticky_title_btn.add_theme_color_override("font_hover_color", accent)
+	for b_act in [_sticky_copy_btn, _sticky_collapse_btn]:
+		if b_act == null:
+			continue
+		b_act.add_theme_font_size_override("font_size", fs)
+		var b_norm: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(pal["bg_canvas"].r, pal["bg_canvas"].g, pal["bg_canvas"].b, 0.65), pal["border"], 1, 6, 8, 3)
+		var b_hov: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_hover"], accent, 1, 6, 8, 3)
+		b_act.add_theme_stylebox_override("normal", b_norm)
+		b_act.add_theme_stylebox_override("hover", b_hov)
+		b_act.add_theme_stylebox_override("pressed", b_hov)
+		b_act.add_theme_color_override("font_color", pal["text"])
+		b_act.add_theme_color_override("font_hover_color", accent)
+
+func _find_sticky_block_recursive(node: Node, top_y: float, bottom_y: float, best: Dictionary) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	if node is Control:
+		var ctrl: Control = node as Control
+		if not ctrl.visible:
+			return
+		var r: Rect2 = ctrl.get_global_rect()
+		if r.end.y < top_y or r.position.y > bottom_y:
+			return
+		if ctrl.has_meta("_mw_sticky_block"):
+			var meta_v: Variant = ctrl.get_meta("_mw_sticky_block")
+			if meta_v is Dictionary:
+				var meta: Dictionary = meta_v as Dictionary
+				var expanded: bool = true
+				var exp_fn: Variant = meta.get("is_expanded_fn", Callable())
+				if exp_fn is Callable and (exp_fn as Callable).is_valid():
+					expanded = bool((exp_fn as Callable).call())
+				if expanded and r.size.y >= 110.0:
+					var hdr_y: float = r.position.y
+					var hdr_v: Variant = meta.get("header_node", null)
+					if hdr_v is Control and is_instance_valid(hdr_v) and (hdr_v as Control).is_visible_in_tree():
+						hdr_y = (hdr_v as Control).get_global_rect().position.y
+					if hdr_y < top_y - 4.0 and r.end.y > top_y + 44.0:
+						# Предпочитаем самый глубокий/вложенный блок (например код внутри развёрнутых мыслей)
+						var prev_h: float = float(best.get("height", 1e9))
+						if not best.has("ctrl") or r.size.y <= prev_h:
+							best["ctrl"] = ctrl
+							best["meta"] = meta
+							best["rect"] = r
+							best["height"] = r.size.y
+	for ch in node.get_children():
+		_find_sticky_block_recursive(ch, top_y, bottom_y, best)
+
+func _update_sticky_header() -> void:
+	if _sticky_bar == null or not is_instance_valid(_sticky_bar):
+		return
+	var sc: ScrollContainer = _get_feed_scroll_container()
+	if sc == null:
+		_sticky_bar.visible = false
+		_sticky_target_ctrl = null
+		return
+	var bounds: Vector2 = _get_feed_viewport_bounds(sc)
+	var top_y: float = bounds.x
+	var bottom_y: float = bounds.y
+	if bottom_y - top_y < 90.0:
+		_sticky_bar.visible = false
+		_sticky_target_ctrl = null
+		return
+
+	var cards: Array[Control] = NarrativeManager.get_visible_feed_cards(ui)
+	var best: Dictionary = {}
+	for c in cards:
+		_find_sticky_block_recursive(c, top_y, bottom_y, best)
+
+	if not best.has("ctrl"):
+		_sticky_bar.visible = false
+		_sticky_target_ctrl = null
+		_sticky_target_meta = {}
+		return
+
+	var ctrl: Control = best["ctrl"] as Control
+	var meta: Dictionary = best["meta"] as Dictionary
+	var br: Rect2 = best["rect"] as Rect2
+	var kind: String = str(meta.get("kind", "code"))
+
+	if _sticky_target_ctrl != ctrl:
+		_sticky_copied_until_ms = 0
+	_sticky_target_ctrl = ctrl
+	_sticky_target_meta = meta
+
+	if kind != _sticky_last_kind:
+		_sticky_last_kind = kind
+		_apply_sticky_bar_style(kind)
+
+	var title_txt: String = str(meta.get("title", "Блок"))
+	if _sticky_title_btn != null and _sticky_title_btn.text != title_txt:
+		_sticky_title_btn.text = title_txt
+
+	var copy_v: Variant = meta.get("copy_fn", Callable())
+	var can_copy: bool = (copy_v is Callable and (copy_v as Callable).is_valid())
+	var sc_r: Rect2 = sc.get_global_rect()
+	var is_compact: bool = sc_r.size.x < 430.0
+	if _sticky_copy_btn != null:
+		_sticky_copy_btn.visible = can_copy
+		if can_copy:
+			if Time.get_ticks_msec() < _sticky_copied_until_ms:
+				_sticky_copy_btn.text = "✓" if is_compact else "✓ Скопировано"
+			else:
+				_sticky_copy_btn.text = "📋" if is_compact else "📋 Копировать"
+	if _sticky_collapse_btn != null:
+		_sticky_collapse_btn.text = "▲" if is_compact else "▲ Свернуть"
+
+	var right_margin: float = 16.0
+	if ui.has("feed_vscrollbar") and ui["feed_vscrollbar"] is Control and is_instance_valid(ui["feed_vscrollbar"]):
+		if (ui["feed_vscrollbar"] as Control).visible:
+			right_margin = 18.0
+	var bar_x: float = clampf(br.position.x, sc_r.position.x + 6.0, sc_r.end.x - 140.0)
+	var max_w: float = maxf(140.0, sc_r.end.x - right_margin - bar_x)
+	var bar_w: float = clampf(br.size.x, minf(220.0, max_w), max_w)
+	var bar_h: float = maxf(32.0, _sticky_bar.get_combined_minimum_size().y)
+	var bar_y: float = minf(top_y, br.end.y - bar_h)
+
+	_sticky_bar.position = Vector2(roundf(bar_x), roundf(bar_y))
+	_sticky_bar.size = Vector2(roundf(bar_w), roundf(bar_h))
+	_sticky_bar.visible = true
+
+func _on_sticky_title_pressed() -> void:
+	if _sticky_target_ctrl == null or not is_instance_valid(_sticky_target_ctrl):
+		return
+	var sc: ScrollContainer = _get_feed_scroll_container()
+	if sc == null:
+		return
+	var bounds: Vector2 = _get_feed_viewport_bounds(sc)
+	var top_y: float = bounds.x
+	var max_sc: float = NarrativeManager.get_max_scroll(sc)
+	var cur_top: float = _sticky_target_ctrl.get_global_rect().position.y
+	var target_v: float = clampf(float(sc.scroll_vertical) + (cur_top - (top_y + 6.0)), 0.0, max_sc)
+	_mark_user_scrolled_up()
+	_animate_feed_scroll_to(sc, target_v)
+
+func _on_sticky_copy_pressed() -> void:
+	var copy_v: Variant = _sticky_target_meta.get("copy_fn", Callable())
+	if copy_v is Callable and (copy_v as Callable).is_valid():
+		(copy_v as Callable).call()
+		_sticky_copied_until_ms = Time.get_ticks_msec() + 1300
+
+func _on_sticky_collapse_pressed() -> void:
+	var toggle_v: Variant = _sticky_target_meta.get("toggle_fn", Callable())
+	if not (toggle_v is Callable and (toggle_v as Callable).is_valid()):
+		return
+	var sc: ScrollContainer = _get_feed_scroll_container()
+	var restore_v: float = -1.0
+	if sc != null and _sticky_target_ctrl != null and is_instance_valid(_sticky_target_ctrl):
+		var bounds: Vector2 = _get_feed_viewport_bounds(sc)
+		var orig_top_y: float = _sticky_target_ctrl.get_global_rect().position.y
+		if orig_top_y < bounds.x:
+			restore_v = maxf(0.0, float(sc.scroll_vertical) + (orig_top_y - (bounds.x + 8.0)))
+	(toggle_v as Callable).call()
+	if _sticky_bar != null:
+		_sticky_bar.visible = false
+	_sticky_target_ctrl = null
+	_sticky_target_meta = {}
+	if sc != null and restore_v >= 0.0:
+		_mark_user_scrolled_up()
+		var apply_restore := func() -> void:
+			if sc == null or not is_instance_valid(sc):
+				return
+			var max_sc: float = NarrativeManager.get_max_scroll(sc)
+			sc.scroll_vertical = int(roundf(clampf(restore_v, 0.0, max_sc)))
+		apply_restore.call_deferred()
+
+func _setup_feed_nav_buttons() -> void:
+	if host == null or _nav_box != null:
+		return
+	_nav_box = VBoxContainer.new()
+	_nav_box.visible = false
+	_nav_box.top_level = true
+	_nav_box.z_index = 46
+	_nav_box.mouse_filter = Control.MOUSE_FILTER_PASS
+	_nav_box.add_theme_constant_override("separation", 6)
+
+	var is_touch: bool = (DisplayServer.is_touchscreen_available() or OS.has_feature("android") or OS.has_feature("ios"))
+	var sz: float = 40.0 if is_touch else 34.0
+
+	_btn_jump_up = Button.new()
+	_btn_jump_up.custom_minimum_size = Vector2(sz, sz)
+	_btn_jump_up.focus_mode = Control.FOCUS_NONE
+	_btn_jump_up.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_btn_jump_up.tooltip_text = "К началу сообщения / выше"
+	_btn_jump_up.pressed.connect(_on_jump_up_pressed)
+	_nav_box.add_child(_btn_jump_up)
+
+	_btn_jump_down = Button.new()
+	_btn_jump_down.custom_minimum_size = Vector2(sz, sz)
+	_btn_jump_down.focus_mode = Control.FOCUS_NONE
+	_btn_jump_down.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_btn_jump_down.tooltip_text = "Вниз к последнему сообщению и автопрокрутке"
+	_btn_jump_down.pressed.connect(_on_jump_down_pressed)
+	_nav_box.add_child(_btn_jump_down)
+
+	host.add_child(_nav_box)
+	_apply_feed_nav_style()
+
+func _apply_feed_nav_style() -> void:
+	if _nav_box == null or not is_instance_valid(_nav_box):
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var is_dark: bool = ThemeManager.is_dark
+	var accent: Color = pal["accent"]
+	var bg_base: Color = pal["bg_subtle"] if is_dark else pal["bg_panel"]
+	var sb_n: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(bg_base.r, bg_base.g, bg_base.b, 0.90), pal["border"], 1, 18, 0, 0)
+	sb_n.shadow_color = Color(0.0, 0.0, 0.0, 0.24 if is_dark else 0.12)
+	sb_n.shadow_size = 4
+	sb_n.shadow_offset = Vector2(0, 2)
+	var sb_h: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_hover"], accent, 1, 18, 0, 0)
+	sb_h.shadow_color = sb_n.shadow_color
+	sb_h.shadow_size = 4
+	sb_h.shadow_offset = Vector2(0, 2)
+
+	var icon_sz: int = 18 if (DisplayServer.is_touchscreen_available() or OS.has_feature("android") or OS.has_feature("ios")) else 16
+	if _btn_jump_up != null:
+		_btn_jump_up.text = ""
+		_btn_jump_up.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		IconManager.apply_button_icon(_btn_jump_up, "chevron_up", icon_sz, pal["text"])
+		_btn_jump_up.add_theme_stylebox_override("normal", sb_n)
+		_btn_jump_up.add_theme_stylebox_override("hover", sb_h)
+		_btn_jump_up.add_theme_stylebox_override("pressed", sb_h)
+	if _btn_jump_down != null:
+		_btn_jump_down.text = ""
+		_btn_jump_down.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		IconManager.apply_button_icon(_btn_jump_down, "chevron_down", icon_sz, accent)
+		_btn_jump_down.add_theme_stylebox_override("normal", sb_n)
+		_btn_jump_down.add_theme_stylebox_override("hover", sb_h)
+		_btn_jump_down.add_theme_stylebox_override("pressed", sb_h)
+
+func _update_feed_nav_buttons() -> void:
+	if _nav_box == null or not is_instance_valid(_nav_box):
+		return
+	var sc: ScrollContainer = _get_feed_scroll_container()
+	if sc == null:
+		_nav_box.visible = false
+		return
+	var max_sc: float = NarrativeManager.get_max_scroll(sc)
+	if max_sc < 48.0:
+		_nav_box.visible = false
+		return
+	var cur_v: float = float(sc.scroll_vertical)
+	var show_up: bool = cur_v > 18.0
+	var show_down: bool = (max_sc - cur_v) > 28.0
+	if _btn_jump_up != null:
+		_btn_jump_up.visible = show_up
+	if _btn_jump_down != null:
+		_btn_jump_down.visible = show_down
+	if not show_up and not show_down:
+		_nav_box.visible = false
+		return
+
+	var bounds: Vector2 = _get_feed_viewport_bounds(sc)
+	var bottom_y: float = bounds.y
+	var top_y: float = bounds.x
+	if bottom_y - top_y < 70.0:
+		_nav_box.visible = false
+		return
+
+	var sc_r: Rect2 = sc.get_global_rect()
+	var box_sz: Vector2 = _nav_box.get_combined_minimum_size()
+	var right_pad: float = 12.0
+	if ui.has("feed_vscrollbar") and ui["feed_vscrollbar"] is Control and is_instance_valid(ui["feed_vscrollbar"]):
+		if (ui["feed_vscrollbar"] as Control).visible:
+			right_pad = 16.0
+	if _thumb_handle != null and _thumb_handle.visible and _thumb_target == sc:
+		right_pad = maxf(right_pad, THUMB_WIDTH + 14.0)
+
+	var nx: float = maxf(sc_r.position.x + 8.0, sc_r.end.x - box_sz.x - right_pad)
+	var ny: float = maxf(top_y + 4.0, bottom_y - box_sz.y - 6.0)
+	_nav_box.position = Vector2(roundf(nx), roundf(ny))
+	_nav_box.size = box_sz
+	_nav_box.visible = true
+
+func _mark_user_scrolled_up() -> void:
+	ui["_user_scrolling_until_ms"] = Time.get_ticks_msec() + 1200
+	if ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
+		(ui["_live_stream_state"] as Dictionary)["auto_scroll"] = false
+
+func _animate_feed_scroll_to(sc: ScrollContainer, target_v: float, on_done: Callable = Callable()) -> void:
+	_cancel_nav_scroll_tween()
+	_inertia_target = null
+	_touch_velocity_y = 0.0
+	if sc == null or not is_instance_valid(sc):
+		return
+	var start_v: float = float(sc.scroll_vertical)
+	if absf(target_v - start_v) < 3.0:
+		sc.scroll_vertical = int(roundf(target_v))
+		if on_done.is_valid():
+			on_done.call()
+		return
+	_nav_scroll_tween = create_tween()
+	_nav_scroll_tween.set_trans(Tween.TRANS_CUBIC)
+	_nav_scroll_tween.set_ease(Tween.EASE_OUT)
+	_nav_scroll_tween.tween_property(sc, "scroll_vertical", int(roundf(target_v)), 0.22)
+	if on_done.is_valid():
+		_nav_scroll_tween.finished.connect(on_done)
+
+func _on_jump_up_pressed() -> void:
+	var sc: ScrollContainer = _get_feed_scroll_container()
+	if sc == null:
+		return
+	var bounds: Vector2 = _get_feed_viewport_bounds(sc)
+	var top_y: float = bounds.x
+	var max_sc: float = NarrativeManager.get_max_scroll(sc)
+	var cards: Array[Control] = NarrativeManager.get_visible_feed_cards(ui)
+	var target_v: float = 0.0
+	var found: bool = false
+	for i in range(cards.size() - 1, -1, -1):
+		var c: Control = cards[i]
+		if c == null or not is_instance_valid(c):
+			continue
+		var cr: Rect2 = c.get_global_rect()
+		if cr.position.y < top_y - 12.0:
+			target_v = clampf(float(sc.scroll_vertical) + (cr.position.y - (top_y + 6.0)), 0.0, max_sc)
+			found = true
+			break
+	if not found:
+		target_v = 0.0
+	_mark_user_scrolled_up()
+	_animate_feed_scroll_to(sc, target_v)
+
+func _on_jump_down_pressed() -> void:
+	var sc: ScrollContainer = _get_feed_scroll_container()
+	if sc == null:
+		return
+	# Сразу возвращаем флаг автопрокрутки, чтобы стриминг не замораживался во время анимации
+	ui["_user_scrolling_until_ms"] = 0
+	ui["_restore_scroll_from_bottom"] = 0.0
+	ui["last_user_card"] = null
+	if ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
+		var lst: Dictionary = ui["_live_stream_state"] as Dictionary
+		lst["auto_scroll"] = true
+		lst["last_pinned_v"] = -1
+	if host != null and is_instance_valid(host) and "_user_scrolled_up_during_gen" in host:
+		host.set("_user_scrolled_up_during_gen", false)
+	var max_sc: float = NarrativeManager.get_max_scroll(sc)
+	var finish_cb := func() -> void:
+		if host != null and is_instance_valid(host) and host.has_method("resume_feed_autoscroll"):
+			host.call("resume_feed_autoscroll")
+		else:
+			NarrativeManager.scroll_to_bottom_and_resume_autoscroll(ui)
+	_animate_feed_scroll_to(sc, max_sc, finish_cb)

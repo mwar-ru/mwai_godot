@@ -490,27 +490,63 @@ static func get_windows_clipboard_file_paths() -> PackedStringArray:
 			out.append(p)
 	return out
 
+static func _to_win_native_path(p: String) -> String:
+	var s: String = p.strip_edges()
+	if s.begins_with("user://") or s.begins_with("res://"):
+		s = ProjectSettings.globalize_path(s)
+	var is_unc: bool = s.begins_with("//") or s.begins_with("\\\\")
+	s = s.replace("/", "\\")
+	while s.find("\\\\") != -1:
+		s = s.replace("\\\\", "\\")
+	if is_unc:
+		s = "\\" + s
+	return s
+
 static func open_attachment_file(path: String) -> Dictionary:
 	var clean: String = path.strip_edges()
+	if clean.begins_with("user://") or clean.begins_with("res://"):
+		clean = ProjectSettings.globalize_path(clean)
 	if clean == "":
 		return {"ok": false, "error": "У этого вложения не сохранён локальный путь."}
 	if not FileAccess.file_exists(clean) and not DirAccess.dir_exists_absolute(clean):
 		return {"ok": false, "error": "Файл не найден на устройстве (возможно, удалён или перемещён):\n%s" % clean}
-	var err: int = OS.shell_open(clean)
+	var target: String = _to_win_native_path(clean) if OS.has_feature("windows") else clean
+	var err: int = OS.shell_open(target)
 	if err != OK:
 		return {"ok": false, "error": "Не удалось открыть файл штатным приложением (код %d)" % err}
 	return {"ok": true, "error": ""}
 
 static func open_containing_folder(path: String) -> Dictionary:
 	var clean: String = path.strip_edges()
-	var folder: String = clean.get_base_dir() if clean != "" else ""
+	if clean.begins_with("user://") or clean.begins_with("res://"):
+		clean = ProjectSettings.globalize_path(clean)
+	var is_dir_direct: bool = clean != "" and DirAccess.dir_exists_absolute(clean)
+	var folder: String = clean if is_dir_direct else (clean.get_base_dir() if clean != "" else "")
 	if folder == "" or not DirAccess.dir_exists_absolute(folder):
 		return {"ok": false, "error": "Папка файла не найдена на устройстве."}
-	if OS.has_feature("windows") and FileAccess.file_exists(clean):
-		var win_p: String = clean.replace("/", "\\")
-		OS.create_process("explorer.exe", PackedStringArray(["/select," + win_p]))
-		return {"ok": true, "error": ""}
-	var err: int = OS.shell_open(folder)
+	var has_file: bool = (not is_dir_direct) and FileAccess.file_exists(clean)
+	if OS.has_method("shell_show_in_file_manager"):
+		var show_target: String = clean if has_file else folder
+		if OS.has_feature("windows"):
+			show_target = _to_win_native_path(show_target)
+		var show_err: int = int(OS.call("shell_show_in_file_manager", show_target, true))
+		if show_err == OK:
+			return {"ok": true, "error": ""}
+	if OS.has_feature("windows"):
+		if has_file:
+			var win_p: String = _to_win_native_path(clean)
+			var pid_sel: int = OS.create_process("explorer.exe", PackedStringArray(["/select,", win_p]))
+			if pid_sel > 0:
+				return {"ok": true, "error": ""}
+		var win_f: String = _to_win_native_path(folder)
+		var pid_dir: int = OS.create_process("explorer.exe", PackedStringArray([win_f]))
+		if pid_dir > 0:
+			return {"ok": true, "error": ""}
+	elif OS.has_feature("macos") and has_file:
+		var pid_mac: int = OS.create_process("open", PackedStringArray(["-R", clean]))
+		if pid_mac > 0:
+			return {"ok": true, "error": ""}
+	var err: int = OS.shell_open(_to_win_native_path(folder) if OS.has_feature("windows") else folder)
 	if err != OK:
 		return {"ok": false, "error": "Не удалось открыть папку (код %d)" % err}
 	return {"ok": true, "error": ""}

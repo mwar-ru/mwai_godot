@@ -108,6 +108,14 @@ static func _get_svg_body(icon_name: String) -> String:
 			return '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/>'
 		"star":
 			return '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>'
+		"brain_lock":
+			return '<path d="M9.5 3a3.5 3.5 0 0 0-3.3 4.6A3.5 3.5 0 0 0 4 11a3.5 3.5 0 0 0 1.4 2.8A3.5 3.5 0 0 0 9 19.5V21h2V3h-1.5z"/><path d="M14.5 3a3.5 3.5 0 0 1 3.3 4.6A3.5 3.5 0 0 1 19.5 10"/><rect x="13" y="14" width="9" height="7" rx="1.5"/><path d="M15 14v-2a2.5 2.5 0 0 1 5 0v2"/>'
+		"bolt_lock":
+			return '<polygon points="12 2 3 13 10.5 13 9.5 21 15 13.5 10.5 13.5 12 2"/><rect x="13" y="14" width="9" height="7" rx="1.5"/><path d="M15 14v-2a2.5 2.5 0 0 1 5 0v2"/>'
+		"folder_code":
+			return '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><polyline points="10 12 8 14 10 16"/><polyline points="14 12 16 14 14 16"/>'
+		"folder_open":
+			return '<path d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v2H2V6z"/><path d="M2 10h20l-2 9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2l-2-9z"/>'
 		_:
 			return '<circle cx="12" cy="12" r="8"/>'
 

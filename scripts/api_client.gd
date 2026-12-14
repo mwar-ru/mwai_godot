@@ -101,6 +101,50 @@ func _save_reasoning_cache() -> void:
 		f.store_string(JSON.stringify(_model_reasoning_cache))
 		f.close()
 
+func reload_caches() -> void:
+	_ctx_cache_loaded = false
+	_reasoning_cache_loaded = false
+	_model_ctx_cache.clear()
+	_model_reasoning_cache.clear()
+	_load_ctx_cache()
+	_load_reasoning_cache()
+
+func clear_reasoning_cache_for_url(p_url: String) -> void:
+	_load_reasoning_cache()
+	var u_prefix: String = p_url.strip_edges().to_lower().trim_suffix("/") + "|"
+	if u_prefix == "|":
+		return
+	var rm_keys: Array[String] = []
+	for k in _model_reasoning_cache.keys():
+		if str(k).begins_with(u_prefix):
+			rm_keys.append(str(k))
+	for rk in rm_keys:
+		_model_reasoning_cache.erase(rk)
+	var streak_rm: Array[String] = []
+	for sk in _no_think_streak.keys():
+		if str(sk).begins_with(u_prefix):
+			streak_rm.append(str(sk))
+	for srk in streak_rm:
+		_no_think_streak.erase(srk)
+	_save_reasoning_cache()
+
+func clear_ctx_cache_for_url(p_url: String) -> void:
+	_load_ctx_cache()
+	var u_prefix: String = p_url.strip_edges().to_lower().trim_suffix("/") + "|"
+	if u_prefix == "|":
+		return
+	var rm_keys: Array[String] = []
+	for k in _model_ctx_cache.keys():
+		if str(k).begins_with(u_prefix):
+			rm_keys.append(str(k))
+	for rk in rm_keys:
+		_model_ctx_cache.erase(rk)
+	_save_ctx_cache()
+
+func clear_provider_caches(p_url: String) -> void:
+	clear_reasoning_cache_for_url(p_url)
+	clear_ctx_cache_for_url(p_url)
+
 static func _reasoning_source_priority(src: String) -> int:
 	match src:
 		"manual": return 5
@@ -123,6 +167,43 @@ static func infer_reasoning_from_model_info(p_model: String, meta_dict: Dictiona
 					var as_s: String = str(a).strip_edges().to_lower()
 					if as_s != "":
 						aliases.append(as_s)
+	# 0) Явные стандартные метаданные модели (top-level / meta / meta.llamaswap): reasoning, reasoning_mode, reasoning_effort, supports_thinking
+	var meta_sources: Array[Dictionary] = [meta_dict]
+	if meta_dict.has("meta") and meta_dict["meta"] is Dictionary:
+		var m_top: Dictionary = meta_dict["meta"] as Dictionary
+		meta_sources.append(m_top)
+		if m_top.has("llamaswap") and m_top["llamaswap"] is Dictionary:
+			meta_sources.append(m_top["llamaswap"] as Dictionary)
+	for ms_d in meta_sources:
+		if ms_d.has("supports_thinking") and not bool(ms_d["supports_thinking"]):
+			return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: supports_thinking = false"}
+		if ms_d.has("reasoning"):
+			var rv: Variant = ms_d["reasoning"]
+			if rv is bool:
+				if not (rv as bool):
+					return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: reasoning = false"}
+			else:
+				var rs: String = str(rv).strip_edges().to_lower()
+				if rs in ["none", "off", "false", "disabled", "no", "0"]:
+					return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: reasoning = " + rs}
+				elif rs in ["always", "only", "required", "forced", "on_only"]:
+					return {"mode": REASONING_ONLY, "source": "metadata", "reason": "Метаданные провайдера: reasoning = " + rs}
+				elif rs in ["hybrid", "optional", "auto", "toggle"]:
+					return {"mode": REASONING_HYBRID, "source": "metadata", "reason": "Метаданные провайдера: гибридный режим"}
+		if ms_d.has("reasoning_mode"):
+			var rms: String = str(ms_d["reasoning_mode"]).strip_edges().to_lower()
+			if rms in ["none", "off", "false", "disabled", "no_thinking", "no_thinking_only"]:
+				return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: reasoning_mode = " + rms}
+			elif rms in ["always", "only", "required", "forced", "thinking_only"]:
+				return {"mode": REASONING_ONLY, "source": "metadata", "reason": "Метаданные провайдера: reasoning_mode = " + rms}
+			elif rms in ["hybrid", "optional", "auto"]:
+				return {"mode": REASONING_HYBRID, "source": "metadata", "reason": "Метаданные провайдера: гибридный режим"}
+		if ms_d.has("reasoning_effort"):
+			var ref_s: String = str(ms_d["reasoning_effort"]).strip_edges().to_lower()
+			if ref_s in ["none", "off", "0", "disabled"]:
+				return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: reasoning_effort = " + ref_s}
+			elif ref_s in ["minimal", "low", "medium", "high", "xhigh"]:
+				return {"mode": REASONING_ONLY, "source": "metadata", "reason": "Метаданные провайдера: reasoning_effort = " + ref_s}
 	# 1) Ollama /api/show capabilities
 	if meta_dict.has("capabilities") and meta_dict["capabilities"] is Array:
 		var caps: Array = meta_dict["capabilities"] as Array
@@ -1122,7 +1203,10 @@ func _extract_delta(json: Dictionary) -> Dictionary:
 	if json.has("choices") and json["choices"] is Array and json["choices"].size() > 0:
 		var ch0: Dictionary = json["choices"][0]
 		var delta_obj: Dictionary = ch0.get("delta", ch0.get("message", {}))
-		r_chunk = str(delta_obj.get("reasoning_content", delta_obj.get("reasoning", "")))
+		var raw_r: Variant = delta_obj.get("reasoning_content", null)
+		if raw_r == null or str(raw_r) == "":
+			raw_r = delta_obj.get("reasoning", null)
+		r_chunk = str(raw_r) if raw_r != null else ""
 		var raw_c: Variant = delta_obj.get("content", "")
 		c_chunk = str(raw_c) if raw_c != null else ""
 	elif json.has("message"):
@@ -1162,9 +1246,11 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 		state["is_in_reasoning_field"] = true
 		state["thinking_tokens"] = int(state["thinking_tokens"]) + int(ceil(r_chunk.length() / 3.0))
 		state["raw_thinking_text"] = str(state.get("raw_thinking_text", "")) + r_chunk
-		if not req_fast_mode:
-			state["thinking_text"] = str(state["thinking_text"]) + r_chunk
-			thinking_token_received.emit(r_chunk)
+		state["thinking_text"] = str(state["thinking_text"]) + r_chunk
+		thinking_token_received.emit(r_chunk)
+		if req_fast_mode and not bool(state.get("_rt_think_locked", false)) and str(state.get("raw_thinking_text", "")).strip_edges().length() >= 4:
+			state["_rt_think_locked"] = true
+			record_model_reasoning_capability(base_url, model_name, REASONING_ONLY, "runtime", "Модель размышляет несмотря на быстрый режим", true)
 
 	if c_chunk != "":
 		if bool(state["is_in_reasoning_field"]):
@@ -1188,9 +1274,11 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 
 				state["thinking_tokens"] = int(state["thinking_tokens"]) + int(ceil(th_part.length() / 3.0))
 				state["raw_thinking_text"] = str(state.get("raw_thinking_text", "")) + th_part
-				if not req_fast_mode:
-					state["thinking_text"] = str(state["thinking_text"]) + th_part
-					thinking_token_received.emit(th_part)
+				state["thinking_text"] = str(state["thinking_text"]) + th_part
+				thinking_token_received.emit(th_part)
+				if req_fast_mode and not bool(state.get("_rt_think_locked", false)) and str(state.get("raw_thinking_text", "")).strip_edges().length() >= 4:
+					state["_rt_think_locked"] = true
+					record_model_reasoning_capability(base_url, model_name, REASONING_ONLY, "runtime", "Модель размышляет несмотря на быстрый режим", true)
 
 				state["is_in_think_tag"] = false
 				if int(state["thinking_end_time"]) == 0:
@@ -1199,9 +1287,11 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 			else:
 				state["thinking_tokens"] = int(state["thinking_tokens"]) + int(ceil(c_chunk.length() / 3.0))
 				state["raw_thinking_text"] = str(state.get("raw_thinking_text", "")) + c_chunk
-				if not req_fast_mode:
-					state["thinking_text"] = str(state["thinking_text"]) + c_chunk
-					thinking_token_received.emit(c_chunk)
+				state["thinking_text"] = str(state["thinking_text"]) + c_chunk
+				thinking_token_received.emit(c_chunk)
+				if req_fast_mode and not bool(state.get("_rt_think_locked", false)) and str(state.get("raw_thinking_text", "")).strip_edges().length() >= 4:
+					state["_rt_think_locked"] = true
+					record_model_reasoning_capability(base_url, model_name, REASONING_ONLY, "runtime", "Модель размышляет несмотря на быстрый режим", true)
 				c_chunk = ""
 
 		if c_chunk != "":
@@ -1405,6 +1495,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 					payload_dict["thinking"] = {"type": "disabled"}
 				elif is_local_srv:
 					payload_dict["think"] = false
+					payload_dict["reasoning_effort"] = "none"
 					payload_dict["chat_template_kwargs"] = {"enable_thinking": false}
 
 	if _cancel_requested:
@@ -1632,7 +1723,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	var thinking_str: String = str(state["thinking_text"])
 	var extracted_think: String = LLMJsonParser.extract_think_tag(narrative_str)
 	if extracted_think != "":
-		if not req_fast_mode and thinking_str == "":
+		if thinking_str == "":
 			thinking_str = extracted_think
 		narrative_str = LLMJsonParser.strip_think_tag(narrative_str)
 
@@ -1765,11 +1856,11 @@ func _emit_stream_canceled(state: Dictionary, req_fast_mode: bool, start_time: i
 	var open_th_idx: int = part_n.to_lower().find("<think>")
 	if open_th_idx != -1:
 		var tail_th: String = part_n.substr(open_th_idx + 7).strip_edges()
-		if not req_fast_mode and tail_th != "":
+		if tail_th != "":
 			part_t = (part_t + ("\n" if part_t != "" else "") + tail_th).strip_edges()
 		part_n = part_n.substr(0, open_th_idx)
 	part_n = part_n.strip_edges()
-	if part_t == "" and not req_fast_mode:
+	if part_t == "":
 		part_t = LLMJsonParser.extract_think_tag(raw_n).strip_edges()
 	_last_partial_narrative = part_n
 	_last_partial_thinking = part_t
@@ -1797,7 +1888,7 @@ func _emit_partial_and_error(state: Dictionary, req_fast_mode: bool, is_game: bo
 	_active_stream_client = null
 	var part_n: String = LLMJsonParser.strip_think_tag(str(state.get("narrative_text", ""))).strip_edges()
 	var part_t: String = str(state.get("thinking_text", "")).strip_edges()
-	if part_t == "" and not req_fast_mode:
+	if part_t == "":
 		part_t = LLMJsonParser.extract_think_tag(str(state.get("narrative_text", ""))).strip_edges()
 	_last_partial_narrative = part_n
 	_last_partial_thinking = part_t
@@ -1926,6 +2017,7 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 					payload["thinking"] = {"type": "disabled"}
 				elif is_local_srv:
 					payload["think"] = false
+					payload["reasoning_effort"] = "none"
 					payload["chat_template_kwargs"] = {"enable_thinking": false}
 				elif is_local_srv:
 					payload["think"] = false

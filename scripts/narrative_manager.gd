@@ -456,6 +456,30 @@ static func _split_markdown_segments(raw_text: String) -> Array[Dictionary]:
 			segments.append({"type": "prose", "content": "\n".join(buf)})
 	return segments
 
+static func _make_bottom_collapse_btn(label_txt: String, font_size: int, on_collapse: Callable) -> Button:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var btn: Button = Button.new()
+	btn.text = label_txt
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	btn.custom_minimum_size = Vector2(0, 26)
+	btn.add_theme_font_size_override("font_size", maxi(12, int(roundf(float(font_size) * 0.80))))
+	var bg_c: Color = Color(1.0, 1.0, 1.0, 0.04) if dark else Color(0.0, 0.0, 0.0, 0.04)
+	var bg_h: Color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.14 if dark else 0.10)
+	var sb_n: StyleBoxFlat = CommonStyle.make_flat_stylebox(bg_c, Color(pal["border"].r, pal["border"].g, pal["border"].b, 0.55), 1, 6, 8, 2)
+	var sb_h: StyleBoxFlat = CommonStyle.make_flat_stylebox(bg_h, pal["accent"], 1, 6, 8, 2)
+	btn.add_theme_stylebox_override("normal", sb_n)
+	btn.add_theme_stylebox_override("hover", sb_h)
+	btn.add_theme_stylebox_override("pressed", sb_h)
+	btn.add_theme_stylebox_override("focus", sb_n)
+	btn.add_theme_color_override("font_color", pal["text_muted"])
+	btn.add_theme_color_override("font_hover_color", pal["accent"])
+	btn.add_theme_color_override("font_pressed_color", pal["accent"])
+	btn.pressed.connect(on_collapse)
+	return btn
+
 static func _create_code_block_panel(code_text: String, lang: String, font_size: int, on_copy_text: Callable, linkify_text: bool = false) -> PanelContainer:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
@@ -477,39 +501,87 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 	box.add_theme_constant_override("separation", 6)
 	panel.add_child(box)
 
+	var lang_title: String = lang.to_upper() if lang != "" else "CODE"
+	var line_cnt: int = maxi(1, code_text.split("\n").size())
+	var hdr_fs: int = maxi(13, int(roundf(float(font_size) * 0.84)))
+
 	var hdr: HBoxContainer = HBoxContainer.new()
+	hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_theme_constant_override("separation", 8)
-	var lang_lbl: Label = Label.new()
-	lang_lbl.text = lang.to_upper() if lang != "" else "CODE"
-	lang_lbl.add_theme_color_override("font_color", pal["text_muted"])
-	lang_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lang_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
-	hdr.add_child(lang_lbl)
+
+	var toggle_btn: Button = Button.new()
+	toggle_btn.flat = true
+	toggle_btn.focus_mode = Control.FOCUS_NONE
+	toggle_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	toggle_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	toggle_btn.clip_text = true
+	toggle_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	toggle_btn.custom_minimum_size = Vector2(0, 26)
+	toggle_btn.text = "▼ %s · %d стр." % [lang_title, line_cnt]
+	toggle_btn.tooltip_text = "Свернуть или развернуть блок кода"
+	toggle_btn.add_theme_color_override("font_color", pal["text_muted"])
+	toggle_btn.add_theme_color_override("font_hover_color", pal["accent"])
+	toggle_btn.add_theme_color_override("font_pressed_color", pal["accent"])
+	toggle_btn.add_theme_font_size_override("font_size", hdr_fs)
+	hdr.add_child(toggle_btn)
 
 	var copy_btn: Button = Button.new()
 	copy_btn.text = "📋 Копировать"
+	copy_btn.focus_mode = Control.FOCUS_NONE
 	copy_btn.custom_minimum_size = Vector2(0, 26)
-	copy_btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
+	copy_btn.add_theme_font_size_override("font_size", hdr_fs)
 	_apply_compact_action_btn_style(copy_btn, pal, 8, 3)
 	var code_capture: String = code_text
-	copy_btn.pressed.connect(func():
+	var do_copy: Callable = func():
 		DisplayServer.clipboard_set(code_capture)
-		copy_btn.text = "✓ Скопировано"
+		if is_instance_valid(copy_btn):
+			copy_btn.text = "✓ Скопировано"
 		if on_copy_text.is_valid():
 			on_copy_text.call(code_capture)
-		var tr: SceneTree = copy_btn.get_tree()
-		if tr != null:
-			await tr.create_timer(1.4).timeout
-			if is_instance_valid(copy_btn):
-				copy_btn.text = "📋 Копировать"
-	)
+		if is_instance_valid(copy_btn):
+			var tr: SceneTree = copy_btn.get_tree()
+			if tr != null:
+				await tr.create_timer(1.4).timeout
+				if is_instance_valid(copy_btn):
+					copy_btn.text = "📋 Копировать"
+	copy_btn.pressed.connect(do_copy)
 	hdr.add_child(copy_btn)
 	box.add_child(hdr)
+
+	var body_wrap: VBoxContainer = VBoxContainer.new()
+	body_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body_wrap.add_theme_constant_override("separation", 6)
+	box.add_child(body_wrap)
 
 	var body_bb: String = CommonStyle.linkify_user_bbcode(code_text) if linkify_text else ("[code]" + CommonStyle.highlight_code_bbcode(code_text, lang) + "[/code]")
 	var code_rtl: RichTextLabel = _make_rich_label(body_bb, max(12, font_size - 1))
 	code_rtl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if linkify_text else TextServer.AUTOWRAP_ARBITRARY
-	box.add_child(code_rtl)
+	body_wrap.add_child(code_rtl)
+
+	var st_box: Dictionary = {"open": true}
+	var do_toggle: Callable = func():
+		var next_open: bool = not bool(st_box.get("open", true))
+		st_box["open"] = next_open
+		body_wrap.visible = next_open
+		if is_instance_valid(toggle_btn):
+			toggle_btn.text = ("▼ %s · %d стр." % [lang_title, line_cnt]) if next_open else ("▶ %s · %d стр. (свёрнуто)" % [lang_title, line_cnt])
+	toggle_btn.pressed.connect(do_toggle)
+
+	if line_cnt >= 8:
+		var bot_btn: Button = _make_bottom_collapse_btn("▲ Свернуть %s" % lang_title, font_size, func():
+			if bool(st_box.get("open", true)):
+				do_toggle.call()
+		)
+		body_wrap.add_child(bot_btn)
+
+	panel.set_meta("_mw_sticky_block", {
+		"title": "%s · %d стр." % [lang_title, line_cnt],
+		"kind": "code",
+		"is_expanded_fn": func() -> bool: return bool(st_box.get("open", true)),
+		"toggle_fn": do_toggle,
+		"copy_fn": do_copy,
+		"header_node": hdr
+	})
 	return panel
 
 static func _make_rich_label(bbcode_text: String, font_size: int) -> RichTextLabel:
@@ -1033,13 +1105,25 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			if not web_srcs.is_empty():
 				a_vbox.add_child(_create_web_sources_panel(web_srcs, current_font_size))
 
-		var saved_model: String = str(e.get("model", ""))
-		var saved_addr: String = str(e.get("address", ""))
-		var addr_badge: String = (" (" + saved_addr + ")") if saved_addr != "" else ""
-		var meta_line: String = ""
+		var saved_model: String = str(e.get("model", "")).strip_edges()
+		var saved_addr: String = str(e.get("address", "")).strip_edges()
+		var short_host: String = saved_addr
+		if short_host.begins_with("https://"):
+			short_host = short_host.substr(8)
+		elif short_host.begins_with("http://"):
+			short_host = short_host.substr(7)
+		var sl_i: int = short_host.find("/")
+		if sl_i != -1:
+			short_host = short_host.substr(0, sl_i)
 		var stats_var: Variant = e.get("stats", {})
 		var thinking_str: String = str(e.get("thinking", "")).strip_edges()
+		var model_seg: String = ""
+		var stats_seg: String = ""
+		var stats_tip: String = ""
+		var fallback_meta: String = ""
 
+		if saved_model != "":
+			model_seg = saved_model + ((" · " + short_host) if short_host != "" else "")
 		if stats_var is Dictionary and (stats_var as Dictionary).size() > 0:
 			var st: Dictionary = stats_var
 			var st_cont: int = int(st.get("content_tokens", 0))
@@ -1047,41 +1131,48 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			var st_tot: int = int(st.get("total_tokens", st_cont + st_th))
 			var st_time: float = float(st.get("total_time", st.get("content_time", 0.0)))
 			var st_steps: int = int(st.get("agent_steps", 1))
-			var tok_part: String = "%d tok (ответ %d + мысли %d)" % [st_tot, st_cont, st_th] if st_th > 0 else "%d tok" % st_tot
+			var tok_short: String = "%d tok (%d+%d)" % [st_tot, st_cont, st_th] if st_th > 0 else "%d tok" % st_tot
 			var step_part: String = (" · %d ш." % st_steps) if st_steps > 1 else ""
-			meta_line = "🤖 %s%s | ⏱️ %.1fs | 🔢 %s%s" % [
-				saved_model,
-				addr_badge,
-				st_time,
-				tok_part,
-				step_part
-			]
-		elif str(e.get("meta", "")) != "":
-			meta_line = str(e.get("meta", ""))
-		elif saved_model != "":
-			meta_line = "🤖 %s%s" % [saved_model, addr_badge]
+			stats_seg = "%.1fs · %s%s" % [st_time, tok_short, step_part]
+			stats_tip = "Время: %.1fs | Токены: %d%s" % [st_time, st_tot, (" (ответ %d + мысли %d)" % [st_cont, st_th]) if st_th > 0 else ""]
+		elif model_seg == "" and str(e.get("meta", "")) != "":
+			fallback_meta = str(e.get("meta", ""))
 
 		var gen_files: Array = e.get("generated_files", []) if e.get("generated_files", []) is Array else []
 		if not gen_files.is_empty():
 			a_vbox.add_child(_create_attachments_flow(gen_files, current_font_size, true))
 
 		var msg_ts: String = str(e.get("timestamp", "")).strip_edges()
-		if meta_line != "" or thinking_str != "" or msg_ts != "":
-			var footer_row: HBoxContainer = HBoxContainer.new()
-			footer_row.add_theme_constant_override("separation", 8)
-			if meta_line != "":
-				var meta_lbl: Label = Label.new()
-				meta_lbl.text = meta_line
-				meta_lbl.add_theme_color_override("font_color", muted_col)
-				meta_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.86))))
-				meta_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				meta_lbl.custom_minimum_size = Vector2(0, 0)
-				meta_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-				footer_row.add_child(meta_lbl)
-			else:
-				var f_spacer: Control = Control.new()
-				f_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				footer_row.add_child(f_spacer)
+		if model_seg != "" or stats_seg != "" or fallback_meta != "" or thinking_str != "" or msg_ts != "":
+			var footer_fs: int = maxi(12, int(roundf(float(current_font_size) * 0.84)))
+			var footer_flow: HFlowContainer = HFlowContainer.new()
+			footer_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			footer_flow.add_theme_constant_override("h_separation", 12)
+			footer_flow.add_theme_constant_override("v_separation", 3)
+
+			if model_seg != "":
+				var m_lbl: Label = Label.new()
+				m_lbl.text = model_seg
+				m_lbl.tooltip_text = saved_model + ((" (" + saved_addr + ")") if saved_addr != "" else "")
+				m_lbl.add_theme_color_override("font_color", muted_col)
+				m_lbl.add_theme_font_size_override("font_size", footer_fs)
+				m_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+				footer_flow.add_child(m_lbl)
+			if stats_seg != "":
+				var s_lbl: Label = Label.new()
+				s_lbl.text = stats_seg
+				s_lbl.tooltip_text = stats_tip
+				s_lbl.add_theme_color_override("font_color", muted_col)
+				s_lbl.add_theme_font_size_override("font_size", footer_fs)
+				s_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+				footer_flow.add_child(s_lbl)
+			if fallback_meta != "":
+				var fb_lbl: Label = Label.new()
+				fb_lbl.text = fallback_meta
+				fb_lbl.add_theme_color_override("font_color", muted_col)
+				fb_lbl.add_theme_font_size_override("font_size", footer_fs)
+				fb_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+				footer_flow.add_child(fb_lbl)
 
 			if thinking_str != "":
 				var expanded: bool = bool(e.get("thinking_expanded", false))
@@ -1093,36 +1184,94 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 				th_btn.focus_mode = Control.FOCUS_NONE
 				th_btn.add_theme_color_override("font_color", accent_col)
 				th_btn.add_theme_color_override("font_hover_color", accent_col)
-				th_btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.86))))
+				th_btn.add_theme_font_size_override("font_size", footer_fs)
 				th_btn.pressed.connect(func():
 					if on_toggle_think.is_valid():
 						var cur_i: int = int(idx_box.get("i", -1))
 						if cur_i >= 0:
 							on_toggle_think.call(cur_i)
 				)
-				footer_row.add_child(th_btn)
+				footer_flow.add_child(th_btn)
 
 			if msg_ts != "":
 				var ts_lbl: Label = Label.new()
 				ts_lbl.text = msg_ts
 				ts_lbl.add_theme_color_override("font_color", muted_col)
-				ts_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.86))))
-				ts_lbl.size_flags_horizontal = Control.SIZE_SHRINK_END
+				ts_lbl.add_theme_font_size_override("font_size", footer_fs)
 				ts_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-				footer_row.add_child(ts_lbl)
+				footer_flow.add_child(ts_lbl)
 
-			a_vbox.add_child(footer_row)
+			a_vbox.add_child(footer_flow)
 
 		if thinking_str != "" and bool(e.get("thinking_expanded", false)):
 			var th_panel: PanelContainer = PanelContainer.new()
 			var th_sb: StyleBoxFlat = _make_message_card_style(true)
 			th_panel.add_theme_stylebox_override("panel", th_sb)
+			var th_vbox: VBoxContainer = VBoxContainer.new()
+			th_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			th_vbox.add_theme_constant_override("separation", 6)
+			th_panel.add_child(th_vbox)
+
+			var th_tok_h: int = int((stats_var as Dictionary).get("thinking_tokens", 0)) if stats_var is Dictionary else 0
+			var th_time_h: float = float((stats_var as Dictionary).get("thinking_time", 0.0)) if stats_var is Dictionary else 0.0
+			var th_title_s: String = ("💭 Мысли (%.1fs · %d tok)" % [th_time_h, th_tok_h]) if (th_tok_h > 0 or th_time_h > 0.05) else "💭 Ход мыслей"
+			var collapse_th_cb: Callable = func():
+				if on_toggle_think.is_valid():
+					var cur_i_th: int = int(idx_box.get("i", -1))
+					if cur_i_th >= 0:
+						on_toggle_think.call(cur_i_th)
+			var th_copy_text: String = thinking_str
+			var copy_th_cb: Callable = func():
+				DisplayServer.clipboard_set(th_copy_text)
+				if on_copy_text.is_valid():
+					on_copy_text.call(th_copy_text)
+
+			var th_hdr: HBoxContainer = HBoxContainer.new()
+			th_hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			th_hdr.add_theme_constant_override("separation", 8)
+			var th_hdr_btn: Button = Button.new()
+			th_hdr_btn.flat = true
+			th_hdr_btn.focus_mode = Control.FOCUS_NONE
+			th_hdr_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			th_hdr_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			th_hdr_btn.clip_text = true
+			th_hdr_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			th_hdr_btn.text = "▼ " + th_title_s
+			th_hdr_btn.add_theme_font_size_override("font_size", maxi(12, int(roundf(float(current_font_size) * 0.84))))
+			th_hdr_btn.add_theme_color_override("font_color", accent_col)
+			th_hdr_btn.add_theme_color_override("font_hover_color", accent_col)
+			th_hdr_btn.pressed.connect(collapse_th_cb)
+			th_hdr.add_child(th_hdr_btn)
+
+			var th_copy_btn: Button = Button.new()
+			th_copy_btn.text = "📋"
+			th_copy_btn.tooltip_text = "Копировать ход мыслей"
+			th_copy_btn.focus_mode = Control.FOCUS_NONE
+			th_copy_btn.custom_minimum_size = Vector2(28, 24)
+			th_copy_btn.add_theme_font_size_override("font_size", maxi(12, int(roundf(float(current_font_size) * 0.82))))
+			_apply_compact_action_btn_style(th_copy_btn, pal, 6, 2)
+			th_copy_btn.pressed.connect(copy_th_cb)
+			th_hdr.add_child(th_copy_btn)
+			th_vbox.add_child(th_hdr)
+
 			var th_col_hex: String = "#94a3b8" if ThemeManager.is_dark() else "#475569"
 			var th_rtl: RichTextLabel = _make_rich_label(
-				"[color=%s]💭 Ход мыслей:\n%s[/color]" % [th_col_hex, CommonStyle.escape_bbcode(thinking_str)],
+				"[color=%s]%s[/color]" % [th_col_hex, CommonStyle.escape_bbcode(thinking_str)],
 				maxi(13, int(roundf(float(current_font_size) * 0.90)))
 			)
-			th_panel.add_child(th_rtl)
+			th_vbox.add_child(th_rtl)
+
+			var th_bot_btn: Button = _make_bottom_collapse_btn("▲ Свернуть мысли", current_font_size, collapse_th_cb)
+			th_vbox.add_child(th_bot_btn)
+
+			th_panel.set_meta("_mw_sticky_block", {
+				"title": th_title_s,
+				"kind": "thinking",
+				"is_expanded_fn": func() -> bool: return true,
+				"toggle_fn": collapse_th_cb,
+				"copy_fn": copy_th_cb,
+				"header_node": th_hdr
+			})
 			a_vbox.add_child(th_panel)
 
 		asst_panel.add_child(a_vbox)
@@ -1673,17 +1822,39 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	details.add_theme_constant_override("separation", 6)
 	details.visible = is_open
 	vbox.add_child(details)
-	if is_open:
-		_populate_mcp_trace_details(details, mc, font_size, on_copy_text)
 
-	hdr_btn.pressed.connect(func():
+	var toggle_trace_cb: Callable = func():
 		var next_open: bool = not details.visible
 		if next_open and details.get_child_count() == 0:
 			_populate_mcp_trace_details(details, mc, font_size, on_copy_text)
+			var bot_t_btn: Button = _make_bottom_collapse_btn("▲ Свернуть инструмент", font_size, func():
+				if details.visible:
+					CommonStyle.animate_collapsible(details, false)
+					mc["expanded"] = false
+					hdr_btn.text = "▶ 🧩 MCP · %s → %s · %s%s" % [srv_name, tool_name, status_part, time_part]
+			)
+			details.add_child(bot_t_btn)
 		CommonStyle.animate_collapsible(details, next_open)
 		mc["expanded"] = next_open
 		hdr_btn.text = "%s 🧩 MCP · %s → %s · %s%s" % ["▼" if next_open else "▶", srv_name, tool_name, status_part, time_part]
-	)
+
+	if is_open:
+		_populate_mcp_trace_details(details, mc, font_size, on_copy_text)
+		var bot_t_btn0: Button = _make_bottom_collapse_btn("▲ Свернуть инструмент", font_size, func():
+			if details.visible:
+				toggle_trace_cb.call()
+		)
+		details.add_child(bot_t_btn0)
+
+	hdr_btn.pressed.connect(toggle_trace_cb)
+	panel.set_meta("_mw_sticky_block", {
+		"title": "🧩 %s → %s" % [srv_name, tool_name],
+		"kind": "tool",
+		"is_expanded_fn": func() -> bool: return is_instance_valid(details) and details.visible,
+		"toggle_fn": toggle_trace_cb,
+		"copy_fn": Callable(),
+		"header_node": hdr_btn
+	})
 	return panel
 
 static func get_max_scroll(sc: ScrollContainer) -> float:
@@ -1764,6 +1935,37 @@ static func smart_scroll(ui: Dictionary) -> void:
 	_apply_smart_scroll_async(sc, anchor, next_gen, rest_b)
 
 static func scroll_to_bottom(ui: Dictionary) -> void:
+	smart_scroll(ui)
+
+static func get_visible_feed_cards(ui: Dictionary) -> Array[Control]:
+	var out: Array[Control] = []
+	var cards_box: VBoxContainer = _get_active_cards_box(ui)
+	if cards_box != null and is_instance_valid(cards_box) and cards_box.visible:
+		for ch in cards_box.get_children():
+			if ch is Control and (ch as Control).visible:
+				out.append(ch as Control)
+	var live_c: Variant = ui.get("live_stream_card", null)
+	if live_c is Control and is_instance_valid(live_c) and (live_c as Control).visible:
+		out.append(live_c as Control)
+	return out
+
+static func scroll_to_bottom_and_resume_autoscroll(ui: Dictionary) -> void:
+	ui["_user_scrolling_until_ms"] = 0
+	ui["_restore_scroll_from_bottom"] = 0.0
+	ui["last_user_card"] = null
+	if ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
+		var lst: Dictionary = ui["_live_stream_state"] as Dictionary
+		lst["auto_scroll"] = true
+		lst["last_pinned_v"] = -1
+	if not ui.has("messages_scroll"):
+		return
+	var sc: ScrollContainer = ui["messages_scroll"] as ScrollContainer
+	if sc == null or not is_instance_valid(sc):
+		return
+	var max_sc: float = get_max_scroll(sc)
+	sc.scroll_vertical = int(roundf(max_sc))
+	if ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
+		(ui["_live_stream_state"] as Dictionary)["last_pinned_v"] = sc.scroll_vertical
 	smart_scroll(ui)
 
 static func clean_live_stream_preview(raw_text: String) -> String:
@@ -1935,49 +2137,119 @@ static func _create_live_code_panel(lang: String, font_size: int) -> Dictionary:
 	box.add_theme_constant_override("separation", 6)
 	panel.add_child(box)
 
+	var lang_title: String = lang.to_upper() if lang != "" else "CODE"
+	var hdr_fs: int = maxi(13, int(roundf(float(font_size) * 0.84)))
 	var hdr: HBoxContainer = HBoxContainer.new()
+	hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_theme_constant_override("separation", 8)
-	var lang_lbl: Label = Label.new()
-	lang_lbl.text = lang.to_upper() if lang != "" else "CODE"
-	lang_lbl.add_theme_color_override("font_color", pal["text_muted"])
-	lang_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lang_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
-	hdr.add_child(lang_lbl)
+
+	var toggle_btn: Button = Button.new()
+	toggle_btn.flat = true
+	toggle_btn.focus_mode = Control.FOCUS_NONE
+	toggle_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	toggle_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	toggle_btn.clip_text = true
+	toggle_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	toggle_btn.custom_minimum_size = Vector2(0, 26)
+	toggle_btn.text = "▼ " + lang_title
+	toggle_btn.add_theme_color_override("font_color", pal["text_muted"])
+	toggle_btn.add_theme_color_override("font_hover_color", pal["accent"])
+	toggle_btn.add_theme_font_size_override("font_size", hdr_fs)
+	hdr.add_child(toggle_btn)
 
 	var copy_btn: Button = Button.new()
 	copy_btn.text = "📋 Копировать"
+	copy_btn.focus_mode = Control.FOCUS_NONE
 	copy_btn.custom_minimum_size = Vector2(0, 26)
-	copy_btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.84))))
+	copy_btn.add_theme_font_size_override("font_size", hdr_fs)
 	_apply_compact_action_btn_style(copy_btn, pal, 8, 3)
 	copy_btn.visible = false
 	hdr.add_child(copy_btn)
 	box.add_child(hdr)
 
+	var body_wrap: VBoxContainer = VBoxContainer.new()
+	body_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body_wrap.add_theme_constant_override("separation", 6)
+	box.add_child(body_wrap)
+
 	var code_rtl: RichTextLabel = _make_rich_label("", max(12, font_size - 1))
 	code_rtl.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
-	box.add_child(code_rtl)
-	return {"panel": panel, "code_rtl": code_rtl, "copy_btn": copy_btn, "lang": lang}
+	body_wrap.add_child(code_rtl)
+
+	var st_live: Dictionary = {"open": true, "lines": 0}
+	var toggle_live: Callable = func():
+		var next_o: bool = not bool(st_live.get("open", true))
+		st_live["open"] = next_o
+		body_wrap.visible = next_o
+		var lc: int = int(st_live.get("lines", 0))
+		var sfx: String = (" · %d стр." % lc) if lc > 0 else ""
+		if is_instance_valid(toggle_btn):
+			toggle_btn.text = ("▼ " + lang_title + sfx) if next_o else ("▶ " + lang_title + sfx + " (свёрнуто)")
+	toggle_btn.pressed.connect(toggle_live)
+
+	panel.set_meta("_mw_sticky_block", {
+		"title": lang_title,
+		"kind": "code",
+		"is_expanded_fn": func() -> bool: return bool(st_live.get("open", true)),
+		"toggle_fn": toggle_live,
+		"copy_fn": Callable(),
+		"header_node": hdr
+	})
+	return {
+		"panel": panel, "hdr": hdr, "toggle_btn": toggle_btn, "body_wrap": body_wrap,
+		"code_rtl": code_rtl, "copy_btn": copy_btn, "lang": lang, "lang_title": lang_title,
+		"font_size": font_size, "st_live": st_live, "toggle_live": toggle_live
+	}
 
 static func _finalize_live_code_panel(code_info: Dictionary, code_text: String, on_copy_text: Callable) -> void:
 	var code_rtl: RichTextLabel = code_info.get("code_rtl", null) as RichTextLabel
 	var lang: String = str(code_info.get("lang", ""))
+	var lang_title: String = str(code_info.get("lang_title", lang.to_upper() if lang != "" else "CODE"))
+	var line_cnt: int = maxi(1, code_text.split("\n").size())
+	var st_live: Dictionary = code_info.get("st_live", {}) as Dictionary
+	st_live["lines"] = line_cnt
 	if code_rtl != null and is_instance_valid(code_rtl):
 		code_rtl.text = "[code]" + CommonStyle.highlight_code_bbcode(code_text, lang) + "[/code]"
+	var toggle_btn: Button = code_info.get("toggle_btn", null) as Button
+	if toggle_btn != null and is_instance_valid(toggle_btn):
+		var is_o: bool = bool(st_live.get("open", true))
+		toggle_btn.text = ("▼ %s · %d стр." % [lang_title, line_cnt]) if is_o else ("▶ %s · %d стр. (свёрнуто)" % [lang_title, line_cnt])
+	var body_wrap: VBoxContainer = code_info.get("body_wrap", null) as VBoxContainer
+	var toggle_live: Callable = code_info.get("toggle_live", Callable()) as Callable
+	if line_cnt >= 8 and body_wrap != null and is_instance_valid(body_wrap) and body_wrap.get_child_count() == 1:
+		var fs: int = int(code_info.get("font_size", 16))
+		var bot_btn: Button = _make_bottom_collapse_btn("▲ Свернуть %s" % lang_title, fs, func():
+			if bool(st_live.get("open", true)) and toggle_live.is_valid():
+				toggle_live.call()
+		)
+		body_wrap.add_child(bot_btn)
 	var copy_btn: Button = code_info.get("copy_btn", null) as Button
-	if copy_btn != null and is_instance_valid(copy_btn):
-		copy_btn.visible = true
-		var code_capture: String = code_text
-		copy_btn.pressed.connect(func():
-			DisplayServer.clipboard_set(code_capture)
+	var code_capture: String = code_text
+	var do_copy: Callable = func():
+		DisplayServer.clipboard_set(code_capture)
+		if copy_btn != null and is_instance_valid(copy_btn):
 			copy_btn.text = "✓ Скопировано"
-			if on_copy_text.is_valid():
-				on_copy_text.call(code_capture)
+		if on_copy_text.is_valid():
+			on_copy_text.call(code_capture)
+		if copy_btn != null and is_instance_valid(copy_btn):
 			var tr: SceneTree = copy_btn.get_tree()
 			if tr != null:
 				await tr.create_timer(1.4).timeout
 				if is_instance_valid(copy_btn):
 					copy_btn.text = "📋 Копировать"
-		)
+	if copy_btn != null and is_instance_valid(copy_btn):
+		copy_btn.visible = true
+		copy_btn.pressed.connect(do_copy)
+	var panel: PanelContainer = code_info.get("panel", null) as PanelContainer
+	if panel != null and is_instance_valid(panel):
+		panel.set_meta("_mw_sticky_block", {
+			"title": "%s · %d стр." % [lang_title, line_cnt],
+			"kind": "code",
+			"is_expanded_fn": func() -> bool: return bool(st_live.get("open", true)),
+			"toggle_fn": toggle_live,
+			"copy_fn": do_copy,
+			"header_node": code_info.get("hdr", null)
+		})
 
 static func _reset_live_stream_body(body_box: VBoxContainer, state: Dictionary) -> void:
 	for ch in body_box.get_children():

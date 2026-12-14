@@ -3,6 +3,7 @@ extends Control
 
 signal vendor_applied(vendor: Dictionary, model_name: String)
 signal vendors_changed()
+signal models_refreshed(vendor_id: String, base_url: String)
 
 const PROTOCOLS: Array[String] = ["openai", "openai-responses", "ollama", "anthropic", "gemini", "azure-openai", "f5ai"]
 const PROTOCOL_LABELS: Dictionary = {
@@ -376,10 +377,9 @@ func _apply_modal_frame(fit_content: bool = true) -> void:
 	var w: float = ModalsStyle.compute_modal_width(vp.x)
 	var max_h: float = ModalsStyle.compute_modal_max_height(usable_h, kb_h)
 	var h: float = max_h
-	if fit_content:
-		var desired_h: float = _measure_desired_height(is_narrow)
-		if desired_h > 10.0:
-			h = clampf(desired_h, minf(240.0, max_h), max_h)
+	if fit_content and false:
+		var _unused_h: float = _measure_desired_height(is_narrow)
+		h = clampf(_unused_h, minf(240.0, max_h), max_h)
 	_apply_panel_style(_panel, is_narrow)
 	_panel.custom_minimum_size = Vector2.ZERO
 	_panel.anchor_left = 0.0
@@ -915,6 +915,93 @@ func _build_vendor_detail_view(v_dict: Dictionary, pal: Dictionary, is_narrow: b
 		hint_card.add_child(lim_lbl)
 		_list_vbox.add_child(hint_card)
 
+	# Подсказка для локальных серверов (localhost / 127.* / 192.168.*): настройка metadata в llama-swap / llama.cpp
+	if VendorManager.is_local_url(v_url):
+		var local_card: PanelContainer = PanelContainer.new()
+		local_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var lsb: StyleBoxFlat = StyleBoxFlat.new()
+		lsb.bg_color = pal["bg_subtle"]
+		lsb.border_color = pal["border"]
+		lsb.set_border_width_all(1)
+		lsb.set_corner_radius_all(8)
+		lsb.content_margin_left = 10
+		lsb.content_margin_right = 10
+		lsb.content_margin_top = 8
+		lsb.content_margin_bottom = 8
+		local_card.add_theme_stylebox_override("panel", lsb)
+
+		var lv: VBoxContainer = VBoxContainer.new()
+		lv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lv.add_theme_constant_override("separation", 6)
+
+		var l_toggle: Button = Button.new()
+		l_toggle.flat = true
+		l_toggle.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		l_toggle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		l_toggle.text = "Подсказка: настройка metadata (контекст и размышления в llama-swap / llama.cpp)"
+		l_toggle.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+		l_toggle.add_theme_color_override("font_color", pal["accent"])
+		IconManager.apply_button_icon(l_toggle, "chevron_down", 14, pal["accent"])
+		lv.add_child(l_toggle)
+
+		var yaml_example: String = """models:
+  "my-model-thinking":
+    metadata:
+      context_length: 131072
+      max_output_tokens: 16384
+      reasoning_mode: "always"     # "always" | "none" | "hybrid"
+      reasoning_effort: "medium"   # "none" | "low" | "medium" | "high"
+    cmd: llama-server -m model.gguf -c 131072 --port ${PORT}
+
+  "my-model-fast":
+    aliases: ["fast"]
+    metadata:
+      context_length: 131072
+      reasoning_mode: "none"       # фиксирует быстрый режим с замком
+      reasoning_effort: "none"
+    cmd: llama-server -m model.gguf -c 131072 --reasoning-budget 0 --port ${PORT}"""
+
+		var l_body: VBoxContainer = VBoxContainer.new()
+		l_body.visible = false
+		l_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		l_body.add_theme_constant_override("separation", 6)
+
+		var l_desc: Label = Label.new()
+		l_desc.text = "Укажите в конфиге llama-swap стандартные поля metadata — клиент прочитает их из /v1/models при нажатии «Обновить модели» и автоматически зафиксирует режим размышлений и окно контекста:"
+		l_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l_desc.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+		l_desc.add_theme_color_override("font_color", pal["text_muted"])
+		l_body.add_child(l_desc)
+
+		var l_code: TextEdit = TextEdit.new()
+		l_code.text = yaml_example
+		l_code.editable = false
+		l_code.wrap_mode = TextEdit.LINE_WRAPPING_NONE
+		l_code.scroll_fit_content_height = true
+		l_code.custom_minimum_size = Vector2(0, 150)
+		l_code.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		l_code.add_theme_font_size_override("font_size", maxi(11, CommonStyle.caption_font_size() - 1))
+		l_body.add_child(l_code)
+
+		var copy_ex_btn: Button = Button.new()
+		copy_ex_btn.text = "Копировать пример YAML"
+		copy_ex_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		IconManager.apply_button_icon(copy_ex_btn, "copy", 14, pal["text"])
+		copy_ex_btn.pressed.connect(func():
+			DisplayServer.clipboard_set(yaml_example)
+			_show_status("Пример YAML для llama-swap скопирован в буфер обмена.")
+		)
+		l_body.add_child(copy_ex_btn)
+
+		l_toggle.pressed.connect(func():
+			l_body.visible = not l_body.visible
+			IconManager.apply_button_icon(l_toggle, "chevron_up" if l_body.visible else "chevron_down", 14, pal["accent"])
+		)
+
+		lv.add_child(l_body)
+		local_card.add_child(lv)
+		_list_vbox.add_child(local_card)
+
 	# Карточка основных настроек подключения
 	var conn_card: PanelContainer = _make_section_card(pal, false)
 	var cv: VBoxContainer = VBoxContainer.new()
@@ -1211,10 +1298,12 @@ func _fetch_models_for_vendor(vid: String, btn: Button) -> void:
 	btn.disabled = true
 	btn.text = "Загрузка..."
 	_show_status("Загружаем модели от %s..." % str(v.get("name", vid)))
+	var v_url_f: String = str(v.get("base_url", ""))
 	var temp_api: ApiClient = ApiClient.new()
-	temp_api.base_url = str(v.get("base_url", ""))
+	temp_api.base_url = v_url_f
 	temp_api.provider = str(v.get("protocol", "auto"))
 	temp_api.auth_token = str(v.get("auth_token", ""))
+	temp_api.clear_provider_caches(v_url_f)
 	var res: Dictionary = await temp_api.fetch_models(get_tree())
 	if is_instance_valid(btn):
 		btn.disabled = false
@@ -1224,8 +1313,9 @@ func _fetch_models_for_vendor(vid: String, btn: Button) -> void:
 		vendor_manager.set_vendor_models(vid, models_arr)
 		vendor_manager.toggle_vendor(vid, true)
 		_open_dropdown_vid = vid
+		models_refreshed.emit(vid, v_url_f)
 		vendors_changed.emit()
 		refresh_list()
-		_show_status("Загружено %d моделей от %s" % [models_arr.size(), str(v.get("name", vid))])
+		_show_status("Загружено %d моделей от %s (кэш режимов и контекста обновлён)" % [models_arr.size(), str(v.get("name", vid))])
 	else:
 		_show_status("Ошибка загрузки моделей (%s): %s" % [str(v.get("name", vid)), str(res.get("error", "неизвестно"))], true)

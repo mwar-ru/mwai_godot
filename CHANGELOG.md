@@ -2,6 +2,29 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.7.0]
+### Added
+- **Project Mode («Ведение проекта»)** (`scripts/project_mode_manager.gd`, `scripts/ui/project_picker_modal.gd`):
+  - Autonomous sandboxed file agent for Chat mode (`project_list_files`, `project_read_file`, `project_write_file`, `project_edit_file`, `project_delete_file`, `project_search_text`) strictly restricted to the chosen project directory and subdirectories with live tool-call traces in `McpAgentController`.
+  - Automatic loading of root `AGENTS.md` (and local `.md` files referenced inside it) into the agent system prompt.
+  - Isolated per-project chat persistence inside `<PROJECT>/.mwai_project/chat_context.json` (leaving regular Chat completely untouched in `user://last_session.json`), while `user://project_mode.json` caches only the last and recent project directory paths (defaulting to `Documents/Проект по умолчанию`).
+  - Built-in `/project` (open last/default project or `/project off` to return to regular Chat) and `/project_select` (open `ProjectPickerModal`) slash commands, `StatusControlsPopup` shortcuts, and an active Project Banner with quick folder switch and exit controls.
+- Collapsible Markdown code blocks (both finalized and live-streamed) with top toggle next to Copy, bottom collapse buttons (`▲ Свернуть`) on tall code blocks, expanded Thinking blocks, and MCP/Project tool traces, plus a floating **Sticky Header** in `ScrollAssist` that pins the active block's title, Copy, and Collapse controls while scrolling through it.
+- Floating smart feed scroll navigation buttons in `ScrollAssist` (bottom-right of feed): **↑** jumps to the top of the current scrolled-past message and steps up message-by-message on subsequent clicks; **↓** smoothly jumps to the bottom and immediately re-enables live auto-scroll (`Main.resume_feed_autoscroll()` / `NarrativeManager.scroll_to_bottom_and_resume_autoscroll()`).
+- Inline per-provider **Refresh Models** SVG button directly on provider headers in `ModelSwitcherPopup`, allowing model list refresh and reasoning/context cache reset without opening Provider Settings.
+- Standardized local server `metadata` parsing in `ApiClient` (`reasoning_mode`, `reasoning_effort`, `reasoning`, `supports_thinking` in `meta` / `meta.llamaswap`), `reasoning_effort: "none"` payload support on local OpenAI-compatible servers in fast mode, and a collapsible YAML `metadata` hint card with copy button for local providers in `VendorsModal`.
+- Added `brain_lock`, `bolt_lock`, `folder_code`, and `folder_open` SVG pictograms to `IconManager`.
+
+### Changed
+- Enforced strict reasoning lock in `Main` and `StatusControlsPopup`: models detected as `thinking_only` or `no_thinking_only` now disable the thinking toggle button with `brain_lock` / `bolt_lock` SVG icons and block conflicting `/think` / `/fast` commands until provider models are manually refreshed (which clears cached reasoning and context entries via `ApiClient.clear_provider_caches()`).
+- Redesigned assistant message footers in `NarrativeManager` into a full-width compact `HFlowContainer` (compact `host:port`, condensed token breakdown, thinking toggle, and timestamp) to eliminate narrow multi-line wrapping.
+- Fixed `VendorsModal` prematurely shrinking below the 85% viewport height ceiling on both List and Detail screens.
+
+### Fixed
+- Fixed **«Открыть папку с файлом»** on AI-generated files opening the Windows Documents folder instead of `Downloads/mwai_playground/generated_files`: `FileAttachmentManager.open_containing_folder()` now uses native `OS.shell_show_in_file_manager()` with a normalized Windows path and proper two-argument `explorer.exe` fallback.
+- Never drop live reasoning tokens when a model emits thinking while `fast_mode` is enabled in the UI: `ApiClient` now streams and persists all thinking tokens into the collapsible «Мысли» block and immediately locks the model as `thinking_only` on the fly.
+- Fixed auto-scroll staying permanently paused for the rest of a generation after scrolling up and returning to the bottom (`Main.append_latest_narrative_entry()` now honors `_live_stream_state["auto_scroll"]`).
+
 ## [0.6.9]
 ### Changed
 - Redesigned `VendorsModal` (`scripts/ui/vendors_modal.gd`) into a clean two-screen master-detail interface inside the modal:
