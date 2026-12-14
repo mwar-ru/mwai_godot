@@ -1123,19 +1123,18 @@ func build_ui() -> void:
 		)
 		rel_box.add_child(install_upd_btn)
 
-		if is_dl_100:
-			var manual_gh_btn: Button = Button.new()
-			manual_gh_btn.text = "🌐 Скачать с GitHub вручную"
-			manual_gh_btn.tooltip_text = "Открыть страницу релиза или прямое скачивание APK/ZIP в браузере (резервный способ)"
-			manual_gh_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			manual_gh_btn.custom_minimum_size = Vector2(0, 34)
-			CommonStyle.apply_accent_button_style(manual_gh_btn, false, 8, 10, 4)
-			manual_gh_btn.pressed.connect(func():
-				var upd_m: Node = get_node_or_null("/root/UpdateManager")
-				if upd_m != null and upd_m.has_method("open_github_release_fallback"):
-					upd_m.call("open_github_release_fallback")
-			)
-			rel_box.add_child(manual_gh_btn)
+		var manual_gh_btn: Button = Button.new()
+		manual_gh_btn.text = "🌐 Скачать с GitHub вручную"
+		manual_gh_btn.tooltip_text = "Открыть страницу релиза или прямое скачивание APK/ZIP в браузере (резервный способ)"
+		manual_gh_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		manual_gh_btn.custom_minimum_size = Vector2(0, 34)
+		CommonStyle.apply_accent_button_style(manual_gh_btn, false, 8, 10, 4)
+		manual_gh_btn.pressed.connect(func():
+			var upd_m: Node = get_node_or_null("/root/UpdateManager")
+			if upd_m != null and upd_m.has_method("open_github_release_fallback"):
+				upd_m.call("open_github_release_fallback")
+		)
+		rel_box.add_child(manual_gh_btn)
 
 	var auto_upd_cb: CheckBox = CheckBox.new()
 	auto_upd_cb.text = "Автопроверка обновлений при запуске"

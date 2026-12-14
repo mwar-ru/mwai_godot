@@ -184,21 +184,52 @@ static func markdown_to_bbcode(text: String, base_font_size: int = 16) -> String
 static func _get_lang_keywords(fam: String) -> Dictionary:
 	var words: PackedStringArray = PackedStringArray()
 	if fam == "gdscript":
-		words = PackedStringArray(["func", "var", "const", "class", "class_name", "extends", "signal", "enum", "static", "if", "elif", "else", "for", "while", "match", "break", "continue", "pass", "return", "and", "or", "not", "in", "is", "as", "await", "yield", "self", "super", "true", "false", "null", "preload", "load", "void", "int", "float", "bool"])
+		words = PackedStringArray(["func", "var", "const", "class", "class_name", "extends", "signal", "enum", "static", "if", "elif", "else", "for", "while", "match", "when", "break", "continue", "pass", "return", "and", "or", "not", "in", "is", "as", "await", "yield", "self", "super", "true", "false", "null", "preload", "load", "void", "int", "float", "bool"])
 	elif fam == "python":
-		words = PackedStringArray(["def", "class", "if", "elif", "else", "for", "while", "try", "except", "finally", "with", "as", "import", "from", "return", "yield", "pass", "break", "continue", "lambda", "and", "or", "not", "in", "is", "None", "True", "False", "async", "await", "raise", "del", "global", "self", "match", "case"])
+		words = PackedStringArray(["def", "class", "if", "elif", "else", "for", "while", "try", "except", "finally", "with", "as", "import", "from", "return", "yield", "pass", "break", "continue", "lambda", "and", "or", "not", "in", "is", "None", "True", "False", "async", "await", "raise", "del", "global", "nonlocal", "assert", "self", "cls", "match", "case", "type"])
 	elif fam == "js":
-		words = PackedStringArray(["function", "const", "let", "var", "class", "extends", "new", "return", "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "try", "catch", "finally", "throw", "import", "export", "from", "as", "async", "await", "typeof", "instanceof", "in", "of", "void", "true", "false", "null", "undefined", "this", "super", "interface", "type", "enum", "implements", "public", "private", "protected", "readonly", "string", "number", "boolean"])
+		words = PackedStringArray(["function", "const", "let", "var", "class", "extends", "new", "return", "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "try", "catch", "finally", "throw", "import", "export", "from", "as", "async", "await", "yield", "typeof", "instanceof", "in", "of", "delete", "void", "true", "false", "null", "undefined", "this", "super", "interface", "type", "enum", "implements", "public", "private", "protected", "readonly", "abstract", "override", "declare", "namespace", "keyof", "infer", "satisfies", "string", "number", "boolean", "any", "unknown", "never", "object", "symbol", "bigint"])
+	elif fam == "rust":
+		words = PackedStringArray(["fn", "let", "mut", "const", "static", "pub", "crate", "super", "self", "Self", "mod", "use", "struct", "enum", "union", "trait", "impl", "type", "where", "for", "in", "while", "loop", "if", "else", "match", "return", "break", "continue", "as", "ref", "move", "async", "await", "dyn", "unsafe", "extern", "true", "false"])
+	elif fam == "go":
+		words = PackedStringArray(["package", "import", "func", "return", "var", "const", "type", "struct", "interface", "map", "chan", "go", "defer", "select", "case", "default", "switch", "if", "else", "for", "range", "break", "continue", "fallthrough", "goto", "nil", "true", "false", "iota"])
 	elif fam == "cfamily":
-		words = PackedStringArray(["if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "return", "class", "struct", "enum", "namespace", "using", "public", "private", "protected", "static", "const", "virtual", "override", "async", "await", "new", "delete", "this", "try", "catch", "finally", "throw", "void", "int", "float", "double", "bool", "char", "long", "auto", "var", "string", "true", "false", "null", "nullptr", "fn", "let", "mut", "impl", "trait", "pub", "mod", "use", "match", "func", "package", "import", "defer", "go", "chan", "map", "range", "nil", "include", "define"])
+		words = PackedStringArray(["if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "return", "goto", "class", "struct", "union", "enum", "interface", "namespace", "package", "using", "import", "public", "private", "protected", "internal", "static", "const", "readonly", "final", "volatile", "extern", "inline", "constexpr", "virtual", "override", "abstract", "sealed", "async", "await", "new", "delete", "this", "super", "base", "try", "catch", "finally", "throw", "throws", "sizeof", "typedef", "typename", "template", "operator", "friend", "explicit", "noexcept", "void", "int", "float", "double", "bool", "boolean", "char", "short", "long", "unsigned", "signed", "auto", "var", "val", "fun", "object", "companion", "data", "lateinit", "suspend", "string", "true", "false", "null", "nullptr", "nil", "echo", "function", "extends", "implements", "end", "def", "module", "require", "begin", "rescue", "ensure", "elsif", "unless", "until", "then", "attr_accessor", "attr_reader"])
 	elif fam == "sql":
-		words = PackedStringArray(["select", "from", "where", "join", "inner", "left", "right", "outer", "on", "as", "and", "or", "not", "in", "is", "null", "insert", "into", "values", "update", "set", "delete", "create", "table", "alter", "drop", "group", "by", "order", "asc", "desc", "having", "limit", "offset", "distinct", "union", "case", "when", "then", "else", "end", "exists", "primary", "key", "true", "false", "with", "returning"])
+		words = PackedStringArray(["select", "from", "where", "join", "inner", "left", "right", "full", "cross", "outer", "on", "as", "and", "or", "not", "in", "is", "null", "insert", "into", "values", "update", "set", "delete", "create", "table", "index", "view", "trigger", "function", "procedure", "alter", "drop", "truncate", "add", "column", "constraint", "foreign", "references", "unique", "check", "default", "group", "by", "order", "asc", "desc", "having", "limit", "offset", "fetch", "distinct", "all", "union", "intersect", "except", "case", "when", "then", "else", "end", "exists", "between", "like", "ilike", "primary", "key", "true", "false", "with", "recursive", "returning", "conflict", "do", "nothing", "begin", "commit", "rollback", "transaction", "explain", "analyze"])
 	elif fam == "shell":
-		words = PackedStringArray(["if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while", "case", "esac", "function", "return", "exit", "export", "local", "echo", "git", "npm", "npx", "node", "python", "python3", "docker", "curl", "true", "false", "foreach", "param"])
+		words = PackedStringArray(["if", "then", "else", "elif", "elseif", "fi", "for", "foreach", "in", "do", "done", "while", "until", "case", "esac", "switch", "default", "break", "continue", "function", "return", "exit", "export", "local", "readonly", "declare", "unset", "source", "trap", "try", "catch", "finally", "throw", "param", "begin", "process", "end", "filter", "true", "false", "echo", "printf", "read", "test", "git", "npm", "npx", "node", "python", "python3", "pip", "uv", "cargo", "go", "docker", "kubectl", "curl", "wget", "ssh", "scp", "tar", "unzip", "grep", "sed", "awk", "find", "chmod", "chown", "mkdir", "rm", "cp", "mv", "cat", "ls", "cd", "pwd", "sudo", "pwsh", "powershell", "godot"])
 	elif fam == "lua":
-		words = PackedStringArray(["local", "function", "end", "if", "then", "elseif", "else", "for", "in", "do", "while", "repeat", "until", "return", "break", "and", "or", "not", "true", "false", "nil", "self"])
+		words = PackedStringArray(["local", "function", "end", "if", "then", "elseif", "else", "for", "in", "do", "while", "repeat", "until", "return", "break", "goto", "and", "or", "not", "true", "false", "nil", "self"])
+	elif fam == "docker":
+		words = PackedStringArray(["from", "run", "cmd", "label", "maintainer", "expose", "env", "add", "copy", "entrypoint", "volume", "user", "workdir", "arg", "onbuild", "stopsignal", "healthcheck", "shell", "as"])
+	elif fam == "json":
+		words = PackedStringArray(["true", "false", "null"])
+	elif fam == "yaml":
+		words = PackedStringArray(["true", "false", "null", "yes", "no", "on", "off"])
 	else:
-		words = PackedStringArray(["if", "else", "elif", "for", "while", "do", "switch", "case", "match", "return", "break", "continue", "func", "function", "def", "fn", "class", "struct", "enum", "interface", "var", "let", "const", "static", "public", "private", "import", "export", "from", "try", "catch", "finally", "throw", "new", "async", "await", "yield", "pass", "end", "true", "false", "null", "nil", "None", "self", "this", "and", "or", "not", "in", "is", "as"])
+		words = PackedStringArray(["if", "else", "elif", "for", "while", "do", "switch", "case", "match", "return", "break", "continue", "func", "function", "def", "fn", "class", "struct", "enum", "interface", "var", "let", "const", "static", "public", "private", "import", "export", "from", "try", "catch", "finally", "throw", "new", "async", "await", "yield", "pass", "end", "true", "false", "null", "nil", "None", "True", "False", "self", "this", "and", "or", "not", "in", "is", "as"])
+	var d: Dictionary = {}
+	for w in words:
+		d[w] = true
+	return d
+
+static func _get_lang_builtins(fam: String) -> Dictionary:
+	var words: PackedStringArray = PackedStringArray()
+	if fam == "python":
+		words = PackedStringArray(["print", "len", "range", "enumerate", "zip", "map", "filter", "sorted", "reversed", "list", "dict", "set", "tuple", "frozenset", "str", "int", "float", "bool", "bytes", "bytearray", "object", "type", "isinstance", "issubclass", "super", "open", "input", "abs", "min", "max", "sum", "any", "all", "round", "repr", "hash", "id", "dir", "vars", "getattr", "setattr", "hasattr", "delattr", "callable", "iter", "next", "format", "chr", "ord", "hex", "bin", "oct", "pow", "divmod", "property", "staticmethod", "classmethod", "slice", "memoryview", "eval", "exec", "compile", "breakpoint", "NotImplemented", "Ellipsis"])
+	elif fam == "gdscript":
+		words = PackedStringArray(["print", "prints", "printt", "push_error", "push_warning", "str", "clampi", "clampf", "maxi", "mini", "maxf", "minf", "abs", "absf", "absi", "lerp", "round", "roundf", "floor", "ceil", "snapped", "is_instance_valid", "range", "typeof", "len", "String", "Array", "Dictionary", "Variant", "Vector2", "Vector2i", "Vector3", "Color", "Rect2", "Node", "Control", "Callable", "Signal", "PackedStringArray", "PackedByteArray", "FileAccess", "DirAccess", "Time", "OS", "JSON", "RegEx"])
+	elif fam == "js":
+		words = PackedStringArray(["console", "window", "document", "globalThis", "process", "fetch", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "Promise", "Array", "Object", "Map", "Set", "WeakMap", "WeakSet", "JSON", "Math", "Date", "RegExp", "Error", "TypeError", "Symbol", "BigInt", "Number", "String", "Boolean", "Record", "Partial", "Required", "Readonly", "Pick", "Omit", "Exclude", "Extract", "ReturnType", "Awaited", "parseInt", "parseFloat", "isNaN", "isFinite", "require"])
+	elif fam == "rust":
+		words = PackedStringArray(["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "bool", "char", "str", "String", "Vec", "Option", "Result", "Some", "None", "Ok", "Err", "Box", "Rc", "Arc", "RefCell", "Mutex", "HashMap", "HashSet", "BTreeMap", "Path", "PathBuf", "Cow", "Pin", "Future"])
+	elif fam == "go":
+		words = PackedStringArray(["make", "new", "len", "cap", "append", "copy", "delete", "close", "panic", "recover", "complex", "real", "imag", "clear", "min", "max", "error", "string", "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "float32", "float64", "bool", "byte", "rune", "any", "comparable"])
+	elif fam == "sql":
+		words = PackedStringArray(["count", "sum", "avg", "min", "max", "coalesce", "nullif", "cast", "now", "current_timestamp", "lower", "upper", "trim", "substr", "substring", "length", "concat", "integer", "int", "bigint", "smallint", "serial", "bigserial", "numeric", "decimal", "real", "double", "varchar", "char", "text", "boolean", "bool", "date", "timestamp", "timestamptz", "json", "jsonb", "uuid", "bytea"])
+	elif fam == "cfamily":
+		words = PackedStringArray(["std", "size_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "int8_t", "int16_t", "int32_t", "int64_t", "printf", "fprintf", "snprintf", "malloc", "calloc", "realloc", "free", "memcpy", "memset", "strlen", "vector", "string", "map", "unordered_map", "set", "pair", "tuple", "optional", "unique_ptr", "shared_ptr", "cout", "cerr", "endl", "String", "List", "Map", "Set", "ArrayList", "HashMap", "Optional", "Stream", "Task", "IEnumerable", "Console", "System", "vec2", "vec3", "vec4", "mat3", "mat4", "sampler2D"])
 	var d: Dictionary = {}
 	for w in words:
 		d[w] = true
@@ -234,9 +265,64 @@ static func _is_upper_const(word: String) -> bool:
 			return false
 	return true
 
+static func _highlight_html_tag(tag_str: String, c_kw: String, c_prop: String, c_str: String) -> String:
+	var n: int = tag_str.length()
+	if n < 2:
+		return escape_bbcode(tag_str)
+	var out: PackedStringArray = PackedStringArray()
+	var i: int = 0
+	# Открывающий '<' или '</' или '<!' или '<?'
+	var open_end: int = 1
+	if n > 1:
+		var s1: String = tag_str.substr(1, 1)
+		if s1 == "/" or s1 == "!" or s1 == "?":
+			open_end = 2
+	var tn_end: int = open_end
+	while tn_end < n:
+		var tc: String = tag_str.substr(tn_end, 1)
+		if tc == " " or tc == "\t" or tc == "\n" or tc == ">" or tc == "/":
+			break
+		tn_end += 1
+	out.append("[color=%s]%s[/color]" % [c_kw, escape_bbcode(tag_str.substr(0, tn_end))])
+	i = tn_end
+	while i < n:
+		var c: String = tag_str.substr(i, 1)
+		if c == "\"" or c == "'":
+			var j: int = i + 1
+			while j < n and tag_str.substr(j, 1) != c:
+				j += 1
+			if j < n:
+				j += 1
+			out.append("[color=%s]%s[/color]" % [c_str, escape_bbcode(tag_str.substr(i, j - i))])
+			i = j
+			continue
+		if c == ">" or (c == "/" and i + 1 < n and tag_str.substr(i + 1, 1) == ">"):
+			var cl_len: int = 2 if c == "/" else 1
+			out.append("[color=%s]%s[/color]" % [c_kw, escape_bbcode(tag_str.substr(i, cl_len))])
+			i += cl_len
+			continue
+		if _is_ascii_alpha(c) or c == ":" or c == "@" or c == "-":
+			var j2: int = i + 1
+			while j2 < n:
+				var c2: String = tag_str.substr(j2, 1)
+				if c2 == "=" or c2 == " " or c2 == "\t" or c2 == "\n" or c2 == ">" or c2 == "/":
+					break
+				j2 += 1
+			out.append("[color=%s]%s[/color]" % [c_prop, escape_bbcode(tag_str.substr(i, j2 - i))])
+			i = j2
+			continue
+		out.append(escape_bbcode(c))
+		i += 1
+	return "".join(out)
+
+static func _is_py_str_prefix(s: String) -> bool:
+	var lo: String = s.to_lower()
+	return lo == "f" or lo == "r" or lo == "b" or lo == "u" or lo == "fr" or lo == "rf" or lo == "br" or lo == "rb"
+
 static func highlight_code_bbcode(code: String, lang: String = "") -> String:
-	if code.length() > 3500:
-		return escape_bbcode(code.replace("\r\n", "\n"))
+	var src: String = code.replace("\r\n", "\n")
+	if src.length() > 32000:
+		return escape_bbcode(src)
 	var l: String = lang.strip_edges().to_lower()
 	var fam: String = "generic"
 	var hash_comm: bool = true
@@ -245,44 +331,80 @@ static func highlight_code_bbcode(code: String, lang: String = "") -> String:
 	var ci_kw: bool = false
 	var is_json: bool = false
 	var is_yaml: bool = false
+	var is_css: bool = false
 	var is_html: bool = false
+	var is_diff: bool = false
+	var is_c_preproc: bool = false
+	var is_py: bool = false
+	var is_shell: bool = false
+	var is_rust: bool = false
+
 	if l == "gdscript" or l == "gd" or l == "godot":
 		fam = "gdscript"
 		slash_comm = false
-	elif l == "python" or l == "py":
+	elif l == "python" or l == "py" or l == "python3" or l == "py3" or l == "pyi" or l == "cython":
 		fam = "python"
+		is_py = true
 		slash_comm = false
-	elif l == "js" or l == "javascript" or l == "ts" or l == "typescript" or l == "jsx" or l == "tsx":
+	elif l == "js" or l == "javascript" or l == "mjs" or l == "cjs" or l == "ts" or l == "typescript" or l == "jsx" or l == "tsx":
 		fam = "js"
 		hash_comm = false
-	elif l == "c" or l == "cpp" or l == "c++" or l == "cs" or l == "csharp" or l == "c#" or l == "java" or l == "kt" or l == "kotlin" or l == "rs" or l == "rust" or l == "go" or l == "golang" or l == "glsl" or l == "gdshader" or l == "shader":
+	elif l == "rs" or l == "rust":
+		fam = "rust"
+		is_rust = true
+		hash_comm = false
+	elif l == "go" or l == "golang":
+		fam = "go"
+		hash_comm = false
+	elif l == "c" or l == "h" or l == "cpp" or l == "cxx" or l == "cc" or l == "hpp" or l == "c++" or l == "cs" or l == "csharp" or l == "c#" or l == "java" or l == "kt" or l == "kotlin" or l == "swift" or l == "dart" or l == "php" or l == "rb" or l == "ruby" or l == "glsl" or l == "gdshader" or l == "shader" or l == "hlsl":
 		fam = "cfamily"
-		hash_comm = (l == "c" or l == "cpp" or l == "c++")
-	elif l == "sql" or l == "postgres" or l == "postgresql" or l == "sqlite" or l == "mysql":
+		is_c_preproc = (l == "c" or l == "h" or l == "cpp" or l == "cxx" or l == "cc" or l == "hpp" or l == "c++" or l == "glsl" or l == "gdshader" or l == "shader" or l == "hlsl")
+		hash_comm = (l == "rb" or l == "ruby" or l == "php")
+		if l == "rb" or l == "ruby":
+			slash_comm = false
+		if l == "php":
+			is_shell = true
+	elif l == "sql" or l == "postgres" or l == "postgresql" or l == "sqlite" or l == "mysql" or l == "tsql" or l == "plsql":
 		fam = "sql"
 		hash_comm = false
 		dash_comm = true
 		ci_kw = true
-	elif l == "sh" or l == "bash" or l == "zsh" or l == "shell" or l == "ps1" or l == "powershell" or l == "pwsh":
+	elif l == "sh" or l == "bash" or l == "zsh" or l == "shell" or l == "fish" or l == "ps1" or l == "powershell" or l == "pwsh" or l == "bat" or l == "cmd":
 		fam = "shell"
+		is_shell = true
 		slash_comm = false
-		ci_kw = (l == "ps1" or l == "powershell" or l == "pwsh")
+		ci_kw = (l == "ps1" or l == "powershell" or l == "pwsh" or l == "bat" or l == "cmd")
 	elif l == "lua":
 		fam = "lua"
 		hash_comm = false
 		slash_comm = false
 		dash_comm = true
+	elif l == "dockerfile" or l == "docker":
+		fam = "docker"
+		slash_comm = false
+		ci_kw = true
 	elif l == "json" or l == "jsonc":
+		fam = "json"
 		is_json = true
 		hash_comm = false
-	elif l == "yaml" or l == "yml" or l == "toml" or l == "ini" or l == "cfg" or l == "css" or l == "scss":
+		slash_comm = (l == "jsonc")
+	elif l == "css" or l == "scss" or l == "sass" or l == "less":
+		is_css = true
 		is_yaml = true
-		slash_comm = (l == "css" or l == "scss")
-		hash_comm = not slash_comm
-	elif l == "html" or l == "xml" or l == "svg" or l == "vue":
+		slash_comm = true
+		hash_comm = false
+	elif l == "yaml" or l == "yml" or l == "toml" or l == "ini" or l == "cfg" or l == "conf" or l == "env" or l == "dotenv" or l == "makefile" or l == "make" or l == "mk":
+		fam = "yaml"
+		is_yaml = true
+		slash_comm = false
+		hash_comm = true
+		ci_kw = (l == "yaml" or l == "yml")
+	elif l == "html" or l == "htm" or l == "xml" or l == "svg" or l == "vue" or l == "svelte":
 		is_html = true
 		hash_comm = false
 		slash_comm = false
+	elif l == "diff" or l == "patch":
+		is_diff = true
 
 	var dark: bool = ThemeManager.is_dark()
 	var c_kw: String = "#c084fc" if dark else "#7c3aed"
@@ -293,9 +415,27 @@ static func highlight_code_bbcode(code: String, lang: String = "") -> String:
 	var c_type: String = "#38bdf8" if dark else "#0369a1"
 	var c_dec: String = "#f472b6" if dark else "#be185d"
 	var c_prop: String = "#22d3ee" if dark else "#0e7490"
+	var c_del: String = "#f87171" if dark else "#dc2626"
+
+	# Спецрежим для diff / patch
+	if is_diff:
+		var d_lines: PackedStringArray = src.split("\n")
+		var d_out: PackedStringArray = PackedStringArray()
+		for dl in d_lines:
+			if dl.begins_with("+++") or dl.begins_with("---"):
+				d_out.append("[color=%s][b]%s[/b][/color]" % [c_com, escape_bbcode(dl)])
+			elif dl.begins_with("@@"):
+				d_out.append("[color=%s]%s[/color]" % [c_prop, escape_bbcode(dl)])
+			elif dl.begins_with("+"):
+				d_out.append("[color=%s]%s[/color]" % [c_str, escape_bbcode(dl)])
+			elif dl.begins_with("-"):
+				d_out.append("[color=%s]%s[/color]" % [c_del, escape_bbcode(dl)])
+			else:
+				d_out.append(escape_bbcode(dl))
+		return "\n".join(d_out)
 
 	var kw_dict: Dictionary = _get_lang_keywords(fam)
-	var src: String = code.replace("\r\n", "\n")
+	var bi_dict: Dictionary = _get_lang_builtins(fam)
 	var n: int = src.length()
 	var i: int = 0
 	var out: PackedStringArray = PackedStringArray()
@@ -315,7 +455,7 @@ static func highlight_code_bbcode(code: String, lang: String = "") -> String:
 			if ch == "<":
 				var gt: int = src.find(">", i + 1)
 				if gt != -1:
-					out.append("[color=%s]%s[/color]" % [c_kw, escape_bbcode(src.substr(i, gt - i + 1))])
+					out.append(_highlight_html_tag(src.substr(i, gt - i + 1), c_kw, c_prop, c_str))
 					i = gt + 1
 					continue
 
@@ -327,12 +467,96 @@ static func highlight_code_bbcode(code: String, lang: String = "") -> String:
 			i = bstop
 			continue
 
+		# Директивы препроцессора C/C++/GLSL (#include, #define, #pragma) и атрибуты Rust (#[...])
+		if is_c_preproc and ch == "#":
+			var p_nl: int = src.find("\n", i)
+			var p_stop: int = n if p_nl == -1 else p_nl
+			out.append("[color=%s]%s[/color]" % [c_dec, escape_bbcode(src.substr(i, p_stop - i))])
+			i = p_stop
+			continue
+		if is_rust and ch == "#" and (nxt == "[" or (nxt == "!" and i + 2 < n and src.substr(i + 2, 1) == "[")):
+			var r_end: int = src.find("]", i + 1)
+			if r_end != -1:
+				out.append("[color=%s]%s[/color]" % [c_dec, escape_bbcode(src.substr(i, r_end - i + 1))])
+				i = r_end + 1
+				continue
+
 		# Строчные комментарии //, #, --
 		if (slash_comm and ch == "/" and nxt == "/") or (hash_comm and ch == "#") or (dash_comm and ch == "-" and nxt == "-"):
 			var nl: int = src.find("\n", i)
 			var lstop: int = n if nl == -1 else nl
 			out.append("[color=%s][i]%s[/i][/color]" % [c_com, escape_bbcode(src.substr(i, lstop - i))])
 			i = lstop
+			continue
+
+		# CSS hex-цвета (#rrggbb)
+		if is_css and ch == "#" and nxt != "" and (_is_ascii_digit(nxt) or (nxt >= "a" and nxt <= "f") or (nxt >= "A" and nxt <= "F")):
+			var hc: int = i + 1
+			while hc < n:
+				var hch: String = src.substr(hc, 1)
+				if not (_is_ascii_digit(hch) or (hch >= "a" and hch <= "f") or (hch >= "A" and hch <= "F")):
+					break
+				hc += 1
+			out.append("[color=%s]%s[/color]" % [c_num, escape_bbcode(src.substr(i, hc - i))])
+			i = hc
+			continue
+
+		# TOML / INI секции [section.name] в начале строки
+		if is_yaml and not is_css and ch == "[" and (i == 0 or src.substr(i - 1, 1) == "\n"):
+			var s_rb: int = src.find("]", i + 1)
+			var s_nl: int = src.find("\n", i + 1)
+			if s_rb != -1 and (s_nl == -1 or s_rb < s_nl):
+				out.append("[color=%s][b]%s[/b][/color]" % [c_dec, escape_bbcode(src.substr(i, s_rb - i + 1))])
+				i = s_rb + 1
+				continue
+
+		# Python / GDScript префиксы строк f"...", r'...', b"""...""", fr"..."
+		if is_py and _is_ascii_alpha(ch):
+			var p_len: int = 0
+			if i + 2 < n and _is_py_str_prefix(src.substr(i, 2)) and (src.substr(i + 2, 1) == "\"" or src.substr(i + 2, 1) == "'"):
+				p_len = 2
+			elif i + 1 < n and _is_py_str_prefix(ch) and (nxt == "\"" or nxt == "'"):
+				p_len = 1
+			if p_len > 0:
+				var q_pos: int = i + p_len
+				var q_ch: String = src.substr(q_pos, 1)
+				var q_tri: String = q_ch + q_ch + q_ch
+				if src.substr(q_pos, 3) == q_tri:
+					var jt: int = src.find(q_tri, q_pos + 3)
+					var t_stop: int = n if jt == -1 else jt + 3
+					out.append("[color=%s]%s[/color]" % [c_str, escape_bbcode(src.substr(i, t_stop - i))])
+					i = t_stop
+					continue
+				var js: int = q_pos + 1
+				while js < n:
+					var jsc: String = src.substr(js, 1)
+					if jsc == "\\":
+						js += 2
+						continue
+					if jsc == q_ch:
+						js += 1
+						break
+					if jsc == "\n":
+						break
+					js += 1
+				out.append("[color=%s]%s[/color]" % [c_str, escape_bbcode(src.substr(i, js - i))])
+				i = js
+				continue
+
+		# Тройные кавычки """...""" и '''...''' (Python / GDScript / Kotlin / Swift)
+		if (ch == "\"" or ch == "'") and src.substr(i, 3) == (ch + ch + ch):
+			var tri_q: String = ch + ch + ch
+			var jt2: int = i + 3
+			while jt2 < n:
+				if src.substr(jt2, 1) == "\\":
+					jt2 += 2
+					continue
+				if src.substr(jt2, 3) == tri_q:
+					jt2 += 3
+					break
+				jt2 += 1
+			out.append("[color=%s]%s[/color]" % [c_str, escape_bbcode(src.substr(i, jt2 - i))])
+			i = jt2
 			continue
 
 		# Строки "...", '...', backtick
@@ -361,36 +585,60 @@ static func highlight_code_bbcode(code: String, lang: String = "") -> String:
 			i = j
 			continue
 
-		# Декораторы @export, @onready, @Component
+		# Переменные Shell / PowerShell / PHP ($var, $ENV:PATH, $ {VAR})
+		if is_shell and ch == "$":
+			if nxt == "{":
+				var cb: int = src.find("}", i + 2)
+				if cb != -1:
+					out.append("[color=%s]%s[/color]" % [c_prop, escape_bbcode(src.substr(i, cb - i + 1))])
+					i = cb + 1
+					continue
+			elif nxt != "" and (_is_ascii_alpha(nxt) or _is_ascii_digit(nxt) or nxt == "_" or nxt == "?" or nxt == "@"):
+				var jv: int = i + 1
+				while jv < n:
+					var cv: String = src.substr(jv, 1)
+					if not (_is_ascii_alpha(cv) or _is_ascii_digit(cv) or cv == ":"):
+						break
+					jv += 1
+				out.append("[color=%s]%s[/color]" % [c_prop, escape_bbcode(src.substr(i, jv - i))])
+				i = jv
+				continue
+
+		# Декораторы @export, @onready, @dataclass, @media, @Component
 		if ch == "@" and nxt != "" and _is_ascii_alpha(nxt):
 			var j2: int = i + 1
 			while j2 < n:
 				var c2: String = src.substr(j2, 1)
-				if not (_is_ascii_alpha(c2) or _is_ascii_digit(c2) or c2 == "."):
+				if not (_is_ascii_alpha(c2) or _is_ascii_digit(c2) or c2 == "." or (is_css and c2 == "-")):
 					break
 				j2 += 1
 			out.append("[color=%s]%s[/color]" % [c_dec, escape_bbcode(src.substr(i, j2 - i))])
 			i = j2
 			continue
 
-		# Числа
+		# Числа (десятичные, 0x.., 0b.., 1_000, 1e-5, CSS-единицы)
 		if _is_ascii_digit(ch):
 			var j3: int = i + 1
 			while j3 < n:
 				var c3: String = src.substr(j3, 1)
-				if not (_is_ascii_digit(c3) or c3 == "." or c3 == "_" or c3 == "x" or c3 == "X" or (c3 >= "a" and c3 <= "f") or (c3 >= "A" and c3 <= "F")):
+				if not (_is_ascii_digit(c3) or c3 == "." or c3 == "_" or c3 == "x" or c3 == "X" or c3 == "b" or c3 == "B" or c3 == "o" or c3 == "O" or c3 == "e" or c3 == "E" or (c3 >= "a" and c3 <= "f") or (c3 >= "A" and c3 <= "F")):
 					break
 				j3 += 1
+			if is_css and j3 < n:
+				var u_end: int = j3
+				while u_end < n and (_is_ascii_alpha(src.substr(u_end, 1)) or src.substr(u_end, 1) == "%"):
+					u_end += 1
+				j3 = u_end
 			out.append("[color=%s]%s[/color]" % [c_num, escape_bbcode(src.substr(i, j3 - i))])
 			i = j3
 			continue
 
-		# Идентификаторы, ключевые слова, функции, типы
+		# Идентификаторы, ключевые слова, встроенные функции/типы, функции, константы
 		if _is_ascii_alpha(ch):
 			var j4: int = i + 1
 			while j4 < n:
 				var c4: String = src.substr(j4, 1)
-				if not (_is_ascii_alpha(c4) or _is_ascii_digit(c4) or (is_yaml and c4 == "-")):
+				if not (_is_ascii_alpha(c4) or _is_ascii_digit(c4) or ((is_yaml or is_shell) and c4 == "-")):
 					break
 				j4 += 1
 			var word: String = src.substr(i, j4 - i)
@@ -399,12 +647,19 @@ static func highlight_code_bbcode(code: String, lang: String = "") -> String:
 			while pk < n and (src.substr(pk, 1) == " " or src.substr(pk, 1) == "\t"):
 				pk += 1
 			var next_non_ws: String = src.substr(pk, 1) if pk < n else ""
-			if is_yaml and next_non_ws == ":":
+			if is_yaml and (next_non_ws == ":" or (not is_css and next_non_ws == "=")):
 				out.append("[color=%s]%s[/color]" % [c_prop, escape_bbcode(word)])
 			elif kw_dict.has(look):
 				out.append("[color=%s][b]%s[/b][/color]" % [c_kw, escape_bbcode(word)])
+			elif is_rust and next_non_ws == "!":
+				out.append("[color=%s]%s![/color]" % [c_dec, escape_bbcode(word)])
+				j4 = pk + 1
+			elif bi_dict.has(look):
+				out.append("[color=%s]%s[/color]" % [c_type, escape_bbcode(word)])
 			elif next_non_ws == "(":
 				out.append("[color=%s]%s[/color]" % [c_fn, escape_bbcode(word)])
+			elif is_py and word.begins_with("__") and word.ends_with("__") and word.length() > 4:
+				out.append("[color=%s]%s[/color]" % [c_prop, escape_bbcode(word)])
 			elif _is_pascal_type(word):
 				out.append("[color=%s]%s[/color]" % [c_type, escape_bbcode(word)])
 			elif _is_upper_const(word):

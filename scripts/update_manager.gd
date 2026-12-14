@@ -25,8 +25,16 @@ var last_auto_check_unix: int = 0
 var rate_limit_until_unix: int = 0
 var last_announced_release_tag: String = ""
 
-var _api_http: HTTPRequest
-var _dl_http: HTTPRequest
+var _api_http: HTTPRequest = null
+var _dl_http: HTTPRequest = null
+var _api_req_token: int = 0
+var _dl_req_token: int = 0
+var _dl_active: bool = false
+var _dl_attempt: int = 0
+var _dl_url: String = ""
+var _dl_save_path: String = ""
+var _dl_last_bytes: int = 0
+var _dl_last_activity_ms: int = 0
 var _is_manual_check: bool = false
 var _check_stage: int = 0 # 0 = release-manifest.json (no API limit), 1 = web /releases/latest JSON, 2 = api /latest (ETag), 3 = api /releases
 var _cached_etag: String = ""
@@ -50,20 +58,48 @@ func _log_err(msg: String) -> void:
 	if logger != null and logger.has_method("error"):
 		logger.call("error", "UpdateManager: " + msg)
 
+func _recreate_api_http(use_thr: bool = false) -> HTTPRequest:
+	_api_req_token += 1
+	var tok: int = _api_req_token
+	if _api_http != null and is_instance_valid(_api_http):
+		_api_http.cancel_request()
+		remove_child(_api_http)
+		_api_http.queue_free()
+	_api_http = HTTPRequest.new()
+	_api_http.use_threads = use_thr
+	_api_http.timeout = 20.0
+	_api_http.max_redirects = 10
+	add_child(_api_http)
+	_api_http.request_completed.connect(func(res: int, code: int, hdrs: PackedStringArray, body: PackedByteArray):
+		if tok != _api_req_token:
+			return
+		_on_api_completed(res, code, hdrs, body)
+	)
+	return _api_http
+
+func _recreate_dl_http(use_thr: bool = true) -> HTTPRequest:
+	_dl_req_token += 1
+	var tok: int = _dl_req_token
+	if _dl_http != null and is_instance_valid(_dl_http):
+		_dl_http.cancel_request()
+		remove_child(_dl_http)
+		_dl_http.queue_free()
+	_dl_http = HTTPRequest.new()
+	_dl_http.use_threads = use_thr
+	_dl_http.accept_gzip = false
+	_dl_http.timeout = 180.0
+	_dl_http.max_redirects = 12
+	_dl_http.set_tls_options(TLSOptions.client())
+	add_child(_dl_http)
+	_dl_http.request_completed.connect(func(res: int, code: int, hdrs: PackedStringArray, body: PackedByteArray):
+		if tok != _dl_req_token:
+			return
+		_on_download_completed(res, code, hdrs, body)
+	)
+	return _dl_http
+
 func _ready() -> void:
 	_load_prefs()
-	_api_http = HTTPRequest.new()
-	_api_http.use_threads = true
-	_api_http.timeout = 20.0
-	add_child(_api_http)
-	_api_http.request_completed.connect(_on_api_completed)
-
-	_dl_http = HTTPRequest.new()
-	_dl_http.use_threads = true
-	_dl_http.timeout = 300.0
-	add_child(_dl_http)
-	_dl_http.request_completed.connect(_on_download_completed)
-
 	_log("готов (v%s, auto_check=%s, skipped='%s')" % [get_current_version(), str(auto_check_updates), skipped_version])
 	if auto_check_updates and DisplayServer.get_name() != "headless":
 		call_deferred("_schedule_startup_check")
@@ -96,11 +132,22 @@ func _resume_android_install_after_permission() -> void:
 		_launch_android_apk_installer(_last_android_apk_uri, _last_android_apk_fname)
 
 func _process(_delta: float) -> void:
-	if _dl_http != null and _dl_http.get_http_client_status() == HTTPClient.STATUS_BODY:
-		emit_signal("download_progress", _dl_http.get_downloaded_bytes(), _dl_http.get_body_size())
+	if _dl_active and _dl_http != null and is_instance_valid(_dl_http):
+		var st: int = _dl_http.get_http_client_status()
+		var got_b: int = _dl_http.get_downloaded_bytes()
+		var tot_b: int = _dl_http.get_body_size()
+		var now_ms: int = Time.get_ticks_msec()
+		if got_b > _dl_last_bytes:
+			_dl_last_bytes = got_b
+			_dl_last_activity_ms = now_ms
+		if st == HTTPClient.STATUS_BODY or got_b > 0:
+			emit_signal("download_progress", got_b, tot_b)
+		if now_ms - _dl_last_activity_ms > 22000:
+			_log_err("таймаут ожидания данных при скачивании (попытка %d, получено %d байт, status=%d)" % [_dl_attempt, got_b, st])
+			_retry_or_fail_download("Превышено время ожидания ответа от GitHub")
 
 func get_current_version() -> String:
-	return str(ProjectSettings.get_setting("application/config/version", "0.7.1")).strip_edges().trim_prefix("v")
+	return str(ProjectSettings.get_setting("application/config/version", "0.7.2")).strip_edges().trim_prefix("v")
 
 static func compare_semver(a: String, b: String) -> int:
 	var pa: Array[int] = _parse_semver(a)
@@ -148,11 +195,11 @@ func mark_release_announced(tag_str: String) -> void:
 	_save_prefs()
 
 func _request_github_api(url: String, is_web_or_manifest: bool = false) -> void:
-	_api_http.cancel_request()
-	_api_http.max_redirects = 8
+	var req: HTTPRequest = _recreate_api_http(false)
 	var hdr_list: Array[String] = [
 		"User-Agent: mwai-godot-updater/" + get_current_version(),
 		"Cache-Control: no-cache",
+		"Connection: close",
 	]
 	if is_web_or_manifest:
 		# release-manifest.json и github.com/releases/latest не расходуют лимит api.github.com (60/час по IP)
@@ -162,7 +209,7 @@ func _request_github_api(url: String, is_web_or_manifest: bool = false) -> void:
 		hdr_list.append("X-GitHub-Api-Version: 2022-11-28")
 		if not _is_manual_check and _cached_etag != "" and _cached_api_body != "":
 			hdr_list.append("If-None-Match: " + _cached_etag)
-	var err: int = _api_http.request(url, PackedStringArray(hdr_list), HTTPClient.METHOD_GET)
+	var err: int = req.request(url, PackedStringArray(hdr_list), HTTPClient.METHOD_GET)
 	if err != OK:
 		_log_err("не удалось запустить запрос %s (код %d)" % [url, err])
 		if _is_manual_check:
@@ -363,10 +410,16 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 			elif pv is String and str(pv).strip_edges() != "":
 				assets_map[plat_k] = str(pv).strip_edges()
 
-	# Если ответ пришёл с github.com/releases/latest (без массива assets) — подставляем точные URL артефактов релиза
-	if assets_map.is_empty() and tag != "":
-		assets_map = _build_fallback_assets(tag)
+	# Дополняем любые отсутствующие платформенные URL из точных шаблонов релиза (на случай частичного манифеста/выкладки)
+	if tag != "":
+		var fb_assets: Dictionary = _build_fallback_assets(tag)
+		for fk in fb_assets.keys():
+			if not assets_map.has(fk) or str(assets_map[fk]).strip_edges() == "":
+				assets_map[fk] = fb_assets[fk]
 
+	var prev_tag: String = str(last_release_info.get("tag", ""))
+	if prev_tag != tag:
+		download_completed_100 = false
 	last_release_info = {
 		"tag": tag,
 		"version": latest,
@@ -478,15 +531,56 @@ func _start_desktop_download(platform: String, url: String, save_path: String) -
 	_last_android_apk_uri = null
 	_last_android_apk_fname = ""
 	_pending_platform = platform
+	_dl_url = url
+	_dl_save_path = save_path
+	_dl_attempt = 0
 	_pending_asset_path = ProjectSettings.globalize_path(save_path)
-	_log("скачивание (%s): %s -> %s" % [platform, url, _pending_asset_path])
-	_dl_http.cancel_request()
-	_dl_http.max_redirects = 8
-	_dl_http.download_file = save_path
-	var err: int = _dl_http.request(url, PackedStringArray(["User-Agent: mwai-godot-updater/" + get_current_version()]), HTTPClient.METHOD_GET)
+	_begin_download_attempt(true)
+
+func _begin_download_attempt(use_thr: bool) -> void:
+	_dl_attempt += 1
+	_dl_active = true
+	_dl_last_bytes = 0
+	_dl_last_activity_ms = Time.get_ticks_msec()
+	if _pending_asset_path != "" and FileAccess.file_exists(_pending_asset_path):
+		DirAccess.remove_absolute(_pending_asset_path)
+	_log("скачивание (%s, попытка %d, threads=%s): %s -> %s" % [_pending_platform, _dl_attempt, str(use_thr), _dl_url, _pending_asset_path])
+	var req: HTTPRequest = _recreate_dl_http(use_thr)
+	req.download_file = _dl_save_path
+	var hdrs: PackedStringArray = PackedStringArray([
+		"User-Agent: mwai-godot-updater/" + get_current_version(),
+		"Accept: application/octet-stream, */*",
+		"Cache-Control: no-cache",
+		"Connection: close",
+	])
+	var err: int = req.request(_dl_url, hdrs, HTTPClient.METHOD_GET)
 	if err != OK:
-		_log_err("ошибка старта скачивания (код %d)" % err)
-		emit_signal("update_install_failed", "Не удалось начать загрузку обновления (код %d)" % err)
+		_log_err("ошибка старта скачивания (попытка %d, код %d)" % [_dl_attempt, err])
+		_retry_or_fail_download("Не удалось начать загрузку обновления (код %d)" % err)
+
+func _retry_or_fail_download(reason: String) -> void:
+	_dl_active = false
+	if _dl_http != null and is_instance_valid(_dl_http):
+		_dl_http.cancel_request()
+	if _dl_attempt < 2 and _dl_url != "" and _dl_save_path != "":
+		_log("повтор скачивания без фонового потока (non-threaded retry) после ошибки: " + reason)
+		call_deferred("_begin_download_attempt", false)
+		return
+	download_completed_100 = false
+	emit_signal("update_install_failed", reason)
+
+static func _is_valid_zip_archive(path: String) -> bool:
+	if path == "" or not FileAccess.file_exists(path):
+		return false
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return false
+	var flen: int = f.get_length()
+	var hdr: PackedByteArray = f.get_buffer(4)
+	f.close()
+	if flen < 100000 or hdr.size() < 4:
+		return false
+	return hdr[0] == 0x50 and hdr[1] == 0x4B and (hdr[2] == 0x03 or hdr[2] == 0x05)
 
 func _check_clear_java_exc(step_name: String) -> String:
 	var exc: Variant = JavaClassWrapper.get_exception()
@@ -797,20 +891,33 @@ static func _ps_quote(p: String) -> String:
 	return p.replace("/", "\\").replace("'", "''")
 
 func _on_download_completed(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
-	_log("загрузка завершена: result=%d, HTTP=%d" % [result, response_code])
+	_dl_active = false
+	_log("загрузка завершена (попытка %d): result=%d, HTTP=%d" % [_dl_attempt, result, response_code])
 	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
-		_log_err("ошибка скачивания (result=%d, HTTP=%d)" % [result, response_code])
-		emit_signal("update_install_failed", "Ошибка скачивания обновления (HTTP %d, код %d)" % [response_code, result])
+		_log_err("ошибка скачивания (попытка %d, result=%d, HTTP=%d)" % [_dl_attempt, result, response_code])
+		_retry_or_fail_download("Ошибка скачивания обновления (HTTP %d, код %d)" % [response_code, result])
+		return
+
+	if _pending_platform == "android":
+		var dl_file: String = _dl_save_path
+		if not _is_valid_apk_file(dl_file):
+			_log_err("скачанный APK невалиден (попытка %d)" % _dl_attempt)
+			_retry_or_fail_download("Скачанный APK повреждён или неполный")
+			return
+		download_completed_100 = true
+		var dl_total_a: int = maxi(1, _dl_http.get_downloaded_bytes() if _dl_http != null and is_instance_valid(_dl_http) else _dl_last_bytes)
+		emit_signal("download_progress", dl_total_a, dl_total_a)
+		_install_android_apk(dl_file)
+		return
+
+	if not _is_valid_zip_archive(_dl_save_path):
+		_log_err("скачанный ZIP-архив не прошёл проверку целостности (попытка %d): %s" % [_dl_attempt, _pending_asset_path])
+		_retry_or_fail_download("Скачанный архив обновления неполный или повреждён")
 		return
 
 	download_completed_100 = true
-	var dl_total: int = maxi(1, _dl_http.get_downloaded_bytes())
+	var dl_total: int = maxi(1, _dl_http.get_downloaded_bytes() if _dl_http != null and is_instance_valid(_dl_http) else _dl_last_bytes)
 	emit_signal("download_progress", dl_total, dl_total)
-
-	if _pending_platform == "android":
-		var dl_file: String = _dl_http.download_file
-		_install_android_apk(dl_file)
-		return
 
 	var exe_path: String = OS.get_executable_path()
 	var app_dir: String = exe_path.get_base_dir()

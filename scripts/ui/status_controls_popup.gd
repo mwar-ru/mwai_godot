@@ -16,6 +16,7 @@ signal select_project_requested
 signal closed
 
 var is_open: bool = false
+var _last_closed_ms: int = 0
 var _anchor_control: Control = null
 var _backdrop: ColorRect = null
 var _panel: PanelContainer = null
@@ -52,6 +53,10 @@ func _build_ui() -> void:
 	_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
 	_backdrop.gui_input.connect(func(ev: InputEvent):
 		if CommonStyle.is_press_event(ev):
+			_backdrop.accept_event()
+			var vp_b: Viewport = get_viewport()
+			if vp_b != null:
+				vp_b.set_input_as_handled()
 			close()
 	)
 	add_child(_backdrop)
@@ -331,8 +336,10 @@ func sync_state(state: Dictionary) -> void:
 func toggle_above(anchor: Control, state: Dictionary) -> void:
 	if is_open:
 		close()
-	else:
-		open_above(anchor, state)
+		return
+	if _last_closed_ms > 0 and (Time.get_ticks_msec() - _last_closed_ms) < 280:
+		return
+	open_above(anchor, state)
 
 func open_above(anchor: Control, state: Dictionary) -> void:
 	_anchor_control = anchor
@@ -374,9 +381,28 @@ func _position_panel() -> void:
 	var py: float = maxf(12.0, anchor_rect.position.y - final_h - 6.0)
 	_panel.position = Vector2(px, py)
 
+func _input(ev: InputEvent) -> void:
+	if not is_open:
+		return
+	if ev is InputEventKey and ev.pressed and (ev as InputEventKey).keycode == KEY_ESCAPE:
+		close()
+		var vp_k: Viewport = get_viewport()
+		if vp_k != null:
+			vp_k.set_input_as_handled()
+		return
+	if CommonStyle.is_press_event(ev):
+		var m_pos: Vector2 = CommonStyle.get_event_global_pos(ev)
+		var inside_panel: bool = _panel != null and is_instance_valid(_panel) and _panel.get_global_rect().has_point(m_pos)
+		if not inside_panel:
+			close()
+			var vp_p: Viewport = get_viewport()
+			if vp_p != null:
+				vp_p.set_input_as_handled()
+
 func close() -> void:
 	if not is_open:
 		return
 	is_open = false
 	visible = false
+	_last_closed_ms = Time.get_ticks_msec()
 	closed.emit()

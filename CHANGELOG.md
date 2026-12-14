@@ -2,6 +2,20 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.7.2]
+### Fixed
+- **In-session update download reliability** (`scripts/update_manager.gd`, `scripts/ui/settings_drawer.gd`):
+  - Replaced long-lived reused `HTTPRequest` nodes with fresh per-request instances tagged by generation tokens (`_recreate_api_http()`, `_recreate_dl_http()`), explicit `TLSOptions.client()`, `Connection: close`, `Accept: application/octet-stream, */*`, and stale partial-archive cleanup.
+  - Added a 22-second byte-progress stall watchdog with automatic non-threaded download retry, ZIP/APK integrity verification before running platform updaters, full platform fallback URL backfill on partial manifests, and made the **«🌐 Скачать с GitHub вручную»** fallback button always visible when an update is detected.
+- **Status row expandable menu click & close behavior** (`scripts/main.gd`, `scripts/ui/status_controls_popup.gd`):
+  - Set `MOUSE_FILTER_IGNORE` on `status_update_row` and `live_status_label` (keeping `MOUSE_FILTER_STOP` on the inline Update and Dismiss buttons) so clicking/tapping anywhere across the status bar opens `StatusControlsPopup`, and aligned its anchor to `status_drawer_panel`.
+  - Added global `_input` outside-click and `Esc` handling plus backdrop input consumption and a 280 ms reopen debounce in `StatusControlsPopup` so clicking the status row or outside the popup closes it cleanly without immediately reopening.
+
+### Added
+- **Expanded Markdown code syntax highlighting** (`scripts/styles/common_style.gd`):
+  - Raised the `highlight_code_bbcode()` character limit from `3500` to `32000` so longer scripts are no longer rendered as unhighlighted plain text.
+  - Added full **Python** highlighting (triple-quoted multi-line strings, `f`/`r`/`b`/`u` string prefixes, decorators, dunder identifiers, and standard builtins) alongside dedicated syntax rules for **Rust, Go, C/C++/C#, Java/Kotlin/Swift/Dart, PHP/Ruby/Lua/GLSL, PowerShell/Bash/Shell, SQL, HTML/XML/SVG/Vue, CSS/SCSS, JSON/YAML/TOML/INI, Dockerfile, and Diff/Patch**.
+
 ## [0.7.1]
 ### Added
 - **Project Mode recommended `AGENTS.md` & `/project_agents` command** (`scripts/project_mode_manager.gd`, `scripts/slash_command_manager.gd`, `scripts/main.gd`):

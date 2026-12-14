@@ -4909,10 +4909,12 @@ func _ensure_inline_update_row() -> void:
 	var idx: int = lbl.get_index()
 	var row: HBoxContainer = HBoxContainer.new()
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_theme_constant_override("separation", 6)
 	parent.remove_child(lbl)
 	parent.add_child(row)
 	parent.move_child(row, idx)
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(lbl)
@@ -4920,6 +4922,7 @@ func _ensure_inline_update_row() -> void:
 	var upd_btn: Button = Button.new()
 	upd_btn.text = "⬆️ Обновить"
 	upd_btn.visible = false
+	upd_btn.mouse_filter = Control.MOUSE_FILTER_STOP
 	upd_btn.custom_minimum_size = Vector2(0, 26)
 	upd_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	upd_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
@@ -4934,6 +4937,7 @@ func _ensure_inline_update_row() -> void:
 	dismiss_btn.text = "✕"
 	dismiss_btn.tooltip_text = "Скрыть уведомление об обновлении"
 	dismiss_btn.visible = false
+	dismiss_btn.mouse_filter = Control.MOUSE_FILTER_STOP
 	dismiss_btn.custom_minimum_size = Vector2(26, 26)
 	dismiss_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	dismiss_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
@@ -5279,7 +5283,7 @@ func _sync_status_controls_popup_state() -> void:
 func _on_status_drawer_trigger_pressed() -> void:
 	if status_controls_popup == null:
 		return
-	var anchor: Control = ui.get("status_update_row", ui.get("status_drawer_panel", ui.get("status_drawer_trigger", null))) as Control
+	var anchor: Control = ui.get("status_drawer_panel", ui.get("status_update_row", ui.get("status_drawer_trigger", null))) as Control
 	status_controls_popup.toggle_above(anchor, _build_status_controls_state())
 	_sync_status_drawer_chevron()
 
