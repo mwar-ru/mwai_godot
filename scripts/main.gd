@@ -3065,7 +3065,7 @@ func _on_ui_scale_changed() -> void:
 func _on_code_font_size_changed(_new_size: int) -> void:
 	if story != null:
 		rebuild_narrative()
-	var eff_c: int = ThemeManager.get_code_font_size(current_font_size)
+	var eff_c: int = ThemeManager.get_code_font_size()
 	show_toast("🔤 Шрифт кода: %s" % (("Авто (%d px)" % eff_c) if ThemeManager.code_font_size <= 0 else ("%d px" % ThemeManager.code_font_size)))
 
 func _on_project_contexts_dir_changed(new_dir: String) -> void:
@@ -3078,7 +3078,7 @@ func _on_project_contexts_dir_changed(new_dir: String) -> void:
 	if settings_drawer != null:
 		settings_drawer.refresh_dynamic_labels()
 	if project_picker_modal != null and project_picker_modal.visible:
-		project_picker_modal.refresh_list()
+		project_picker_modal._refresh_recent_list()
 	if project_manager.is_active and story != null:
 		project_manager.save_project_context(story.chat_story_log, story.chat_tokens, story.chat_context_tokens)
 	show_toast("📁 Контексты проектов: " + str(res.get("path", project_manager.get_contexts_root_dir())))
@@ -5670,8 +5670,8 @@ func _handle_project_agents_slash_command(args_str: String) -> void:
 		return
 	var agents_path: String = project_manager.active_project_dir.path_join("AGENTS.md")
 	if not FileAccess.file_exists(agents_path):
-		var ens_res: Dictionary = project_manager.ensure_default_agents_md(project_manager.active_project_dir)
-		project_manager.reload_project_docs()
+		var ens_res: Dictionary = project_manager.ensure_default_agents_md()
+		project_manager.refresh_agents_docs_index()
 		if bool(ens_res.get("ok", false)):
 			_append_system_notice_to_chat("📋 /project_agents", "В корне проекта не было `AGENTS.md` — создан рекомендуемый шаблон.\n\nПуть: `" + str(ens_res.get("path", agents_path)) + "`")
 			show_toast("📋 Создан стандартный AGENTS.md")
