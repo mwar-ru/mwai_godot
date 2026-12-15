@@ -33,9 +33,13 @@ var last_project_dir: String = ""
 var contexts_root_dir: String = ""
 var recent_projects: Array[String] = []
 var loaded_agents_files: Array[String] = []
+var git_manager: GitGithubManager = null
 
 func _init() -> void:
 	load_config()
+
+func set_git_manager(gm: GitGithubManager) -> void:
+	git_manager = gm
 
 static func get_default_contexts_root_dir() -> String:
 	var dl: String = OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS).strip_edges()
@@ -417,45 +421,55 @@ static func has_agents_md(dir_path: String) -> bool:
 			return true
 	return false
 
-static func get_default_agents_template(project_name: String = "") -> String:
+static func get_default_agents_template(project_name: String = "", settings_ctx: Dictionary = {}) -> String:
 	var title_name: String = project_name.strip_edges() if project_name.strip_edges() != "" else "Project"
+	var git_enabled: bool = bool(settings_ctx.get("git_enabled", false))
+	var allow_push: bool = bool(settings_ctx.get("allow_push", false))
+	var uses_external_git: bool = bool(settings_ctx.get("uses_external_git", false))
+	var allow_local_cmds: bool = bool(settings_ctx.get("allow_local_commands", false))
+
+	var sec3: String = ""
+	if git_enabled:
+		var git_loc_rule: String = "Папка `.git` автоматически создаётся и хранится во **внешней папке Git**, заданной в настройках программы (внутри рабочей папки проекта `.git` не создаётся)." if uses_external_git else "Репозиторий `.git` хранится стандартно внутри папки проекта."
+		var push_rule: String = "Агенту разрешены создание репозиториев на GitHub (`github_create_repo`), отправка коммитов (`git_push`) и тегов (`git_tag` + `git_push`). Если пользователь указал имя нового репозитория — создай его сам через `github_create_repo` (локальный/внешний Git и `origin` настроятся автоматически)." if allow_push else "Отправка на сервер (`git_push`) и создание репозиториев сейчас отключены в настройках — выполняй локальные коммиты (`git_commit`) и сообщай пользователю, что изменения готовы к отправке."
+		var verify_rule: String = "Основной способ сборки и проверки проекта — **GitHub Actions CI**: поддерживай workflow в `.github/workflows/`, после `git_commit` → `git_push` вызывай `github_actions_wait` для ожидания сборки; если сборка упала — разбери полученный лог ошибки, исправь код и повтори цикл до зелёного результата."
+		var local_rule: String = "\n- Опционально включён инструмент `project_run_command` — при необходимости можно выполнять быстрые локальные проверки в папке проекта до отправки на GitHub." if allow_local_cmds else "\n- Локальные команды сборки отключены: не пытайся писать обходные скрипты для локальной сборки, используй GitHub Actions CI."
+		sec3 = """## 3. Автоматизация Git, GitHub и CI (встроенные инструменты программы)
+В программе включена встроенная интеграция Git и GitHub (`server: "git"`) — внешние самописные скрипты пуша создавать НЕ нужно:
+- %s
+- %s
+- %s%s
+- Используй понятные сообщения коммитов в стиле Conventional Commits (`feat:`, `fix:`, `chore:`).""" % [git_loc_rule, push_rule, verify_rule, local_rule]
+	else:
+		sec3 = """## 3. Базовая схема скриптов воркспейса (Git / GitHub / CI)
+Встроенная интеграция Git/GitHub сейчас выключена. Если проект публикуется вручную через скрипты, поддерживай понятные обезличенные скрипты (`scripts/setup_workspace.ps1/.sh` для настройки окружения без личных данных в коде и `scripts/push_release.ps1/.sh` для проверки, коммита, тегирования и отправки в CI), либо включи встроенную интеграцию Git и GitHub в настройках приложения."""
+
 	var tpl: String = """# AGENTS.md — Инструкции для ИИ-агента (%s)
 
-Этот файл задаёт базовые правила разработки, безопасности и автоматизации релиза в проекте. Вы можете свободно дополнять его спецификой вашего стека и архитектуры.
+Этот файл задаёт базовые правила разработки, безопасности и автоматизации в проекте и автоматически подстраивается под текущие настройки приложения. Вы можете свободно дополнять его спецификой вашего стека и архитектуры.
 
 ## 1. Границы песочницы и безопасность
 - Работай строго внутри корневой папки проекта и её подпапок.
-- **Никогда не храни в коде и скриптах личные данные, токены, API-ключи, пароли или приватные email.**
-- Для локальных параметров окружения используй некоммитируемые файлы (например, `.workspace.local.json`, `.env.local`) и обязательно добавляй их в `.gitignore`.
+- **Никогда не храни в коде, workflow и скриптах личные данные, токены, API-ключи, пароли или приватные email.**
+- Для локальных параметров окружения используй некоммитируемые файлы (например, `.env.local`) и обязательно добавляй их в `.gitignore`.
 - Перед изменением существующего файла сначала прочитай его (`project_read_file`), затем вноси аккуратные точечные правки (`project_edit_file`).
 
 ## 2. Инженерные принципы
 - Поддерживай чистую модульную структуру, избегай дублирования и не ломай существующий рабочий функционал без необходимости.
 - Веди семантическое версионирование (`MAJOR.MINOR.PATCH`, например `0.1.0 -> 0.1.1`) и обновляй `CHANGELOG.md` при каждом значимом изменении.
-- Перед отправкой изменений в репозиторий обязательно проверяй сборку, синтаксис и линтер (если настроены в проекте).
-- Сообщай кратко и по делу: что изменено, чем проверено и какие шаги требуются от пользователя.
+- Выполняй поставленную задачу автономно до полного рабочего результата, останавливаясь только когда задача готова, нужны вводные от пользователя или возникла непреодолимая сложность.
+- Сообщай кратко и по делу: что изменено, чем проверено и какие шаги (если нужны) требуются от пользователя.
 
-## 3. Базовая схема скриптов воркспейса (Git / GitHub / CI)
-Если проект публикуется в Git / GitHub, поддерживай **два понятных скрипта** (PowerShell `.ps1` для Windows и/или Bash `.sh` для Linux/macOS — в зависимости от ОС):
-
-### Скрипт 1 — Настройка воркспейса (`scripts/setup_workspace.ps1` или `scripts/setup_workspace.sh`)
-Назначение: один раз (или при переносе на новое устройство) подготовить окружение без хардкода личных данных:
-1. Определить расположение Git-репозитория (учитывать случай, когда путь Git-репозитория отличается от рабочей папки проекта, и сохранять привязку в локальный `.workspace.local.json`).
-2. Проверить и при необходимости интерактивно настроить локальные `git config user.name` и `git config user.email` (например, `Your Name`, `you@example.com` — только локально, не в коде).
-3. Если используется GitHub — проверить `remote origin` (например, `https://github.com/your-org/your-repo.git`), доступность SSH/HTTPS или GitHub CLI (`gh auth status`), не записывая токены в файлы репозитория.
-4. Проверить наличие нужных инструментов сборки/линтера и убедиться, что локальные конфиги добавлены в `.gitignore`.
-
-### Скрипт 2 — Публикация правок / релиза (`scripts/push_release.ps1` или `scripts/push_release.sh`)
-Назначение: безопасно закоммитить и отправить изменения на удалённый сервер / CI-сборку одной командой:
-1. Прочитать локальные настройки из `.workspace.local.json` (включая путь к Git-репозиторию, если он вынесен отдельно).
-2. Запустить локальную проверку (сборка / тесты / линтер) и прервать публикацию при ошибке.
-3. Показать краткий `git status` / `git diff --stat`, сформировать понятный коммит (Conventional Commits: `feat:`, `fix:`, `chore:`).
-4. При релизе новой версии — создать аннотированный тег `vX.Y.Z` и отправить ветку и тег (`git push` / `git push --tags`), чтобы удалённый CI (например, GitHub Actions) собрал артефакты.
+%s
 
 ## 4. Дополнительная документация проекта
 Если в проекте есть дополнительные `.md`-файлы с архитектурой, спецификациями или правилами стиля — ссылайся на них из этого файла (например, `docs/ARCHITECTURE.md`), и агент будет автоматически подгружать их в контекст.
-""" % title_name
+""" % [title_name, sec3]
 	return tpl
+
+func get_active_agents_template() -> String:
+	var ctx: Dictionary = git_manager.get_agents_template_context(active_project_dir) if git_manager != null else {}
+	return get_default_agents_template(get_active_project_name(), ctx)
 
 func ensure_default_agents_md() -> Dictionary:
 	if not is_active or active_project_dir == "":
@@ -466,7 +480,7 @@ func ensure_default_agents_md() -> Dictionary:
 	var f: FileAccess = FileAccess.open(target, FileAccess.WRITE)
 	if f == null:
 		return {"ok": false, "created": false, "error": "Не удалось создать AGENTS.md"}
-	f.store_string(get_default_agents_template(get_active_project_name()))
+	f.store_string(get_active_agents_template())
 	f.close()
 	return {"ok": true, "created": true, "path": target}
 
@@ -477,7 +491,7 @@ func overwrite_agents_md_with_default() -> Dictionary:
 	var f: FileAccess = FileAccess.open(target, FileAccess.WRITE)
 	if f == null:
 		return {"ok": false, "error": "Не удалось записать AGENTS.md"}
-	f.store_string(get_default_agents_template(get_active_project_name()))
+	f.store_string(get_active_agents_template())
 	f.close()
 	refresh_agents_docs_index()
 	return {"ok": true, "path": target}
@@ -491,20 +505,20 @@ func build_agents_merge_user_prompt() -> String:
 			existing_name = str(r["rel_path"])
 			existing_txt = _read_text_file_safe(str(r["abs_path"]), 16000)
 			break
-	var default_tpl: String = get_default_agents_template(get_active_project_name())
+	var default_tpl: String = get_active_agents_template()
 	if existing_txt.strip_edges() == "":
 		return "Создай файл `AGENTS.md` в корне проекта с базовыми принципами работы, используя этот шаблон:\n\n" + default_tpl
-	return """Обнови файл `%s` в корне проекта: аккуратно объедини (смержи) существующие пользовательские инструкции проекта с базовыми рекомендуемыми принципами работы ниже.
+	return """Обнови файл `%s` в корне проекта: аккуратно объедини (смержи) существующие пользовательские инструкции проекта с актуальным рекомендуемым шаблоном ниже (он уже собран под текущие настройки приложения).
 
 Требования к объединению:
-1. Полностью сохрани все специфичные правила, архитектуру, команды и предпочтения пользователя из текущего `%s`.
-2. Добавь недостающие разделы из базового шаблона (безопасность песочницы, запрет хранения секретов/личных данных в коде, двухскриптовую схему воркспейса setup_workspace + push_release, семантическое версионирование и проверку перед пушем), избегая дублирования.
-3. Запиши итоговый файл через инструмент `project_write_file` (в `AGENTS.md`) и кратко сообщи, что было добавлено и объединено.
+1. Полностью сохрани все специфичные правила, архитектуру, стек и предпочтения пользователя из текущего `%s`.
+2. Приведи разделы безопасности, Git/GitHub/CI и автоматизации в соответствие с актуальным шаблоном ниже, избегая дублирования и противоречий.
+3. Запиши итоговый файл через инструмент `project_write_file` (в `AGENTS.md`) и кратко сообщи, что было обновлено.
 
 === ТЕКУЩИЙ %s ===
 %s
 
-=== БАЗОВЫЙ РЕКОМЕНДУЕМЫЙ ШАБЛОН ===
+=== АКТУАЛЬНЫЙ РЕКОМЕНДУЕМЫЙ ШАБЛОН ===
 %s""" % [existing_name, existing_name, existing_name, existing_txt, default_tpl]
 
 func save_project_context(chat_log: Array, chat_tokens: int, chat_context_tokens: int) -> bool:
@@ -993,7 +1007,7 @@ func execute_tool(tool_name: String, args: Dictionary) -> Dictionary:
 		"project_get_standard_agents_template":
 			return {
 				"ok": true,
-				"output": "=== ВСТРОЕННЫЙ ЭТАЛОННЫЙ ШАБЛОН AGENTS.md ПРИЛОЖЕНИЯ (НЕ имеет отношения к внешним MCP-серверам) ===\n\n" + get_default_agents_template(get_active_project_name())
+				"output": "=== АКТУАЛЬНЫЙ ЭТАЛОННЫЙ ШАБЛОН AGENTS.md ПРИЛОЖЕНИЯ (собран под текущие настройки, НЕ имеет отношения к внешним MCP-серверам) ===\n\n" + get_active_agents_template()
 			}
 		_:
 			return {"ok": false, "error": "Неизвестный инструмент проекта: " + t_name}

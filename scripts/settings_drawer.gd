@@ -40,10 +40,13 @@ var slash_manager: SlashCommandManager = null
 var project_manager: ProjectModeManager = null
 var git_manager: GitGithubManager = null
 var _git_section_expanded: bool = false
+var _git_guide_expanded: bool = false
 var _git_token_visible: bool = false
 var _git_test_status: String = ""
 var _git_dir_dialog: FileDialog = null
 var _git_dir_edit_ref: LineEdit = null
+var _git_root_dialog: FileDialog = null
+var _git_root_edit_ref: LineEdit = null
 var auto_compress_enabled: bool = false
 var auto_compress_mode: String = "percent"
 var auto_compress_percent: int = 75
@@ -1275,7 +1278,7 @@ func build_ui() -> void:
 		sec_git.add_child(git_en_cb)
 
 		var git_push_cb: CheckBox = CheckBox.new()
-		git_push_cb.text = "Разрешить агенту git push и отправку тегов"
+		git_push_cb.text = "Разрешить агенту git push, теги и создание репо"
 		git_push_cb.button_pressed = git_manager.allow_push
 		git_push_cb.add_theme_font_size_override("font_size", small_f)
 		git_push_cb.toggled.connect(func(v: bool):
@@ -1284,8 +1287,67 @@ func build_ui() -> void:
 		)
 		sec_git.add_child(git_push_cb)
 
+		var git_loc_cb: CheckBox = CheckBox.new()
+		git_loc_cb.text = "Локальные команды сборки в проекте (опц., по умолч. GitHub CI)"
+		git_loc_cb.button_pressed = git_manager.allow_local_commands
+		git_loc_cb.add_theme_font_size_override("font_size", small_f)
+		git_loc_cb.toggled.connect(func(v: bool):
+			git_manager.allow_local_commands = v
+			git_manager.save_config()
+		)
+		sec_git.add_child(git_loc_cb)
+
+		var git_guide_btn: Button = Button.new()
+		git_guide_btn.text = "▲ Скрыть инструкцию по настройке" if _git_guide_expanded else "📖 Инструкция: настройка 1 раз и забыть ▼"
+		git_guide_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		git_guide_btn.custom_minimum_size = Vector2(0, 30)
+		git_guide_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+		CommonStyle.apply_accent_button_style(git_guide_btn, false, 8, 8, 3)
+		git_guide_btn.pressed.connect(func():
+			_git_guide_expanded = not _git_guide_expanded
+			_rebuild_preserving_scroll()
+		)
+		sec_git.add_child(git_guide_btn)
+
+		if _git_guide_expanded:
+			var guide_panel: PanelContainer = PanelContainer.new()
+			guide_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			var gp_sb: StyleBoxFlat = StyleBoxFlat.new()
+			gp_sb.bg_color = pal["bg_subtle"]
+			gp_sb.border_color = pal["border"]
+			gp_sb.set_border_width_all(1)
+			gp_sb.set_corner_radius_all(8)
+			gp_sb.content_margin_left = 10
+			gp_sb.content_margin_right = 10
+			gp_sb.content_margin_top = 8
+			gp_sb.content_margin_bottom = 8
+			guide_panel.add_theme_stylebox_override("panel", gp_sb)
+			var gp_vb: VBoxContainer = VBoxContainer.new()
+			gp_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			gp_vb.add_theme_constant_override("separation", 6)
+			guide_panel.add_child(gp_vb)
+
+			var guide_lbl: Label = Label.new()
+			guide_lbl.text = "Настройте 1 раз — дальше агент сам создаёт репо, пушит и ждёт сборки GitHub Actions:\n\n1. Установите Git (git --version) и укажите user.name + user.email ниже.\n\n2. Создайте GitHub Personal Access Token (PAT):\n• Classic PAT (рекомендуется): отметьте галочки repo (код, пуш, создание репо) и workflow (файлы .github/workflows и CI).\n• Или Fine-grained PAT: Administration (R/W), Contents (R/W), Actions (R/W), Workflows (R/W).\nВставьте токен ниже — он хранится только локально и не попадает в файлы проектов.\n\n3. Общая папка внешних .git (по желанию):\nУкажите одну папку (например C:\\GitRepos). Для каждого проекта приложение само создаст <имя_репо>.git внутри неё — папка проекта останется чистой. Если оставить пустой, используется обычный .git в проекте.\n\n4. Нажмите «🔍 Проверить» и убедитесь, что Git и права токена (repo, workflow) подтверждены.\n\n5. Готово! Создайте или откройте проект, напишите задачу и название репо — агент сам создаст репозиторий, настроит CI, запушит, дождётся сборки и исправит ошибки."
+			guide_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			guide_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+			guide_lbl.add_theme_color_override("font_color", pal["text"])
+			gp_vb.add_child(guide_lbl)
+
+			var open_tok_btn: Button = Button.new()
+			open_tok_btn.text = "🌐 Открыть github.com/settings/tokens"
+			open_tok_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			open_tok_btn.custom_minimum_size = Vector2(0, 30)
+			open_tok_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+			CommonStyle.apply_accent_button_style(open_tok_btn, false, 7, 8, 3)
+			open_tok_btn.pressed.connect(func():
+				OS.shell_open("https://github.com/settings/tokens")
+			)
+			gp_vb.add_child(open_tok_btn)
+			sec_git.add_child(guide_panel)
+
 		var git_exp_btn: Button = Button.new()
-		git_exp_btn.text = "▲ Скрыть настройки Git и токена" if _git_section_expanded else "▼ Настройки Git, токена и репозитория"
+		git_exp_btn.text = "▲ Скрыть настройки Git и токена" if _git_section_expanded else "▼ Настройки Git, токена и внешних .git"
 		git_exp_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		git_exp_btn.custom_minimum_size = Vector2(0, 32)
 		git_exp_btn.add_theme_font_size_override("font_size", small_f)
@@ -1337,19 +1399,38 @@ func build_ui() -> void:
 			sec_git.add_child(tok_row)
 
 			var tok_note: Label = Label.new()
-			tok_note.text = "Токен хранится только локально в профиле приложения (user://git_github_config.json) и никогда не записывается в .git/config или файлы проекта."
+			tok_note.text = "Токен хранится только локально (user://git_github_config.json) и никогда не записывается в .git/config или файлы проекта."
 			tok_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			tok_note.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 			tok_note.add_theme_color_override("font_color", pal["text_muted"])
 			sec_git.add_child(tok_note)
 
-			var g_def_repo_le: LineEdit = LineEdit.new()
-			g_def_repo_le.text = git_manager.default_github_repo
-			g_def_repo_le.placeholder_text = "GitHub Repo по умолчанию (owner/repo)"
-			g_def_repo_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			g_def_repo_le.custom_minimum_size = Vector2(0, 32)
-			g_def_repo_le.add_theme_font_size_override("font_size", small_f)
-			sec_git.add_child(g_def_repo_le)
+			var ext_root_lbl: Label = Label.new()
+			ext_root_lbl.text = "Общая папка внешних .git (пусто = .git внутри каждого проекта):"
+			ext_root_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			ext_root_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+			ext_root_lbl.add_theme_color_override("font_color", pal["text_muted"])
+			sec_git.add_child(ext_root_lbl)
+
+			var ext_row: HBoxContainer = HBoxContainer.new()
+			ext_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			ext_row.add_theme_constant_override("separation", 6)
+			var g_ext_root_le: LineEdit = LineEdit.new()
+			g_ext_root_le.text = git_manager.external_git_root
+			g_ext_root_le.placeholder_text = "Например: C:\\GitRepos — внутри создастся <repo>.git"
+			g_ext_root_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			g_ext_root_le.custom_minimum_size = Vector2(0, 32)
+			g_ext_root_le.add_theme_font_size_override("font_size", small_f)
+			_git_root_edit_ref = g_ext_root_le
+			ext_row.add_child(g_ext_root_le)
+			var ext_pick: Button = Button.new()
+			ext_pick.text = "📂"
+			ext_pick.tooltip_text = "Выбрать общую папку для внешних .git-хранилищ"
+			ext_pick.custom_minimum_size = Vector2(36, 32)
+			CommonStyle.apply_accent_button_style(ext_pick, false, 7, 4, 2)
+			ext_pick.pressed.connect(_open_git_root_picker)
+			ext_row.add_child(ext_pick)
+			sec_git.add_child(ext_row)
 
 			var has_active_proj: bool = project_manager != null and project_manager.is_active and project_manager.active_project_dir != ""
 			var p_git_dir_le: LineEdit = null
@@ -1359,17 +1440,28 @@ func build_ui() -> void:
 			if has_active_proj:
 				var pcfg: Dictionary = git_manager.get_project_config(project_manager.active_project_dir)
 				var p_hdr: Label = Label.new()
-				p_hdr.text = "Текущий проект: %s" % project_manager.get_active_project_name()
+				p_hdr.text = "Текущий проект: %s (опц. переопределение)" % project_manager.get_active_project_name()
+				p_hdr.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 				p_hdr.add_theme_font_size_override("font_size", small_f)
 				p_hdr.add_theme_color_override("font_color", pal["accent"])
 				sec_git.add_child(p_hdr)
+
+				var auto_repo_n: String = git_manager.derive_repo_name_for_project(project_manager.active_project_dir)
+				var auto_gh: String = git_manager.resolve_github_repo(project_manager.active_project_dir)
+				var eff_gd: String = git_manager.resolve_effective_git_dir(project_manager.active_project_dir)
+				var p_auto_lbl: Label = Label.new()
+				p_auto_lbl.text = "Авто: репо = %s | .git = %s" % [auto_gh if auto_gh != "" else auto_repo_n, eff_gd if eff_gd != "" else "(в папке проекта)"]
+				p_auto_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				p_auto_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+				p_auto_lbl.add_theme_color_override("font_color", pal["text_muted"])
+				sec_git.add_child(p_auto_lbl)
 
 				var gd_row: HBoxContainer = HBoxContainer.new()
 				gd_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				gd_row.add_theme_constant_override("separation", 6)
 				p_git_dir_le = LineEdit.new()
 				p_git_dir_le.text = str(pcfg.get("git_dir", ""))
-				p_git_dir_le.placeholder_text = "Внешняя папка .git / репо (пусто = .git внутри проекта)"
+				p_git_dir_le.placeholder_text = "Переопределить .git (пусто = авто из общей папки / проекта)"
 				p_git_dir_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				p_git_dir_le.custom_minimum_size = Vector2(0, 32)
 				p_git_dir_le.add_theme_font_size_override("font_size", small_f)
@@ -1377,7 +1469,7 @@ func build_ui() -> void:
 				gd_row.add_child(p_git_dir_le)
 				var gd_pick: Button = Button.new()
 				gd_pick.text = "📂"
-				gd_pick.tooltip_text = "Выбрать внешнюю папку Git-репозитория"
+				gd_pick.tooltip_text = "Выбрать внешнюю папку Git-репозитория для этого проекта"
 				gd_pick.custom_minimum_size = Vector2(36, 32)
 				CommonStyle.apply_accent_button_style(gd_pick, false, 7, 4, 2)
 				gd_pick.pressed.connect(_open_git_dir_picker)
@@ -1386,7 +1478,7 @@ func build_ui() -> void:
 
 				p_remote_le = LineEdit.new()
 				p_remote_le.text = str(pcfg.get("remote_url", ""))
-				p_remote_le.placeholder_text = "Remote URL origin (https://github.com/owner/repo.git)"
+				p_remote_le.placeholder_text = "Remote URL origin (авто при git_init / github_create_repo)"
 				p_remote_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				p_remote_le.custom_minimum_size = Vector2(0, 32)
 				p_remote_le.add_theme_font_size_override("font_size", small_f)
@@ -1397,7 +1489,7 @@ func build_ui() -> void:
 				pr_row.add_theme_constant_override("separation", 6)
 				p_repo_le = LineEdit.new()
 				p_repo_le.text = str(pcfg.get("github_repo", ""))
-				p_repo_le.placeholder_text = "GitHub Repo проекта (owner/repo)"
+				p_repo_le.placeholder_text = "GitHub Repo проекта (owner/repo, авто из origin)"
 				p_repo_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				p_repo_le.custom_minimum_size = Vector2(0, 32)
 				p_repo_le.add_theme_font_size_override("font_size", small_f)
@@ -1414,7 +1506,7 @@ func build_ui() -> void:
 				git_manager.user_name = g_name_le.text.strip_edges()
 				git_manager.user_email = g_mail_le.text.strip_edges()
 				git_manager.github_token = g_tok_le.text.strip_edges()
-				git_manager.default_github_repo = g_def_repo_le.text.strip_edges()
+				git_manager.external_git_root = GitGithubManager.normalize_path(g_ext_root_le.text.strip_edges())
 				if has_active_proj and p_git_dir_le != null:
 					git_manager.set_project_config(project_manager.active_project_dir, {
 						"git_dir": p_git_dir_le.text.strip_edges(),
@@ -1800,6 +1892,28 @@ func _open_git_dir_picker() -> void:
 	else:
 		var vp: Vector2 = get_viewport_rect().size
 		_git_dir_dialog.popup_centered(Vector2i(int(minf(vp.x * 0.9, 680.0)), int(minf(vp.y * 0.8, 520.0))))
+
+func _open_git_root_picker() -> void:
+	if _git_root_dialog == null:
+		_git_root_dialog = FileDialog.new()
+		_git_root_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
+		_git_root_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_git_root_dialog.use_native_dialog = not OS.has_feature("android") and not OS.has_feature("ios")
+		_git_root_dialog.title = "Выберите общую папку для внешних .git-репозиториев"
+		_git_root_dialog.dir_selected.connect(func(chosen_dir: String):
+			var norm_d: String = GitGithubManager.normalize_path(chosen_dir)
+			if _git_root_edit_ref != null and is_instance_valid(_git_root_edit_ref):
+				_git_root_edit_ref.text = norm_d
+		)
+		add_child(_git_root_dialog)
+	var start_d: String = _git_root_edit_ref.text.strip_edges() if (_git_root_edit_ref != null and is_instance_valid(_git_root_edit_ref)) else ""
+	if start_d != "" and DirAccess.dir_exists_absolute(start_d):
+		_git_root_dialog.current_dir = start_d
+	if _git_root_dialog.use_native_dialog:
+		_git_root_dialog.popup()
+	else:
+		var vp: Vector2 = get_viewport().get_visible_rect().size
+		_git_root_dialog.popup_centered(Vector2i(int(minf(vp.x * 0.9, 680.0)), int(minf(vp.y * 0.8, 520.0))))
 
 func _input(event: InputEvent) -> void:
 	if not is_open:

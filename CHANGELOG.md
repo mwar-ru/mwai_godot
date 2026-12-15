@@ -2,6 +2,24 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.7.5]
+### Added
+- **Global External `.git` Root & Dynamic Per-Project Resolution** (`scripts/git_github_manager.gd`, `scripts/settings_drawer.gd`):
+  - Added `external_git_root` (with native folder picker) so any project automatically resolves its external Git directory to `<external_git_root>/<reponame>.git` using `--git-dir` + `--work-tree` (falling back to standard in-project `.git` when empty).
+  - Removed the global `default_github_repo` input in favor of dynamic per-project repo/origin derivation with a live preview line in `SettingsDrawer`.
+- **Autonomous GitHub Repo Creation, CI Build Waiter & Extended Git Tools** (`scripts/git_github_manager.gd`, `scripts/mcp_agent_controller.gd`):
+  - Added `github_create_repo` (`POST /user/repos`, guarded by `allow_push`) with automatic local/external `git init`, `core.bare=false`, and `origin` binding.
+  - Added non-blocking `github_actions_wait` polling with live status callbacks, instant Stop-button cancellation, and automatic failed-job log retrieval on failure.
+  - Added `git_pull`, `git_restore`, automatic `-u origin <branch>` upstream tracking on first `git_push`, and opt-in `project_run_command` behind `allow_local_commands` (OFF by default; GitHub Actions CI is the default verification workflow).
+- **Built-in Collapsible One-Time Setup Guide & Token Scope Diagnostics** (`scripts/settings_drawer.gd`, `scripts/git_github_manager.gd`):
+  - Added an expandable high-contrast setup guide directly inside the Git & GitHub settings card with a quick-open button for `https://github.com/settings/tokens`, and upgraded `test_connection_async()` to inspect `X-OAuth-Scopes` (`repo` / `workflow`) and verify `external_git_root`.
+- **Dynamic Settings-Aware `AGENTS.md`** (`scripts/project_mode_manager.gd`, `scripts/main.gd`):
+  - Wired `project_manager.set_git_manager(git_manager)` so generated, merged, and queried `AGENTS.md` templates reflect the user's active Git, push, external `.git`, and local-command settings.
+
+### Fixed
+- **Tool-Call JSON Parsing & Agent Routing Resilience** (`scripts/mcp_manager.gd`, `scripts/mcp_agent_controller.gd`):
+  - Hardened `_try_parse_call_json_variant()` to strip nested markdown code fences inside `<mcp_call>` blocks and escape raw literal newlines/tabs inside JSON strings, expanded unfenced range matching to include `tool_call`, and updated `McpAgentController` routing so `project_run_command` and Git/GitHub tool aliases always dispatch reliably and refresh the project tree after repository state changes.
+
 ## [0.7.4]
 ### Fixed
 - **Light theme readability on `VendorsModal` metadata hint card** (`scripts/ui/vendors_modal.gd`):

@@ -466,6 +466,7 @@ func _finish_startup_async() -> void:
 	mcp_agent.set_slash_manager(slash_manager)
 	project_manager = ProjectModeManager.new()
 	git_manager = GitGithubManager.new()
+	project_manager.set_git_manager(git_manager)
 	mcp_agent.set_project_manager(project_manager)
 	mcp_agent.set_git_manager(git_manager)
 	if settings_drawer != null:

@@ -452,10 +452,48 @@ static func normalize_json_numbers(val: Variant) -> Variant:
 		return out_a
 	return val
 
+func _escape_raw_newlines_in_json_strings(s: String) -> String:
+	var out: PackedStringArray = PackedStringArray()
+	var in_str: bool = false
+	var esc: bool = false
+	var n: int = s.length()
+	for i in range(n):
+		var ch: String = s.substr(i, 1)
+		if in_str:
+			if esc:
+				out.append(ch)
+				esc = false
+			elif ch == "\\":
+				out.append(ch)
+				esc = true
+			elif ch == "\"":
+				out.append(ch)
+				in_str = false
+			elif ch == "\n":
+				out.append("\\n")
+			elif ch == "\r":
+				continue
+			elif ch == "\t":
+				out.append("\\t")
+			else:
+				out.append(ch)
+		else:
+			if ch == "\"":
+				in_str = true
+			out.append(ch)
+	return "".join(out)
+
 func _try_parse_call_json_variant(raw_json: String) -> Variant:
 	var s: String = raw_json.strip_edges()
 	if s == "":
 		return null
+	# Снимаем случайные внутренние markdown-фенсы (```json ... ```) внутри <mcp_call>
+	if s.begins_with("```"):
+		var nl_idx: int = s.find("\n")
+		if nl_idx != -1:
+			s = s.substr(nl_idx + 1).strip_edges()
+		if s.ends_with("```"):
+			s = s.substr(0, s.length() - 3).strip_edges()
 	var parsed: Variant = JSON.parse_string(s)
 	if parsed != null:
 		return parsed
@@ -465,6 +503,13 @@ func _try_parse_call_json_variant(raw_json: String) -> Variant:
 	parsed = JSON.parse_string(fixed)
 	if parsed != null:
 		return parsed
+	# Экранируем буквальные переносы строк/табы внутри JSON-строк (часто при записи файлов)
+	var fixed_nl: String = _escape_raw_newlines_in_json_strings(fixed)
+	if fixed_nl != fixed:
+		parsed = JSON.parse_string(fixed_nl)
+		if parsed != null:
+			return parsed
+		fixed = fixed_nl
 	# Если внутри одного блока несколько JSON-объектов подряд (по строкам)
 	var multi: Array = []
 	var pos: int = 0
@@ -543,7 +588,7 @@ func _append_parsed_call_json(raw_json: String, kind: String, calls: Array[Dicti
 
 func _find_unfenced_call_ranges(text: String) -> Array[Dictionary]:
 	var ranges: Array[Dictionary] = []
-	var re: RegEx = RegEx.create_from_string("(?im)(?:^|\\n)[ \\t]*(?:\\x60{0,2})(mcp_call|api_call)(?:\\x60{0,2})[ \\t]*:?[ \\t]*\\r?\\n?[ \\t]*([\\[{])")
+	var re: RegEx = RegEx.create_from_string("(?im)(?:^|\\n)[ \\t]*(?:\\x60{0,2})(mcp_call|api_call|tool_call)(?:\\x60{0,2})[ \\t]*:?[ \\t]*\\r?\\n?[ \\t]*([\\[{])")
 	var search_pos: int = 0
 	var txt_len: int = text.length()
 	while search_pos < txt_len:

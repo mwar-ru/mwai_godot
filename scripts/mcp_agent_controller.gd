@@ -460,7 +460,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 		var extract_var: Variant = call_item.get("extract", {})
 		var extract_dict: Dictionary = extract_var if extract_var is Dictionary else {}
 
-		if project_manager != null and project_manager.is_active and (srv_id.to_lower() == "project" or ProjectModeManager.is_project_tool(tool_name)):
+		if project_manager != null and project_manager.is_active and not GitGithubManager.is_git_github_tool(tool_name) and (srv_id.to_lower() == "project" or ProjectModeManager.is_project_tool(tool_name)):
 			var prj_srv_label: String = "📁 Проект: " + project_manager.get_active_project_name()
 			var p_target: String = str(args_dict.get("path", args_dict.get("query", ""))).strip_edges()
 			var st_prj: String = "📁 Проект → %s%s" % [tool_name, (" (" + p_target.substr(0, 42) + ")") if p_target != "" else ""]
@@ -513,14 +513,15 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			results_blocks.append(str(p_fmt.get("agent_text", "")))
 			continue
 		if git_manager != null and git_manager.enabled and project_manager != null and project_manager.is_active and (srv_id.to_lower() in ["git", "github", "git_github"] or GitGithubManager.is_git_github_tool(tool_name)):
-			var git_srv_label: String = "🔀 Git / GitHub"
-			var st_git: String = "🔀 %s..." % tool_name
+			var norm_git_tool: String = GitGithubManager.normalize_git_tool_name(tool_name)
+			var git_srv_label: String = "⚙️ Локальная команда" if norm_git_tool == "project_run_command" else "🔀 Git / GitHub"
+			var st_git: String = ("⚙️ %s..." % norm_git_tool) if norm_git_tool == "project_run_command" else ("🔀 %s..." % norm_git_tool)
 			ui["live_status_label"].text = st_git
 			if host != null and host.has_method("set_live_stream_status"):
 				host.call("set_live_stream_status", st_git)
 			_sync_live_traces({
 				"server_name": git_srv_label,
-				"tool_name": tool_name,
+				"tool_name": norm_git_tool,
 				"arguments": args_dict.duplicate(true),
 				"output": "",
 				"is_error": false,
@@ -529,7 +530,15 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				"expanded": false
 			})
 			var g_t0: int = Time.get_ticks_msec()
-			var g_res: Dictionary = await git_manager.execute_tool_async(host.get_tree(), project_manager.active_project_dir, tool_name, args_dict)
+			var git_status_cb: Callable = func(msg: String):
+				if _canceled_by_user:
+					return
+				ui["live_status_label"].text = msg
+				if host != null and host.has_method("set_live_stream_status"):
+					host.call("set_live_stream_status", msg)
+			var git_cancel_cb: Callable = func() -> bool:
+				return _canceled_by_user
+			var g_res: Dictionary = await git_manager.execute_tool_async(host.get_tree(), project_manager.active_project_dir, norm_git_tool, args_dict, git_status_cb, git_cancel_cb)
 			if _canceled_by_user:
 				return
 			var g_dt: int = maxi(1, Time.get_ticks_msec() - g_t0)
@@ -540,10 +549,10 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			var g_out: String = str(g_res.get("text", g_res.get("error", ""))).strip_edges()
 			if g_out == "":
 				g_out = "(пустой ответ)"
-			var g_fmt: Dictionary = result_processor.format_tool_output(git_srv_label, tool_name, g_out, g_err, extract_dict)
+			var g_fmt: Dictionary = result_processor.format_tool_output(git_srv_label, norm_git_tool, g_out, g_err, extract_dict)
 			_traces.append({
 				"server_name": git_srv_label,
-				"tool_name": tool_name,
+				"tool_name": norm_git_tool,
 				"arguments": args_dict.duplicate(true),
 				"output": str(g_fmt.get("trace_text", "")),
 				"is_error": g_err,
@@ -551,7 +560,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				"expanded": g_err
 			})
 			_sync_live_traces()
-			if g_ok and tool_name.to_lower() == "git_branch" and host != null and host.has_method("_refresh_project_tree_if_open"):
+			if g_ok and (norm_git_tool in ["git_branch", "git_pull", "git_restore", "project_run_command"]) and host != null and host.has_method("_refresh_project_tree_if_open"):
 				host.call("_refresh_project_tree_if_open")
 			results_blocks.append(str(g_fmt.get("agent_text", "")))
 			continue
