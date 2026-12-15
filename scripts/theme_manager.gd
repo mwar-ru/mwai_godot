@@ -30,6 +30,8 @@ static var _ui_font_bold: Font = null
 static var _ui_font_italic: Font = null
 static var _ui_font_bold_italic: Font = null
 static var _ui_font_mono: Font = null
+static var _ui_font_mono_bold: Font = null
+static var _ui_font_mono_italic: Font = null
 static var _last_calibrated_dpi: int = 96
 static var _last_calibrated_scale: float = 1.0
 static var _cached_theme: Theme = null
@@ -254,6 +256,20 @@ static func _ensure_desktop_fonts() -> void:
 	_ui_font_italic = _make_crisp_system_font(ui_names, 400, true)
 	_ui_font_bold_italic = _make_crisp_system_font(ui_names, 700, true)
 	_ui_font_mono = _make_crisp_system_font(mono_names, 400, false)
+	_ui_font_mono_bold = _make_crisp_system_font(mono_names, 700, false)
+	_ui_font_mono_italic = _make_crisp_system_font(mono_names, 400, true)
+
+static func get_mono_font() -> Font:
+	_ensure_desktop_fonts()
+	return _ui_font_mono
+
+static func get_mono_bold_font() -> Font:
+	_ensure_desktop_fonts()
+	return _ui_font_mono_bold if _ui_font_mono_bold != null else _ui_font_mono
+
+static func get_mono_italic_font() -> Font:
+	_ensure_desktop_fonts()
+	return _ui_font_mono_italic if _ui_font_mono_italic != null else _ui_font_mono
 
 static func _make_crisp_system_font(names: PackedStringArray, weight: int, italic: bool) -> SystemFont:
 	var sf: SystemFont = SystemFont.new()

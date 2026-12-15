@@ -21,6 +21,7 @@ signal top_inset_changed
 signal input_min_lines_changed
 signal code_font_size_changed(new_size: int)
 signal project_contexts_dir_changed(new_dir: String)
+signal agent_max_steps_changed(new_limit: int)
 
 var current_anchor: Control = null
 var toggle_button: Control = null
@@ -43,6 +44,8 @@ var _sound_error_text: String = ""
 var _sound_path_drafts: Dictionary = {}
 var _sound_vol_lbl: Label = null
 var timeout_spin: SpinBox
+var agent_max_steps: int = 0
+var _agent_steps_edit: LineEdit = null
 var web_search_enabled: bool = false
 var has_last_sandbox_state: bool = false
 var last_sandbox_title: String = ""
@@ -393,6 +396,87 @@ func build_ui() -> void:
 	)
 	timeout_row.add_child(timeout_spin)
 	sec_ai.add_child(timeout_row)
+
+	var steps_row: HBoxContainer = HBoxContainer.new()
+	steps_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	steps_row.add_theme_constant_override("separation", 6)
+	var steps_lbl: Label = Label.new()
+	steps_lbl.text = "🔄 Лимит шагов агента (0 = ∞):"
+	steps_lbl.tooltip_text = "Сколько подряд вызовов инструментов агент может сделать без паузы. 0 — без ограничений."
+	steps_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	steps_lbl.add_theme_font_size_override("font_size", small_f)
+	steps_lbl.add_theme_color_override("font_color", pal["text_muted"])
+	steps_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	steps_row.add_child(steps_lbl)
+
+	var steps_minus: Button = Button.new()
+	steps_minus.text = "−"
+	steps_minus.focus_mode = Control.FOCUS_NONE
+	steps_minus.custom_minimum_size = Vector2(30, 32)
+	steps_minus.add_theme_font_size_override("font_size", small_f)
+	CommonStyle.apply_accent_button_style(steps_minus, false, 7, 4, 2)
+
+	_agent_steps_edit = LineEdit.new()
+	_agent_steps_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_agent_steps_edit.custom_minimum_size = Vector2(54, 32)
+	_agent_steps_edit.text = "0" if agent_max_steps <= 0 else str(agent_max_steps)
+	_agent_steps_edit.placeholder_text = "0"
+	_agent_steps_edit.tooltip_text = "Введите число (0 = без лимита, до 500)"
+	_agent_steps_edit.add_theme_font_size_override("font_size", small_f)
+
+	var steps_plus: Button = Button.new()
+	steps_plus.text = "+"
+	steps_plus.focus_mode = Control.FOCUS_NONE
+	steps_plus.custom_minimum_size = Vector2(30, 32)
+	steps_plus.add_theme_font_size_override("font_size", small_f)
+	CommonStyle.apply_accent_button_style(steps_plus, false, 7, 4, 2)
+
+	var steps_inf_btn: Button = Button.new()
+	steps_inf_btn.text = "∞"
+	steps_inf_btn.tooltip_text = "Без лимита шагов (0)"
+	steps_inf_btn.focus_mode = Control.FOCUS_NONE
+	steps_inf_btn.custom_minimum_size = Vector2(34, 32)
+	steps_inf_btn.add_theme_font_size_override("font_size", small_f)
+	CommonStyle.apply_accent_button_style(steps_inf_btn, agent_max_steps == 0, 7, 6, 2)
+
+	var apply_steps_fn: Callable = func(new_lim: int):
+		var cl: int = clampi(new_lim, 0, 500)
+		agent_max_steps = cl
+		if _agent_steps_edit != null and is_instance_valid(_agent_steps_edit):
+			_agent_steps_edit.text = str(cl)
+		if is_instance_valid(steps_inf_btn):
+			CommonStyle.apply_accent_button_style(steps_inf_btn, cl == 0, 7, 6, 2)
+		save_settings()
+		agent_max_steps_changed.emit(cl)
+
+	steps_minus.pressed.connect(func():
+		var cur_s: int = agent_max_steps
+		var next_s: int = maxi(0, cur_s - 5) if cur_s > 5 else (0 if cur_s > 0 else 0)
+		apply_steps_fn.call(next_s)
+	)
+	steps_plus.pressed.connect(func():
+		var next_s: int = 10 if agent_max_steps <= 0 else mini(500, agent_max_steps + 5)
+		apply_steps_fn.call(next_s)
+	)
+	steps_inf_btn.pressed.connect(func(): apply_steps_fn.call(0))
+	var commit_steps_edit: Callable = func():
+		if _agent_steps_edit == null or not is_instance_valid(_agent_steps_edit):
+			return
+		var raw_s: String = _agent_steps_edit.text.strip_edges()
+		if raw_s == "" or raw_s == "∞":
+			apply_steps_fn.call(0)
+		elif raw_s.is_valid_int():
+			apply_steps_fn.call(int(raw_s))
+		else:
+			_agent_steps_edit.text = str(agent_max_steps)
+	_agent_steps_edit.text_submitted.connect(func(_t: String): commit_steps_edit.call())
+	_agent_steps_edit.focus_exited.connect(commit_steps_edit)
+
+	steps_row.add_child(steps_minus)
+	steps_row.add_child(_agent_steps_edit)
+	steps_row.add_child(steps_plus)
+	steps_row.add_child(steps_inf_btn)
+	sec_ai.add_child(steps_row)
 
 	# ===== 2. ОФОРМЛЕНИЕ И ОБОИ =====
 	var sec_look: VBoxContainer = _make_section_card(root_vbox, "🎨 Тема и фоновый узор")
@@ -1376,6 +1460,7 @@ func save_settings() -> void:
 		"fast_mode": api.fast_mode,
 		"web_search_enabled": web_search_enabled,
 		"request_timeout_sec": api.request_timeout_sec,
+		"agent_max_steps": agent_max_steps,
 		"available_models": available_models,
 		"address_to_last_model": address_to_last_model
 	}
@@ -1400,6 +1485,7 @@ func load_settings() -> void:
 		api.fast_mode = bool(d.get("fast_mode", true))
 		web_search_enabled = bool(d.get("web_search_enabled", false))
 		api.request_timeout_sec = float(d.get("request_timeout_sec", 0.0))
+		agent_max_steps = maxi(0, int(d.get("agent_max_steps", 0)))
 		address_history = d.get("history", [])
 		model_history = d.get("model_history", [])
 		available_models = d.get("available_models", [])

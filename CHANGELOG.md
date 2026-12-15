@@ -2,6 +2,28 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.7.3]
+### Fixed
+- **Code block line-number alignment & non-hijacking header horizontal scroll** (`scripts/theme_manager.gd`, `scripts/narrative_manager.gd`, `scripts/ui/scroll_assist.gd`):
+  - Enforced monospace fonts across all 5 `RichTextLabel` font slots (`normal`, `bold`, `italics`, `bold_italics`, `mono`) and replaced the separate `RichTextLabel` gutter with a custom-drawn `Control` aligned directly to `code_rtl.get_line_offset(i)` baselines.
+  - Replaced the nested horizontal `ScrollContainer` with a clipped viewport (`code_clip`) so mouse-wheel scrolling always scrolls the chat feed vertically, moved the horizontal `HScrollBar` into the code block header (synced live into `ScrollAssist`'s floating Sticky Header), and added Middle Mouse Button (MMB) horizontal drag-panning over overflowing code blocks.
+- **MCP & Project tool-call parsing reliability** (`scripts/mcp_manager.gd`, `scripts/mcp_agent_controller.gd`):
+  - Extended `McpManager.extract_mcp_calls()` and `strip_mcp_call_blocks()` to parse XML `<mcp_call>` / `<api_call>` / `<tool_call>` blocks in addition to fenced markdown and unfenced fallbacks, and accept both `"server"` and `"serverId"` keys.
+  - Strengthened post-tool continuation instructions so Project Mode agents complete multi-step tasks autonomously without stopping prematurely after initial inspection calls.
+- **Desktop text selection scrolling, SettingsDrawer click interception, and live auto-scroll drops** (`project.godot`, `scripts/styles/common_style.gd`, `scripts/ui/scroll_assist.gd`, `scripts/narrative_manager.gd`, `scripts/main.gd`):
+  - Disabled `input_devices/pointing/emulate_touch_from_mouse` in `project.godot` and ignored emulated desktop touch events (`device == -1`) so LMB text selection never scrolls the feed.
+  - Added overlay detection in `ScrollAssist` (`_has_blocking_overlay_open()`) to hide feed nav buttons, sticky header, and feed thumb handle while `SettingsDrawer` or any modal/popup is open, and prioritized open overlays in `_find_scroll_under_pos()`.
+  - Stopped `NarrativeManager` and `Main` from disabling live streaming auto-scroll on plain mouse clicks, layout height growth, or minor transient scroll clamping.
+
+### Added
+- **Git-style unified diffs & file encodings in Project Mode** (`scripts/project_mode_manager.gd`, `scripts/file_attachment_manager.gd`, `scripts/mcp_agent_controller.gd`, `scripts/narrative_manager.gd`):
+  - `project_write_file` and `project_edit_file` now support explicit encodings (`utf-8`, `utf-8-bom`, `utf-16le`), automatically default `.ps1`/`.psm1`/`.psd1` files to `utf-8-bom` (and preserve existing BOM on edits), and return unified diffs (`diff`, `diff_stats`, `file_path`, `rel_path`, `encoding`).
+  - File modification traces auto-expand with a syntax-highlighted `diff` block plus quick **Open** and **Show in Folder** buttons; `file:path` generated blocks in Project Mode now save directly inside the active project directory.
+- **Expandable Project File & Folder Tree with context menu** (`scripts/main.gd`):
+  - Clicking the Project Banner title toggles an inline lazy-loaded `Tree` of project directories and files with double-click file opening and a right-click `PopupMenu` (Open, Show in Explorer / File Manager, Copy Relative Path, Copy Full Path, Refresh).
+- **Quick MCP toggles, visible `AGENTS.md` merge controls, configurable agent step limit, and Project Mode session restore** (`scripts/mcp_manager.gd`, `scripts/project_mode_manager.gd`, `scripts/ui/status_controls_popup.gd`, `scripts/settings_drawer.gd`, `scripts/main.gd`):
+  - Added persistent `global_enabled` and per-server quick toggles in `StatusControlsPopup`, visible **«⇄ AGENTS.md»** merge buttons plus the `project_get_standard_agents_template` tool (eliminating confusion with external MCP server instructions), a **«Лимит шагов агента (0 = ∞)»** setting in `SettingsDrawer` (default `0` = unlimited), and automatic restoration of the last active project on startup.
+
 ## [0.7.2]
 ### Fixed
 - **In-session update download reliability** (`scripts/update_manager.gd`, `scripts/ui/settings_drawer.gd`):

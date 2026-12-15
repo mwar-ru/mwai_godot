@@ -600,7 +600,33 @@ static func _save_minimal_docx(target_path: String, plain_text: String) -> bool:
 	zp.close()
 	return FileAccess.file_exists(target_path)
 
-static func extract_and_save_generated_files(raw_text: String) -> Dictionary:
+static func _sanitize_project_rel_path(raw_name: String) -> String:
+	var s: String = raw_name.strip_edges().replace("\\", "/")
+	var sp_idx: int = s.find(" ")
+	if sp_idx > 0 and s.substr(sp_idx + 1).find("=") != -1:
+		s = s.substr(0, sp_idx).strip_edges()
+	var parts: PackedStringArray = s.split("/", false)
+	var clean_parts: Array[String] = []
+	for p in parts:
+		var seg: String = p.strip_edges()
+		if seg == "" or seg == "." or seg == "..":
+			continue
+		for bad in [":", "*", "?", "\"", "<", ">", "|"]:
+			seg = seg.replace(bad, "_")
+		if seg != "":
+			clean_parts.append(seg)
+	if clean_parts.is_empty():
+		return "generated_file.txt"
+	return "/".join(clean_parts)
+
+static func _extract_encoding_hint(header_tail: String) -> String:
+	var rx: RegEx = RegEx.create_from_string('(?i)encoding\\s*=\\s*["\']?([a-z0-9_-]+)["\']?')
+	var m: RegExMatch = rx.search(header_tail)
+	if m != null:
+		return m.get_string(1).strip_edges().to_lower()
+	return ""
+
+static func extract_and_save_generated_files(raw_text: String, target_root_dir: String = "") -> Dictionary:
 	if raw_text == "":
 		return {"cleaned_text": "", "files": []}
 	var has_marker: bool = raw_text.find("```file:") != -1 or raw_text.find("```file ") != -1 or raw_text.find("<generated_file") != -1
@@ -609,48 +635,63 @@ static func extract_and_save_generated_files(raw_text: String) -> Dictionary:
 	if _re_file_fence == null:
 		_re_file_fence = RegEx.create_from_string("(?si)```[ \\t]*file[: \\t]+([^\\r\\n`]+)\\r?\\n(.*?)\\r?\\n```")
 	if _re_file_xml == null:
-		_re_file_xml = RegEx.create_from_string('(?si)<generated_file\\s+name=["\']([^"\']+)["\']\\s*>\\r?\\n?(.*?)\\r?\\n?</generated_file>')
-	var gen_dir: String = get_generated_files_dir()
+		_re_file_xml = RegEx.create_from_string('(?si)<generated_file\\s+([^>]*?)>\\r?\\n?(.*?)\\r?\\n?</generated_file>')
+	var is_project_target: bool = target_root_dir.strip_edges() != "" and DirAccess.dir_exists_absolute(target_root_dir.strip_edges())
+	var gen_dir: String = target_root_dir.strip_edges() if is_project_target else get_generated_files_dir()
 	var saved_files: Array = []
 	var cleaned: String = raw_text
 
 	var matches_f: Array[RegExMatch] = _re_file_fence.search_all(cleaned)
 	for mi in range(matches_f.size() - 1, -1, -1):
 		var m: RegExMatch = matches_f[mi]
-		var safe_name: String = _sanitize_generated_filename(m.get_string(1))
+		var raw_hdr: String = m.get_string(1).strip_edges()
+		var enc_hint: String = _extract_encoding_hint(raw_hdr)
+		var safe_name: String = _sanitize_project_rel_path(raw_hdr) if is_project_target else _sanitize_generated_filename(raw_hdr)
 		var content_s: String = m.get_string(2)
-		var saved: Dictionary = _write_generated_file(gen_dir, safe_name, content_s)
+		var saved: Dictionary = _write_generated_file(gen_dir, safe_name, content_s, is_project_target, enc_hint)
 		if not saved.is_empty():
 			saved_files.push_front(saved)
-			var repl: String = "*(Файл сохранён: `%s`)*" % str(saved.get("name", safe_name))
+			var disp_n: String = str(saved.get("rel_path", saved.get("name", safe_name)))
+			var repl: String = "*(Файл сохранён в проект: `%s`)*" % disp_n if is_project_target else "*(Файл сохранён: `%s`)*" % disp_n
 			cleaned = cleaned.substr(0, m.get_start()) + repl + cleaned.substr(m.get_end())
 
+	var rx_name_attr: RegEx = RegEx.create_from_string('(?i)name\\s*=\\s*["\']([^"\']+)["\']')
 	var matches_x: Array[RegExMatch] = _re_file_xml.search_all(cleaned)
 	for xi in range(matches_x.size() - 1, -1, -1):
 		var mx: RegExMatch = matches_x[xi]
-		var safe_name_x: String = _sanitize_generated_filename(mx.get_string(1))
+		var attrs_s: String = mx.get_string(1)
+		var nm_m: RegExMatch = rx_name_attr.search(attrs_s)
+		if nm_m == null:
+			continue
+		var raw_nx: String = nm_m.get_string(1)
+		var enc_x: String = _extract_encoding_hint(attrs_s)
+		var safe_name_x: String = _sanitize_project_rel_path(raw_nx) if is_project_target else _sanitize_generated_filename(raw_nx)
 		var content_x: String = mx.get_string(2)
-		var saved_x: Dictionary = _write_generated_file(gen_dir, safe_name_x, content_x)
+		var saved_x: Dictionary = _write_generated_file(gen_dir, safe_name_x, content_x, is_project_target, enc_x)
 		if not saved_x.is_empty():
 			saved_files.push_front(saved_x)
-			var repl_x: String = "*(Файл сохранён: `%s`)*" % str(saved_x.get("name", safe_name_x))
+			var disp_nx: String = str(saved_x.get("rel_path", saved_x.get("name", safe_name_x)))
+			var repl_x: String = "*(Файл сохранён в проект: `%s`)*" % disp_nx if is_project_target else "*(Файл сохранён: `%s`)*" % disp_nx
 			cleaned = cleaned.substr(0, mx.get_start()) + repl_x + cleaned.substr(mx.get_end())
 
 	return {"cleaned_text": cleaned.strip_edges(), "files": saved_files}
 
-static func _write_generated_file(gen_dir: String, safe_name: String, content_s: String) -> Dictionary:
-	var target_path: String = _unique_target_path(gen_dir, safe_name)
+static func _write_generated_file(gen_dir: String, safe_name: String, content_s: String, overwrite_in_project: bool = false, requested_encoding: String = "") -> Dictionary:
+	var target_path: String = gen_dir.path_join(safe_name) if overwrite_in_project else _unique_target_path(gen_dir, safe_name)
+	var parent_d: String = target_path.get_base_dir()
+	if parent_d != "" and not DirAccess.dir_exists_absolute(parent_d):
+		DirAccess.make_dir_recursive_absolute(parent_d)
 	var final_name: String = target_path.get_file()
 	var ext: String = final_name.get_extension().to_lower()
 	var ok_write: bool = false
+	var enc_used: String = "utf-8"
 	if ext == "docx":
 		ok_write = _save_minimal_docx(target_path, content_s)
 	else:
-		var f: FileAccess = FileAccess.open(target_path, FileAccess.WRITE)
-		if f != null:
-			f.store_string(content_s)
-			f.close()
-			ok_write = true
+		var prev_enc: String = ProjectModeManager.detect_file_encoding(target_path) if FileAccess.file_exists(target_path) else ""
+		enc_used = ProjectModeManager.resolve_write_encoding(safe_name, requested_encoding, prev_enc)
+		var w_res: Dictionary = ProjectModeManager.write_text_with_encoding(target_path, content_s, enc_used)
+		ok_write = bool(w_res.get("ok", false))
 	if not ok_write:
 		return {}
 	var sz: int = 0
@@ -661,14 +702,17 @@ static func _write_generated_file(gen_dir: String, safe_name: String, content_s:
 	return {
 		"id": _make_id("gen"),
 		"name": final_name,
+		"rel_path": safe_name if overwrite_in_project else final_name,
 		"path": target_path,
 		"ext": ext,
+		"encoding": enc_used,
 		"kind": "office" if ext == "docx" else "text",
 		"size_bytes": sz,
 		"supported": true,
 		"unsupported_reason": "",
 		"from_clipboard": false,
 		"generated": true,
+		"in_project": overwrite_in_project,
 	}
 
 static func strip_heavy_fields_for_history(attachments: Array) -> Array:

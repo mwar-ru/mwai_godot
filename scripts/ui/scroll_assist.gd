@@ -4,12 +4,17 @@ extends Node
 var host: Control
 var ui: Dictionary = {}
 
-# Desktop MMB autoscroll state
+# Desktop MMB autoscroll state + horizontal code block drag-pan
 var _mmb_scrolling: bool = false
 var _mmb_origin: Vector2 = Vector2.ZERO
 var _mmb_scroll_accum: float = 0.0
 var _mmb_target: Control = null
 var _mmb_indicator: PanelContainer = null
+var _code_mmb_dragging: bool = false
+var _code_mmb_start_mx: float = 0.0
+var _code_mmb_start_x: float = 0.0
+var _code_mmb_hstate: Dictionary = {}
+var _code_mmb_set_fn: Callable = Callable()
 
 # Mobile touch swipe + kinetic inertia state
 var _touch_active: bool = false
@@ -58,6 +63,8 @@ var _sticky_bar: PanelContainer = null
 var _sticky_title_btn: Button = null
 var _sticky_copy_btn: Button = null
 var _sticky_collapse_btn: Button = null
+var _sticky_hscroll: HScrollBar = null
+var _sticky_hscroll_syncing: bool = false
 var _sticky_target_ctrl: Control = null
 var _sticky_target_meta: Dictionary = {}
 var _sticky_last_kind: String = ""
@@ -648,6 +655,8 @@ func _on_scrollbar_value_changed(_val: float, target: Control) -> void:
 func _show_thumb_for(target: Control) -> void:
 	if _thumb_handle == null or target == null or not is_instance_valid(target) or not _is_scrollable(target):
 		return
+	if target == ui.get("messages_scroll", null) and _has_blocking_overlay_open():
+		return
 	if not _thumb_dragging and target == ui.get("messages_scroll", null) and (_nav_suppress_thumb or Time.get_ticks_msec() < _suppress_thumb_until_ms):
 		return
 	_thumb_target = target
@@ -762,9 +771,59 @@ func _is_point_over_feed_overlay(pos: Vector2) -> bool:
 				return true
 	return false
 
+func _get_open_blocking_overlays() -> Array[Control]:
+	var out: Array[Control] = []
+	if host == null or not is_instance_valid(host):
+		return out
+	for prop_name in ["settings_drawer", "model_switcher", "status_controls_popup", "vendors_modal", "mcp_modal", "slash_commands_modal", "project_picker_modal", "image_viewer_modal"]:
+		if prop_name in host:
+			var v: Variant = host.get(prop_name)
+			if v is Control and is_instance_valid(v):
+				var ctrl: Control = v as Control
+				var opened: bool = ctrl.visible
+				if "is_open" in ctrl:
+					opened = bool(ctrl.get("is_open")) and ctrl.visible
+				if opened and ctrl.is_visible_in_tree():
+					out.append(ctrl)
+	return out
+
+func _has_blocking_overlay_open() -> bool:
+	return not _get_open_blocking_overlays().is_empty()
+
+func _find_code_hpan_under_pos(node: Node, pos: Vector2) -> Dictionary:
+	if node == null or not is_instance_valid(node):
+		return {}
+	if node == host and _has_blocking_overlay_open():
+		return {}
+	if node is CanvasItem and not (node as CanvasItem).visible:
+		return {}
+	var count: int = node.get_child_count()
+	for i in range(count - 1, -1, -1):
+		var found: Dictionary = _find_code_hpan_under_pos(node.get_child(i), pos)
+		if not found.is_empty():
+			return found
+	if node is Control:
+		var ctrl: Control = node as Control
+		if ctrl.is_visible_in_tree() and ctrl.get_global_rect().has_point(pos) and ctrl.has_meta("_mw_code_hpan"):
+			var hp_v: Variant = ctrl.get_meta("_mw_code_hpan")
+			if hp_v is Dictionary:
+				var hp: Dictionary = hp_v as Dictionary
+				var hs_v: Variant = hp.get("hscroll_state", null)
+				var fn_v: Variant = hp.get("set_scroll_x_fn", Callable())
+				if hs_v is Dictionary and fn_v is Callable and (fn_v as Callable).is_valid():
+					if float((hs_v as Dictionary).get("max_x", 0.0)) > 2.0:
+						return hp
+	return {}
+
 func _find_scroll_under_pos(node: Node, pos: Vector2) -> Control:
 	if node == null or not is_instance_valid(node):
 		return null
+	if node == host:
+		var overlays: Array[Control] = _get_open_blocking_overlays()
+		for oi in range(overlays.size() - 1, -1, -1):
+			var ov: Control = overlays[oi]
+			if ov.get_global_rect().has_point(pos):
+				return _find_scroll_under_pos(ov, pos)
 	if node is CanvasItem and not (node as CanvasItem).visible:
 		return null
 	var count: int = node.get_child_count()
@@ -806,10 +865,14 @@ func _input(event: InputEvent) -> void:
 	if host == null:
 		return
 
+	var is_mobile_platform: bool = OS.has_feature("android") or OS.has_feature("ios")
+
 	# 0. Перетаскивание плавающего ярлычка быстрой прокрутки (тач и мышь поверх любых контролов)
 	if _thumb_handle != null and _thumb_handle.visible:
 		if event is InputEventScreenTouch:
 			var t_ev: InputEventScreenTouch = event as InputEventScreenTouch
+			if not is_mobile_platform and t_ev.device == -1:
+				return
 			var hit_rect: Rect2 = _thumb_handle.get_global_rect().grow(10.0)
 			if t_ev.pressed and hit_rect.has_point(t_ev.position):
 				_thumb_dragging = true
@@ -831,6 +894,8 @@ func _input(event: InputEvent) -> void:
 				return
 		elif event is InputEventScreenDrag and _thumb_dragging:
 			var d_ev: InputEventScreenDrag = event as InputEventScreenDrag
+			if not is_mobile_platform and d_ev.device == -1:
+				return
 			if d_ev.index == _thumb_touch_index:
 				_scrub_thumb_to_global_y(d_ev.position.y)
 				host.get_viewport().set_input_as_handled()
@@ -849,9 +914,11 @@ func _input(event: InputEvent) -> void:
 				host.get_viewport().set_input_as_handled()
 				return
 
-	# 1. Мобильный тач: режим выделения текста по лонгтапу ИЛИ свайп-прокрутка
+	# 1. Мобильный тач: режим выделения текста по лонгтапу ИЛИ свайп-прокрутка (игнорируем эмуляцию мыши device == -1 на ПК!)
 	if event is InputEventScreenTouch:
 		var te: InputEventScreenTouch = event as InputEventScreenTouch
+		if not is_mobile_platform and te.device == -1:
+			return
 		# Если активен режим выделения текста — пропускаем события выделения и меню без перехвата скроллом
 		if _selection_mode:
 			if _sel_menu_bar != null and _sel_menu_bar.visible and _sel_menu_bar.get_global_rect().grow(6.0).has_point(te.position):
@@ -916,6 +983,8 @@ func _input(event: InputEvent) -> void:
 
 	if event is InputEventScreenDrag:
 		var sd: InputEventScreenDrag = event as InputEventScreenDrag
+		if not is_mobile_platform and sd.device == -1:
+			return
 		if _selection_mode:
 			_sel_anchor_pos = sd.position
 			return
@@ -941,6 +1010,15 @@ func _input(event: InputEvent) -> void:
 			host.get_viewport().set_input_as_handled()
 		return
 
+	# 1.5. Горизонтальное панорамирование блока кода зажатой средней кнопкой мыши (СКМ)
+	if event is InputEventMouseMotion and _code_mmb_dragging:
+		var mm_c: InputEventMouseMotion = event as InputEventMouseMotion
+		if _code_mmb_set_fn.is_valid():
+			var dx_c: float = mm_c.position.x - _code_mmb_start_mx
+			_code_mmb_set_fn.call(_code_mmb_start_x - dx_c)
+		host.get_viewport().set_input_as_handled()
+		return
+
 	# 2. Колесо мыши + Десктопная прокрутка зажатием средней кнопки мыши (СКМ)
 	if event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
@@ -953,8 +1031,17 @@ func _input(event: InputEvent) -> void:
 				_show_thumb_for(wheel_sc)
 		if mb.button_index == MOUSE_BUTTON_MIDDLE:
 			if mb.pressed:
+				var hpan: Dictionary = _find_code_hpan_under_pos(host, mb.position)
+				if not hpan.is_empty():
+					_code_mmb_dragging = true
+					_code_mmb_start_mx = mb.position.x
+					_code_mmb_hstate = hpan["hscroll_state"] as Dictionary
+					_code_mmb_set_fn = hpan["set_scroll_x_fn"] as Callable
+					_code_mmb_start_x = float(_code_mmb_hstate.get("scroll_x", 0.0))
+					host.get_viewport().set_input_as_handled()
+					return
 				var target_sc: Control = _find_scroll_under_pos(host, mb.position)
-				if target_sc == null:
+				if target_sc == null and not _has_blocking_overlay_open():
 					target_sc = _get_active_scroll_container()
 				if target_sc != null and _is_scrollable(target_sc):
 					_mmb_scrolling = true
@@ -966,9 +1053,14 @@ func _input(event: InputEvent) -> void:
 						_mmb_indicator.visible = true
 					_show_thumb_for(target_sc)
 					host.get_viewport().set_input_as_handled()
-			elif _mmb_scrolling:
-				stop_mmb_scroll()
-				host.get_viewport().set_input_as_handled()
+			else:
+				if _code_mmb_dragging:
+					_code_mmb_dragging = false
+					host.get_viewport().set_input_as_handled()
+					return
+				if _mmb_scrolling:
+					stop_mmb_scroll()
+					host.get_viewport().set_input_as_handled()
 			return
 		if _mmb_scrolling and mb.pressed:
 			stop_mmb_scroll()
@@ -977,6 +1069,10 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var ke: InputEventKey = event as InputEventKey
 		if ke.pressed and ke.keycode == KEY_ESCAPE:
+			if _code_mmb_dragging:
+				_code_mmb_dragging = false
+				host.get_viewport().set_input_as_handled()
+				return
 			if _selection_mode:
 				_deselect_control(_selection_control)
 				_exit_selection_mode()
@@ -1056,9 +1152,12 @@ func _process(delta: float) -> void:
 					_mmb_scroll_accum -= float(whole)
 					_apply_scroll_delta(_mmb_target, float(whole))
 
+	if _code_mmb_dragging and not Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):
+		_code_mmb_dragging = false
+
 	# Сопровождение и плавное исчезновение ярлычка быстрой прокрутки
 	if _thumb_handle != null and _thumb_handle.visible:
-		if _thumb_target == null or not is_instance_valid(_thumb_target) or not _is_scrollable(_thumb_target):
+		if _thumb_target == null or not is_instance_valid(_thumb_target) or not _is_scrollable(_thumb_target) or (_thumb_target == ui.get("messages_scroll", null) and _has_blocking_overlay_open()):
 			_thumb_handle.visible = false
 			_thumb_dragging = false
 		else:
@@ -1176,9 +1275,32 @@ func _setup_sticky_header() -> void:
 	_sticky_collapse_btn.pressed.connect(_on_sticky_collapse_pressed)
 	row.add_child(_sticky_collapse_btn)
 
-	_sticky_bar.add_child(row)
+	var sticky_vbox: VBoxContainer = VBoxContainer.new()
+	sticky_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sticky_vbox.add_theme_constant_override("separation", 4)
+	sticky_vbox.add_child(row)
+
+	_sticky_hscroll = HScrollBar.new()
+	_sticky_hscroll.visible = false
+	_sticky_hscroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sticky_hscroll.custom_minimum_size = Vector2(0, 12)
+	_sticky_hscroll.step = 1.0
+	_sticky_hscroll.focus_mode = Control.FOCUS_NONE
+	_sticky_hscroll.mouse_filter = Control.MOUSE_FILTER_STOP
+	_sticky_hscroll.tooltip_text = "Горизонтальная прокрутка кода (также можно двигать зажатой СКМ по коду)"
+	_sticky_hscroll.value_changed.connect(_on_sticky_hscroll_changed)
+	sticky_vbox.add_child(_sticky_hscroll)
+
+	_sticky_bar.add_child(sticky_vbox)
 	host.add_child(_sticky_bar)
 	_apply_sticky_bar_style("code")
+
+func _on_sticky_hscroll_changed(val: float) -> void:
+	if _sticky_hscroll_syncing:
+		return
+	var fn_v: Variant = _sticky_target_meta.get("set_scroll_x_fn", Callable())
+	if fn_v is Callable and (fn_v as Callable).is_valid():
+		(fn_v as Callable).call(val)
 
 func _apply_sticky_bar_style(kind: String = "code") -> void:
 	if _sticky_bar == null or not is_instance_valid(_sticky_bar):
@@ -1228,6 +1350,22 @@ func _apply_sticky_bar_style(kind: String = "code") -> void:
 		b_act.add_theme_stylebox_override("pressed", b_hov)
 		b_act.add_theme_color_override("font_color", pal["text"])
 		b_act.add_theme_color_override("font_hover_color", accent)
+	if _sticky_hscroll != null and is_instance_valid(_sticky_hscroll):
+		var tr_sb: StyleBoxFlat = StyleBoxFlat.new()
+		tr_sb.bg_color = Color(pal["bg_canvas"].r, pal["bg_canvas"].g, pal["bg_canvas"].b, 0.55)
+		tr_sb.set_corner_radius_all(5)
+		tr_sb.content_margin_top = 4
+		tr_sb.content_margin_bottom = 4
+		var gr_sb: StyleBoxFlat = StyleBoxFlat.new()
+		gr_sb.bg_color = Color(accent.r, accent.g, accent.b, 0.55)
+		gr_sb.set_corner_radius_all(5)
+		var gr_hl: StyleBoxFlat = StyleBoxFlat.new()
+		gr_hl.bg_color = Color(accent.r, accent.g, accent.b, 0.85)
+		gr_hl.set_corner_radius_all(5)
+		_sticky_hscroll.add_theme_stylebox_override("scroll", tr_sb)
+		_sticky_hscroll.add_theme_stylebox_override("grabber", gr_sb)
+		_sticky_hscroll.add_theme_stylebox_override("grabber_highlight", gr_hl)
+		_sticky_hscroll.add_theme_stylebox_override("grabber_pressed", gr_hl)
 
 func _find_sticky_block_recursive(node: Node, top_y: float, bottom_y: float, best: Dictionary) -> void:
 	if node == null or not is_instance_valid(node):
@@ -1265,6 +1403,11 @@ func _find_sticky_block_recursive(node: Node, top_y: float, bottom_y: float, bes
 
 func _update_sticky_header() -> void:
 	if _sticky_bar == null or not is_instance_valid(_sticky_bar):
+		return
+	if _has_blocking_overlay_open():
+		_sticky_bar.visible = false
+		_sticky_target_ctrl = null
+		_sticky_target_meta = {}
 		return
 	var sc: ScrollContainer = _get_feed_scroll_container()
 	if sc == null:
@@ -1321,6 +1464,24 @@ func _update_sticky_header() -> void:
 				_sticky_copy_btn.text = "📋" if is_compact else "📋 Копировать"
 	if _sticky_collapse_btn != null:
 		_sticky_collapse_btn.text = "▲" if is_compact else "▲ Свернуть"
+
+	if _sticky_hscroll != null and is_instance_valid(_sticky_hscroll):
+		var hs_v: Variant = meta.get("hscroll_state", null)
+		var fn_v: Variant = meta.get("set_scroll_x_fn", Callable())
+		if hs_v is Dictionary and fn_v is Callable and (fn_v as Callable).is_valid() and float((hs_v as Dictionary).get("max_x", 0.0)) > 2.0:
+			var hs_d: Dictionary = hs_v as Dictionary
+			var cw_s: float = maxf(1.0, float(hs_d.get("content_w", 1.0)))
+			var vp_s: float = clampf(float(hs_d.get("clip_w", 1.0)), 1.0, cw_s)
+			var sx_s: float = clampf(float(hs_d.get("scroll_x", 0.0)), 0.0, maxf(0.0, cw_s - vp_s))
+			_sticky_hscroll.visible = true
+			_sticky_hscroll_syncing = true
+			_sticky_hscroll.min_value = 0.0
+			_sticky_hscroll.max_value = cw_s
+			_sticky_hscroll.page = vp_s
+			_sticky_hscroll.set_value_no_signal(sx_s)
+			_sticky_hscroll_syncing = false
+		else:
+			_sticky_hscroll.visible = false
 
 	var right_margin: float = _get_feed_nav_btn_size() + _get_feed_nav_right_pad() + 8.0
 	var bar_x: float = clampf(br.position.x, sc_r.position.x + 6.0, sc_r.end.x - right_margin - 120.0)
@@ -1449,6 +1610,9 @@ func _hide_all_feed_nav_buttons() -> void:
 
 func _update_feed_nav_buttons() -> void:
 	if _btn_step_up == null or not is_instance_valid(_btn_step_up):
+		return
+	if _has_blocking_overlay_open():
+		_hide_all_feed_nav_buttons()
 		return
 	var sc: ScrollContainer = _get_feed_scroll_container()
 	if sc == null:

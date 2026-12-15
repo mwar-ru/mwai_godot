@@ -20,12 +20,14 @@ const PROJECT_TOOLS: Array[String] = [
 	"project_write_file",
 	"project_edit_file",
 	"project_delete_file",
-	"project_search_text"
+	"project_search_text",
+	"project_get_standard_agents_template"
 ]
 
 static var _contexts_root_override: String = ""
 
 var is_active: bool = false
+var was_active_on_exit: bool = false
 var active_project_dir: String = ""
 var last_project_dir: String = ""
 var contexts_root_dir: String = ""
@@ -161,6 +163,7 @@ func activate_project(dir_path: String) -> Dictionary:
 	active_project_dir = norm
 	last_project_dir = norm
 	is_active = true
+	was_active_on_exit = true
 	_add_recent_project(norm)
 	save_config()
 	var ag_res: Dictionary = ensure_default_agents_md()
@@ -174,8 +177,17 @@ func activate_project(dir_path: String) -> Dictionary:
 
 func deactivate_project() -> void:
 	is_active = false
+	was_active_on_exit = false
 	loaded_agents_files.clear()
 	save_config()
+
+func get_restore_project_dir() -> String:
+	if not was_active_on_exit:
+		return ""
+	var p: String = normalize_dir_path(last_project_dir)
+	if p != "" and DirAccess.dir_exists_absolute(p):
+		return p
+	return ""
 
 func _add_recent_project(dir_path: String) -> void:
 	var norm: String = normalize_dir_path(dir_path)
@@ -207,6 +219,7 @@ func save_config() -> void:
 	var data: Dictionary = {
 		"contexts_root_dir": contexts_root_dir,
 		"last_project_dir": last_project_dir,
+		"was_active": was_active_on_exit,
 		"recent_projects": recent_projects
 	}
 	var f: FileAccess = FileAccess.open(CONFIG_PATH, FileAccess.WRITE)
@@ -218,6 +231,7 @@ func save_config() -> void:
 func load_config() -> void:
 	recent_projects.clear()
 	last_project_dir = ""
+	was_active_on_exit = false
 	contexts_root_dir = ""
 	_contexts_root_override = ""
 	if FileAccess.file_exists(CONFIG_PATH):
@@ -230,6 +244,7 @@ func load_config() -> void:
 				contexts_root_dir = normalize_dir_path(str(pd.get("contexts_root_dir", "")))
 				_contexts_root_override = contexts_root_dir
 				last_project_dir = normalize_dir_path(str(pd.get("last_project_dir", "")))
+				was_active_on_exit = bool(pd.get("was_active", false))
 				var rec_v: Variant = pd.get("recent_projects", [])
 				if rec_v is Array:
 					for item in (rec_v as Array):
@@ -576,6 +591,192 @@ func resolve_safe_path(raw_input: String, allow_root: bool = false, allow_meta_w
 # АВТОЧТЕНИЕ AGENTS.md И ССЫЛАЮЩИХСЯ .md ФАЙЛОВ
 # ==============================================================================
 
+static func strip_bom_prefix(txt: String) -> String:
+	if txt.length() > 0 and txt.unicode_at(0) == 0xFEFF:
+		return txt.substr(1)
+	return txt
+
+static func detect_file_encoding(abs_path: String) -> String:
+	if not FileAccess.file_exists(abs_path):
+		return ""
+	var f: FileAccess = FileAccess.open(abs_path, FileAccess.READ)
+	if f == null:
+		return ""
+	var head: PackedByteArray = f.get_buffer(mini(3, f.get_length()))
+	f.close()
+	if head.size() >= 3 and head[0] == 0xEF and head[1] == 0xBB and head[2] == 0xBF:
+		return "utf-8-bom"
+	if head.size() >= 2 and head[0] == 0xFF and head[1] == 0xFE:
+		return "utf-16-le"
+	return "utf-8"
+
+static func resolve_write_encoding(rel_path: String, requested: String, existing_enc: String = "") -> String:
+	var req: String = requested.strip_edges().to_lower().replace("_", "-")
+	if req in ["utf-8-bom", "utf8-bom", "utf-8-sig", "utf8-sig", "bom", "utf-8 with bom"]:
+		return "utf-8-bom"
+	if req in ["utf-8", "utf8", "utf-8-nobom", "utf8-nobom", "utf-8 without bom"]:
+		return "utf-8"
+	if req in ["utf-16-le", "utf16-le", "utf16le", "utf-16", "utf16"]:
+		return "utf-16-le"
+	var ext: String = rel_path.get_extension().to_lower()
+	if ext in ["ps1", "psm1", "psd1"]:
+		return "utf-8-bom"
+	if existing_enc == "utf-8-bom" or existing_enc == "utf-16-le":
+		return existing_enc
+	return "utf-8"
+
+static func write_text_with_encoding(abs_path: String, text: String, encoding: String = "utf-8") -> Dictionary:
+	var clean_txt: String = strip_bom_prefix(text)
+	var f: FileAccess = FileAccess.open(abs_path, FileAccess.WRITE)
+	if f == null:
+		return {"ok": false, "bytes": 0, "encoding": encoding}
+	var payload: PackedByteArray = PackedByteArray()
+	if encoding == "utf-8-bom":
+		payload.append(0xEF)
+		payload.append(0xBB)
+		payload.append(0xBF)
+		payload.append_array(clean_txt.to_utf8_buffer())
+	elif encoding == "utf-16-le":
+		payload.append(0xFF)
+		payload.append(0xFE)
+		payload.append_array(clean_txt.to_utf16_buffer())
+	else:
+		payload.append_array(clean_txt.to_utf8_buffer())
+	f.store_buffer(payload)
+	f.close()
+	return {"ok": true, "bytes": payload.size(), "encoding": encoding}
+
+static func build_unified_diff(rel_path: String, old_text: String, new_text: String, is_new_file: bool = false) -> Dictionary:
+	var old_norm: String = strip_bom_prefix(old_text).replace("\r\n", "\n").replace("\r", "\n")
+	var new_norm: String = strip_bom_prefix(new_text).replace("\r\n", "\n").replace("\r", "\n")
+	var a_lines: PackedStringArray = PackedStringArray() if (is_new_file or old_norm == "") else old_norm.split("\n")
+	var b_lines: PackedStringArray = PackedStringArray() if new_norm == "" else new_norm.split("\n")
+	var out: Array[String] = []
+	out.append("--- " + ("/dev/null" if is_new_file else ("a/" + rel_path)))
+	out.append("+++ b/" + rel_path)
+
+	var added: int = 0
+	var removed: int = 0
+	var ops: Array[Dictionary] = []
+
+	if is_new_file:
+		for bl in b_lines:
+			ops.append({"t": "+", "s": bl})
+			added += 1
+	elif old_norm == new_norm:
+		return {"diff": "", "added": 0, "removed": 0, "stats": "без изменений"}
+	else:
+		var na: int = a_lines.size()
+		var nb: int = b_lines.size()
+		var pref: int = 0
+		while pref < na and pref < nb and a_lines[pref] == b_lines[pref]:
+			pref += 1
+		var suff: int = 0
+		while suff < (na - pref) and suff < (nb - pref) and a_lines[na - 1 - suff] == b_lines[nb - 1 - suff]:
+			suff += 1
+		for pi in range(pref):
+			ops.append({"t": " ", "s": a_lines[pi]})
+		var mid_a: int = na - pref - suff
+		var mid_b: int = nb - pref - suff
+		if mid_a * mid_b <= 90000 and mid_a > 0 and mid_b > 0:
+			var cols: int = mid_b + 1
+			var dp: PackedInt32Array = PackedInt32Array()
+			dp.resize((mid_a + 1) * cols)
+			for i in range(mid_a - 1, -1, -1):
+				var row_off: int = i * cols
+				var next_off: int = (i + 1) * cols
+				for j in range(mid_b - 1, -1, -1):
+					if a_lines[pref + i] == b_lines[pref + j]:
+						dp[row_off + j] = dp[next_off + j + 1] + 1
+					else:
+						var v1: int = dp[next_off + j]
+						var v2: int = dp[row_off + j + 1]
+						dp[row_off + j] = v1 if v1 >= v2 else v2
+			var ii: int = 0
+			var jj: int = 0
+			while ii < mid_a or jj < mid_b:
+				if ii < mid_a and jj < mid_b and a_lines[pref + ii] == b_lines[pref + jj]:
+					ops.append({"t": " ", "s": a_lines[pref + ii]})
+					ii += 1
+					jj += 1
+				elif ii < mid_a and (jj >= mid_b or dp[(ii + 1) * cols + jj] >= dp[ii * cols + jj + 1]):
+					ops.append({"t": "-", "s": a_lines[pref + ii]})
+					removed += 1
+					ii += 1
+				else:
+					ops.append({"t": "+", "s": b_lines[pref + jj]})
+					added += 1
+					jj += 1
+		else:
+			for ia in range(mid_a):
+				ops.append({"t": "-", "s": a_lines[pref + ia]})
+				removed += 1
+			for ib in range(mid_b):
+				ops.append({"t": "+", "s": b_lines[pref + ib]})
+				added += 1
+		for si in range(na - suff, na):
+			ops.append({"t": " ", "s": a_lines[si]})
+
+	# Собираем ханки (hunks) с 3 строками контекста вокруг изменений
+	var ctx_n: int = 3
+	var total_ops: int = ops.size()
+	var changed_idxs: Array[int] = []
+	for oi in range(total_ops):
+		if str(ops[oi]["t"]) != " ":
+			changed_idxs.append(oi)
+	if changed_idxs.is_empty():
+		return {"diff": "", "added": 0, "removed": 0, "stats": "без изменений"}
+
+	var hunk_ranges: Array[Vector2i] = []
+	var cur_s: int = maxi(0, changed_idxs[0] - ctx_n)
+	var cur_e: int = mini(total_ops - 1, changed_idxs[0] + ctx_n)
+	for ci in range(1, changed_idxs.size()):
+		var ns: int = maxi(0, changed_idxs[ci] - ctx_n)
+		var ne: int = mini(total_ops - 1, changed_idxs[ci] + ctx_n)
+		if ns <= cur_e + 1:
+			cur_e = maxi(cur_e, ne)
+		else:
+			hunk_ranges.append(Vector2i(cur_s, cur_e))
+			cur_s = ns
+			cur_e = ne
+	hunk_ranges.append(Vector2i(cur_s, cur_e))
+
+	var max_diff_lines: int = 240
+	var emitted: int = 0
+	for hr in hunk_ranges:
+		var a_start: int = 1
+		var b_start: int = 1
+		for k in range(hr.x):
+			var kt: String = str(ops[k]["t"])
+			if kt != "+":
+				a_start += 1
+			if kt != "-":
+				b_start += 1
+		var a_cnt: int = 0
+		var b_cnt: int = 0
+		for k2 in range(hr.x, hr.y + 1):
+			var kt2: String = str(ops[k2]["t"])
+			if kt2 != "+":
+				a_cnt += 1
+			if kt2 != "-":
+				b_cnt += 1
+		out.append("@@ -%d,%d +%d,%d @@" % [a_start, a_cnt, b_start, b_cnt])
+		for k3 in range(hr.x, hr.y + 1):
+			if emitted >= max_diff_lines:
+				out.append("... (diff сокращён: показано %d строк; всего +%d / -%d)" % [max_diff_lines, added, removed])
+				break
+			out.append(str(ops[k3]["t"]) + str(ops[k3]["s"]))
+			emitted += 1
+		if emitted >= max_diff_lines:
+			break
+
+	return {
+		"diff": "\n".join(out),
+		"added": added,
+		"removed": removed,
+		"stats": "+%d / -%d" % [added, removed]
+	}
+
 func _read_text_file_safe(abs_path: String, max_chars: int = 16000) -> String:
 	if not FileAccess.file_exists(abs_path):
 		return ""
@@ -586,9 +787,9 @@ func _read_text_file_safe(abs_path: String, max_chars: int = 16000) -> String:
 	if sz > MAX_READ_BYTES:
 		var buf: PackedByteArray = f.get_buffer(MAX_READ_BYTES)
 		f.close()
-		var s_big: String = buf.get_string_from_utf8()
+		var s_big: String = strip_bom_prefix(buf.get_string_from_utf8())
 		return s_big.substr(0, mini(s_big.length(), max_chars)) + "\n...[файл обрезан по лимиту]"
-	var txt: String = f.get_as_text()
+	var txt: String = strip_bom_prefix(f.get_as_text())
 	f.close()
 	if txt.length() > max_chars:
 		return txt.substr(0, max_chars) + "\n...[файл обрезан по лимиту]"
@@ -678,17 +879,21 @@ func build_project_system_prompt(compact: bool = false) -> String:
 	lines.append("Рабочая папка проекта: %s" % get_active_project_name())
 	lines.append("Правила безопасности и работы:")
 	lines.append("1. Все файловые операции выполняются АВТОНОМНО без подтверждения пользователя и СТРОГО внутри папки проекта (выход за пределы корневой папки технически заблокирован).")
-	lines.append("2. Перед изменением существующего файла сначала прочитай его через project_read_file, затем используй project_edit_file (точечная замена) или project_write_file (создание/полная перезапись).")
-	lines.append("3. Для вызова инструментов проекта используй ТОЧНО этот формат блока:")
+	lines.append("2. Выполняй задачу пользователя до конца самостоятельно: вызывай нужные инструменты подряд (изучение, чтение, правки, проверки), пока задача не будет полностью выполнена. Останавливайся и обращайся к пользователю ТОЛЬКО если задача завершена, требуются уточняющие вводные или возникла непреодолимая сложность.")
+	lines.append("3. Для создания и изменения файлов проекта ВСЕГДА используй project_write_file или project_edit_file (единый механизм записи прямо в проект; блоки ```file:path``` в режиме проекта тоже сохраняются в папку проекта). Перед изменением существующего файла сначала прочитай его через project_read_file.")
+	lines.append("4. Кодировка файлов: параметр \"encoding\" поддерживает \"utf-8\", \"utf-8-bom\", \"utf-16-le\". Для PowerShell-скриптов (.ps1/.psm1/.psd1) автоматически применяется \"utf-8-bom\" (UTF-8 with BOM), если не указано иное; при редактировании существующий BOM сохраняется.")
+	lines.append("5. ВАЖНО — не путай AGENTS.md проекта с инструкциями внешних MCP-серверов (например Tasky и др.): инструкции MCP относятся ТОЛЬКО к вызовам этих MCP-серверов. Если пользователь просит проверить или сравнить AGENTS.md проекта со стандартным шаблоном программы — вызови инструмент project_get_standard_agents_template и сравнивай именно с ним.")
+	lines.append("6. Для вызова инструментов проекта используй ТОЧНО этот формат блока (можно вызывать несколько инструментов подряд):")
 	lines.append("<mcp_call>{\"server\":\"project\",\"tool\":\"project_read_file\",\"arguments\":{\"path\":\"README.md\"}}</mcp_call>")
 	lines.append("(Также поддерживаются блоки ```mcp_call ... ```.)")
 	lines.append("Доступные инструменты проекта (server: \"project\"):")
 	lines.append("- project_list_files: {\"path\": \"\", \"max_depth\": 3} — список файлов и папок в проекте")
 	lines.append("- project_read_file: {\"path\": \"dir/file.ext\", \"start_line\": 1, \"end_line\": 250} — чтение файла с номерами строк")
-	lines.append("- project_write_file: {\"path\": \"dir/file.ext\", \"content\": \"...\"} — создать или полностью перезаписать файл (папки создаются автоматически)")
-	lines.append("- project_edit_file: {\"path\": \"dir/file.ext\", \"old_text\": \"точный фрагмент\", \"new_text\": \"новый фрагмент\", \"replace_all\": false} — точечное редактирование файла")
+	lines.append("- project_write_file: {\"path\": \"dir/file.ext\", \"content\": \"...\", \"encoding\": \"utf-8|utf-8-bom|utf-16-le\"} — создать или полностью перезаписать файл в проекте (папки создаются автоматически, возвращается git-diff)")
+	lines.append("- project_edit_file: {\"path\": \"dir/file.ext\", \"old_text\": \"точный фрагмент\", \"new_text\": \"новый фрагмент\", \"replace_all\": false, \"encoding\": \"\"} — точечное редактирование файла (возвращается git-diff)")
 	lines.append("- project_delete_file: {\"path\": \"dir/file.ext\"} — удалить файл или пустую папку внутри проекта")
 	lines.append("- project_search_text: {\"query\": \"текст\", \"path\": \"\", \"max_results\": 40} — поиск подстроки по файлам проекта")
+	lines.append("- project_get_standard_agents_template: {} — получить встроенный эталонный шаблон AGENTS.md приложения для сравнения или слияния")
 
 	var tree_lines: Array[String] = []
 	_collect_directory_tree(active_project_dir, "", 1, 2, tree_lines, 40)
@@ -737,6 +942,11 @@ func execute_tool(tool_name: String, args: Dictionary) -> Dictionary:
 			return _tool_delete_file(args)
 		"project_search_text":
 			return _tool_search_text(args)
+		"project_get_standard_agents_template":
+			return {
+				"ok": true,
+				"output": "=== ВСТРОЕННЫЙ ЭТАЛОННЫЙ ШАБЛОН AGENTS.md ПРИЛОЖЕНИЯ (НЕ имеет отношения к внешним MCP-серверам) ===\n\n" + get_default_agents_template(get_active_project_name())
+			}
 		_:
 			return {"ok": false, "error": "Неизвестный инструмент проекта: " + t_name}
 
@@ -784,6 +994,7 @@ func _tool_read_file(args: Dictionary) -> Dictionary:
 func _tool_write_file(args: Dictionary) -> Dictionary:
 	var raw_p: String = str(args.get("path", "")).strip_edges()
 	var content: String = str(args.get("content", ""))
+	var req_enc: String = str(args.get("encoding", "")).strip_edges()
 	var res: Dictionary = resolve_safe_path(raw_p, false, false)
 	if not bool(res.get("ok", false)):
 		return res
@@ -795,22 +1006,39 @@ func _tool_write_file(args: Dictionary) -> Dictionary:
 		if mk_err != OK:
 			return {"ok": false, "error": "Не удалось создать родительскую папку для %s (код %d)" % [rel_p, mk_err]}
 	var existed: bool = FileAccess.file_exists(abs_p)
-	var f: FileAccess = FileAccess.open(abs_p, FileAccess.WRITE)
-	if f == null:
+	var prev_enc: String = detect_file_encoding(abs_p) if existed else ""
+	var prev_content: String = _read_text_file_safe(abs_p, 262144) if existed else ""
+	var enc_to_use: String = resolve_write_encoding(rel_p, req_enc, prev_enc)
+	var w_res: Dictionary = write_text_with_encoding(abs_p, content, enc_to_use)
+	if not bool(w_res.get("ok", false)):
 		return {"ok": false, "error": "Не удалось открыть файл на запись: " + rel_p}
-	f.store_string(content)
-	f.close()
 	if rel_p.to_lower().ends_with(".md"):
 		refresh_agents_docs_index()
 	var line_cnt: int = content.split("\n").size()
 	var action_word: String = "Перезаписан" if existed else "Создан"
-	return {"ok": true, "output": "%s файл %s (%d строк, %d байт)." % [action_word, rel_p, line_cnt, content.to_utf8_buffer().size()]}
+	var diff_info: Dictionary = build_unified_diff(rel_p, prev_content, content, not existed)
+	var diff_stats: String = str(diff_info.get("stats", ""))
+	var enc_note: String = ", кодировка: %s" % enc_to_use
+	var summary: String = "%s файл %s (%d строк, %d байт%s%s)." % [
+		action_word, rel_p, line_cnt, int(w_res.get("bytes", 0)), enc_note,
+		(", " + diff_stats) if diff_stats != "" else ""
+	]
+	return {
+		"ok": true,
+		"output": summary,
+		"diff": str(diff_info.get("diff", "")),
+		"diff_stats": diff_stats,
+		"file_path": abs_p,
+		"rel_path": rel_p,
+		"encoding": enc_to_use
+	}
 
 func _tool_edit_file(args: Dictionary) -> Dictionary:
 	var raw_p: String = str(args.get("path", "")).strip_edges()
 	var old_text: String = str(args.get("old_text", ""))
 	var new_text: String = str(args.get("new_text", ""))
 	var replace_all: bool = bool(args.get("replace_all", false))
+	var req_enc: String = str(args.get("encoding", "")).strip_edges()
 	if old_text == "":
 		return {"ok": false, "error": "Параметр old_text не может быть пустым."}
 	var res: Dictionary = resolve_safe_path(raw_p, false, false)
@@ -820,10 +1048,11 @@ func _tool_edit_file(args: Dictionary) -> Dictionary:
 	var rel_p: String = str(res["rel_path"])
 	if not FileAccess.file_exists(abs_p):
 		return {"ok": false, "error": "Файл не найден: " + rel_p}
+	var prev_enc: String = detect_file_encoding(abs_p)
 	var f_r: FileAccess = FileAccess.open(abs_p, FileAccess.READ)
 	if f_r == null:
 		return {"ok": false, "error": "Не удалось прочитать файл: " + rel_p}
-	var orig: String = f_r.get_as_text()
+	var orig: String = strip_bom_prefix(f_r.get_as_text())
 	f_r.close()
 	var idx: int = orig.find(old_text)
 	if idx == -1:
@@ -836,14 +1065,26 @@ func _tool_edit_file(args: Dictionary) -> Dictionary:
 	else:
 		count_rep = 1
 		updated = orig.substr(0, idx) + new_text + orig.substr(idx + old_text.length())
-	var f_w: FileAccess = FileAccess.open(abs_p, FileAccess.WRITE)
-	if f_w == null:
+	var enc_to_use: String = resolve_write_encoding(rel_p, req_enc, prev_enc)
+	var w_res: Dictionary = write_text_with_encoding(abs_p, updated, enc_to_use)
+	if not bool(w_res.get("ok", false)):
 		return {"ok": false, "error": "Не удалось сохранить изменения в файл: " + rel_p}
-	f_w.store_string(updated)
-	f_w.close()
 	if rel_p.to_lower().ends_with(".md"):
 		refresh_agents_docs_index()
-	return {"ok": true, "output": "Файл %s обновлён (выполнено замен: %d)." % [rel_p, count_rep]}
+	var diff_info: Dictionary = build_unified_diff(rel_p, orig, updated, false)
+	var diff_stats: String = str(diff_info.get("stats", ""))
+	var summary: String = "Файл %s обновлён (замен: %d, кодировка: %s%s)." % [
+		rel_p, count_rep, enc_to_use, (", " + diff_stats) if diff_stats != "" else ""
+	]
+	return {
+		"ok": true,
+		"output": summary,
+		"diff": str(diff_info.get("diff", "")),
+		"diff_stats": diff_stats,
+		"file_path": abs_p,
+		"rel_path": rel_p,
+		"encoding": enc_to_use
+	}
 
 func _tool_delete_file(args: Dictionary) -> Dictionary:
 	var raw_p: String = str(args.get("path", "")).strip_edges()

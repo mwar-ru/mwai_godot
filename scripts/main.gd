@@ -134,10 +134,16 @@ var project_picker_modal: ProjectPickerModal = null
 var _regular_chat_backup: Dictionary = {}
 var _project_banner: PanelContainer = null
 var _project_banner_icon: TextureRect = null
-var _project_banner_title: Label = null
+var _project_banner_title_btn: Button = null
 var _project_banner_badge: Label = null
+var _project_banner_agents_btn: Button = null
 var _project_banner_switch_btn: Button = null
 var _project_banner_exit_btn: Button = null
+var _project_tree_wrap: PanelContainer = null
+var _project_tree: Tree = null
+var _project_tree_menu: PopupMenu = null
+var _project_tree_expanded: bool = false
+var _project_tree_menu_item: Dictionary = {}
 
 func _log_step(msg: String) -> void:
 	var logger: Node = get_node_or_null("/root/AppLogger")
@@ -396,6 +402,8 @@ func _finish_startup_async() -> void:
 		settings_drawer.code_font_size_changed.connect(_on_code_font_size_changed)
 	if settings_drawer.has_signal("project_contexts_dir_changed"):
 		settings_drawer.project_contexts_dir_changed.connect(_on_project_contexts_dir_changed)
+	if settings_drawer.has_signal("agent_max_steps_changed"):
+		settings_drawer.agent_max_steps_changed.connect(_on_agent_max_steps_changed)
 
 	vendors_modal = VendorsModal.new()
 	add_child(vendors_modal)
@@ -456,8 +464,11 @@ func _finish_startup_async() -> void:
 	mcp_agent.set_slash_manager(slash_manager)
 	project_manager = ProjectModeManager.new()
 	mcp_agent.set_project_manager(project_manager)
-	if settings_drawer != null and settings_drawer.has_method("set_project_manager"):
-		settings_drawer.set_project_manager(project_manager)
+	if settings_drawer != null:
+		if mcp_agent.has_method("set_max_steps_limit"):
+			mcp_agent.set_max_steps_limit(settings_drawer.agent_max_steps)
+		if settings_drawer.has_method("set_project_manager"):
+			settings_drawer.set_project_manager(project_manager)
 
 	model_switcher = ModelSwitcherPopup.new()
 	add_child(model_switcher)
@@ -488,6 +499,9 @@ func _finish_startup_async() -> void:
 	status_controls_popup.clear_clipboard_cache_requested.connect(_on_clear_clipboard_cache_requested)
 	status_controls_popup.toggle_project_mode.connect(_on_toggle_project_mode_pressed)
 	status_controls_popup.select_project_requested.connect(_on_open_project_picker_pressed)
+	status_controls_popup.merge_project_agents_requested.connect(func(): _handle_project_agents_slash_command("merge"))
+	status_controls_popup.toggle_mcp_global.connect(_on_toggle_mcp_global)
+	status_controls_popup.toggle_mcp_server.connect(_on_toggle_mcp_server)
 	status_controls_popup.closed.connect(_sync_status_drawer_chevron)
 	project_picker_modal = ProjectPickerModal.new()
 	add_child(project_picker_modal)
@@ -549,6 +563,10 @@ func _finish_startup_async() -> void:
 			set_mode(initial_mode)
 	else:
 		set_mode(initial_mode)
+	if initial_mode == "chat" and not restore_sandbox_on_start and project_manager != null:
+		var restore_proj_dir: String = project_manager.get_restore_project_dir()
+		if restore_proj_dir != "":
+			_enter_project_mode(restore_proj_dir, true)
 	ui["_initial_snap_until_ms"] = Time.get_ticks_msec() + 650
 	if ui.has("_feed_render_job") and ui["_feed_render_job"] is Dictionary:
 		(ui["_feed_render_job"] as Dictionary)["ready_at_ms"] = Time.get_ticks_msec() + 450
@@ -658,10 +676,13 @@ func _bind_events() -> void:
 					_kb_locked_bottom_y = float(m_sc_w.scroll_vertical) + m_sc_w.size.y - _last_bot_reserve_h
 				_sync_feed_vscrollbar_values()
 				if is_generating and m_sc_w.visible:
+					var live_auto_now: bool = false
+					if ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
+						live_auto_now = bool((ui["_live_stream_state"] as Dictionary).get("auto_scroll", false))
 					var dist_gen: float = maxf(0.0, NarrativeManager.get_max_scroll(m_sc_w) - float(m_sc_w.scroll_vertical))
-					if dist_gen > 140.0:
+					if not live_auto_now and dist_gen > 140.0:
 						_user_scrolled_up_during_gen = true
-					elif dist_gen <= 96.0:
+					elif dist_gen <= 96.0 or live_auto_now:
 						_user_scrolled_up_during_gen = false
 				if _tray_has_unread_response:
 					_check_clear_tray_unread_on_view()
@@ -2033,7 +2054,8 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		var th_tok: int = int(stats_data.get("thinking_tokens", 0))
 		var tot_out: int = int(stats_data.get("total_tokens", c_tok + th_tok))
 		story.chat_tokens += tot_out
-		var gen_res: Dictionary = FileAttachmentManager.extract_and_save_generated_files(narrative)
+		var target_proj_dir: String = project_manager.active_project_dir if (project_manager != null and project_manager.is_active) else ""
+		var gen_res: Dictionary = FileAttachmentManager.extract_and_save_generated_files(narrative, target_proj_dir)
 		var final_nar_text: String = str(gen_res.get("cleaned_text", narrative))
 		var gen_files: Array = gen_res.get("files", []) if gen_res.get("files", []) is Array else []
 		var pc_atts_var: Variant = pc.get("attachments", [])
@@ -5272,7 +5294,9 @@ func _build_status_controls_state() -> Dictionary:
 		"clip_cache_count": int(clip_st.get("count", 0)),
 		"clip_cache_bytes": int(clip_st.get("bytes", 0)),
 		"project_active": project_manager != null and project_manager.is_active,
-		"project_name": project_manager.get_active_project_name() if project_manager != null else ""
+		"project_name": project_manager.get_active_project_name() if project_manager != null else "",
+		"mcp_global_enabled": mcp_manager.global_enabled if mcp_manager != null else true,
+		"mcp_servers": mcp_manager.get_servers_summary() if mcp_manager != null else []
 	}
 
 func _sync_status_controls_popup_state() -> void:
@@ -5530,6 +5554,44 @@ func _append_unsupported_only_files_entry(atts: Array, ts: String) -> void:
 # РЕЖИМ «ВЕДЕНИЕ ПРОЕКТА» (v0.7.0)
 # ==============================================================================
 
+func _on_agent_max_steps_changed(new_limit: int) -> void:
+	if mcp_agent != null and mcp_agent.has_method("set_max_steps_limit"):
+		mcp_agent.set_max_steps_limit(new_limit)
+	show_toast("🔄 Лимит шагов агента: " + ("без лимита (∞)" if new_limit <= 0 else str(new_limit)))
+
+func _on_toggle_mcp_global() -> void:
+	if mcp_manager == null:
+		return
+	mcp_manager.set_global_enabled(not mcp_manager.global_enabled)
+	_update_mcp_status_dot()
+	_sync_status_controls_popup_state()
+	if settings_drawer != null:
+		if settings_drawer.is_open:
+			settings_drawer.schedule_rebuild()
+		else:
+			settings_drawer.mark_dirty()
+	show_toast("🧩 MCP-серверы: " + ("включены" if mcp_manager.global_enabled else "все временно отключены"))
+
+func _on_toggle_mcp_server(server_id: String) -> void:
+	if mcp_manager == null:
+		return
+	var cur_en: bool = false
+	var srv_nm: String = server_id
+	for s_v in mcp_manager.servers:
+		if s_v is Dictionary and str((s_v as Dictionary).get("id", "")) == server_id:
+			cur_en = bool((s_v as Dictionary).get("enabled", true))
+			srv_nm = str((s_v as Dictionary).get("name", server_id))
+			break
+	mcp_manager.set_server_enabled(server_id, not cur_en)
+	_update_mcp_status_dot()
+	_sync_status_controls_popup_state()
+	if settings_drawer != null:
+		if settings_drawer.is_open:
+			settings_drawer.schedule_rebuild()
+		else:
+			settings_drawer.mark_dirty()
+	show_toast("🧩 MCP «%s»: %s" % [srv_nm, "включён" if (not cur_en) else "отключён"])
+
 func _setup_project_banner() -> void:
 	if not ui.has("left_vbox") or _project_banner != null:
 		return
@@ -5540,11 +5602,16 @@ func _setup_project_banner() -> void:
 	_project_banner.visible = false
 	_project_banner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
+	var outer_vb: VBoxContainer = VBoxContainer.new()
+	outer_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	outer_vb.add_theme_constant_override("separation", 6)
+	_project_banner.add_child(outer_vb)
+
 	var flow: HFlowContainer = HFlowContainer.new()
 	flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	flow.add_theme_constant_override("h_separation", 8)
 	flow.add_theme_constant_override("v_separation", 6)
-	_project_banner.add_child(flow)
+	outer_vb.add_child(flow)
 
 	var left_row: HBoxContainer = HBoxContainer.new()
 	left_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -5558,11 +5625,16 @@ func _setup_project_banner() -> void:
 	_project_banner_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	left_row.add_child(_project_banner_icon)
 
-	_project_banner_title = Label.new()
-	_project_banner_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_project_banner_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_project_banner_title.mouse_filter = Control.MOUSE_FILTER_PASS
-	left_row.add_child(_project_banner_title)
+	_project_banner_title_btn = Button.new()
+	_project_banner_title_btn.flat = true
+	_project_banner_title_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_project_banner_title_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_project_banner_title_btn.clip_text = true
+	_project_banner_title_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_project_banner_title_btn.focus_mode = Control.FOCUS_NONE
+	_project_banner_title_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_project_banner_title_btn.pressed.connect(_on_toggle_project_file_tree)
+	left_row.add_child(_project_banner_title_btn)
 
 	_project_banner_badge = Label.new()
 	_project_banner_badge.visible = false
@@ -5572,6 +5644,14 @@ func _setup_project_banner() -> void:
 	btns.size_flags_horizontal = Control.SIZE_SHRINK_END
 	btns.add_theme_constant_override("separation", 6)
 	flow.add_child(btns)
+
+	_project_banner_agents_btn = Button.new()
+	_project_banner_agents_btn.text = "⇄ AGENTS.md"
+	_project_banner_agents_btn.tooltip_text = "Слить AGENTS.md проекта со стандартным шаблоном через ИИ (не теряя правила проекта)"
+	_project_banner_agents_btn.focus_mode = Control.FOCUS_NONE
+	_project_banner_agents_btn.custom_minimum_size = Vector2(0, 28)
+	_project_banner_agents_btn.pressed.connect(func(): _handle_project_agents_slash_command("merge"))
+	btns.add_child(_project_banner_agents_btn)
 
 	_project_banner_switch_btn = Button.new()
 	_project_banner_switch_btn.text = "Папка..."
@@ -5586,6 +5666,65 @@ func _setup_project_banner() -> void:
 	_project_banner_exit_btn.custom_minimum_size = Vector2(0, 28)
 	_project_banner_exit_btn.pressed.connect(_exit_project_mode)
 	btns.add_child(_project_banner_exit_btn)
+
+	# Раскрываемое дерево файлов и папок проекта
+	_project_tree_wrap = PanelContainer.new()
+	_project_tree_wrap.visible = false
+	_project_tree_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	outer_vb.add_child(_project_tree_wrap)
+
+	var tree_vb: VBoxContainer = VBoxContainer.new()
+	tree_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tree_vb.add_theme_constant_override("separation", 4)
+	_project_tree_wrap.add_child(tree_vb)
+
+	var tree_bar: HBoxContainer = HBoxContainer.new()
+	tree_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tree_bar.add_theme_constant_override("separation", 6)
+	tree_vb.add_child(tree_bar)
+
+	var tree_hint: Label = Label.new()
+	tree_hint.text = "Дерево файлов (двойной клик — открыть, ПКМ — меню)"
+	tree_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tree_hint.clip_text = true
+	tree_hint.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	tree_hint.name = "TreeHintLbl"
+	tree_bar.add_child(tree_hint)
+
+	var tree_open_root_btn: Button = Button.new()
+	tree_open_root_btn.text = "🗂 Открыть папку"
+	tree_open_root_btn.focus_mode = Control.FOCUS_NONE
+	tree_open_root_btn.custom_minimum_size = Vector2(0, 24)
+	tree_open_root_btn.name = "TreeOpenRootBtn"
+	tree_open_root_btn.pressed.connect(func():
+		if project_manager != null and project_manager.active_project_dir != "":
+			OS.shell_open(project_manager.active_project_dir)
+	)
+	tree_bar.add_child(tree_open_root_btn)
+
+	var tree_ref_btn: Button = Button.new()
+	tree_ref_btn.text = "🔄 Обновить"
+	tree_ref_btn.focus_mode = Control.FOCUS_NONE
+	tree_ref_btn.custom_minimum_size = Vector2(0, 24)
+	tree_ref_btn.name = "TreeRefBtn"
+	tree_ref_btn.pressed.connect(_rebuild_project_file_tree)
+	tree_bar.add_child(tree_ref_btn)
+
+	_project_tree = Tree.new()
+	_project_tree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_project_tree.custom_minimum_size = Vector2(0, 210)
+	_project_tree.hide_root = true
+	_project_tree.select_mode = Tree.SELECT_SINGLE
+	_project_tree.allow_rmb_select = true
+	_project_tree.item_collapsed.connect(_on_project_tree_item_collapsed)
+	_project_tree.item_activated.connect(_on_project_tree_item_activated)
+	_project_tree.item_mouse_selected.connect(_on_project_tree_item_mouse_selected)
+	_project_tree.empty_clicked.connect(_on_project_tree_empty_clicked)
+	tree_vb.add_child(_project_tree)
+
+	_project_tree_menu = PopupMenu.new()
+	_project_tree_menu.id_pressed.connect(_on_project_tree_menu_id_pressed)
+	add_child(_project_tree_menu)
 
 	var insert_idx: int = left_vbox.get_child_count()
 	if ui.has("bottom_dock_panel") and ui["bottom_dock_panel"].get_parent() == left_vbox:
@@ -5608,18 +5747,205 @@ func _style_project_banner() -> void:
 	var fs: int = maxi(11, ThemeManager.last_font_size - 3)
 	if _project_banner_icon != null:
 		_project_banner_icon.texture = IconManager.get_icon("folder_code", 17, green_c)
-	if _project_banner_title != null:
-		_project_banner_title.add_theme_font_size_override("font_size", fs)
-		_project_banner_title.add_theme_color_override("font_color", pal["text"])
+	if _project_banner_title_btn != null:
+		_project_banner_title_btn.add_theme_font_size_override("font_size", fs)
+		_project_banner_title_btn.add_theme_color_override("font_color", pal["text"])
+		_project_banner_title_btn.add_theme_color_override("font_hover_color", pal["accent"])
+		_project_banner_title_btn.add_theme_color_override("font_pressed_color", pal["accent"])
 	if _project_banner_badge != null:
 		_project_banner_badge.add_theme_font_size_override("font_size", maxi(10, fs - 1))
 		_project_banner_badge.add_theme_color_override("font_color", green_c)
-	for b in [_project_banner_switch_btn, _project_banner_exit_btn]:
+	for b in [_project_banner_agents_btn, _project_banner_switch_btn, _project_banner_exit_btn]:
 		if b != null:
 			b.add_theme_font_size_override("font_size", maxi(11, fs - 1))
 			CommonStyle.apply_accent_button_style(b, false, 8, 8, 3)
 	if _project_banner_switch_btn != null:
 		IconManager.apply_button_icon(_project_banner_switch_btn, "folder_open", 14, pal["text"])
+	if _project_tree_wrap != null:
+		_project_tree_wrap.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 8, 8, 6))
+		var hint_n: Node = _project_tree_wrap.find_child("TreeHintLbl", true, false)
+		if hint_n is Label:
+			(hint_n as Label).add_theme_font_size_override("font_size", maxi(10, fs - 1))
+			(hint_n as Label).add_theme_color_override("font_color", pal["text_muted"])
+		for bname in ["TreeOpenRootBtn", "TreeRefBtn"]:
+			var bn: Node = _project_tree_wrap.find_child(bname, true, false)
+			if bn is Button:
+				(bn as Button).add_theme_font_size_override("font_size", maxi(10, fs - 1))
+				CommonStyle.apply_accent_button_style(bn as Button, false, 6, 8, 2)
+	if _project_tree != null:
+		_project_tree.add_theme_font_size_override("font_size", maxi(11, fs))
+		_project_tree.add_theme_color_override("font_color", pal["text"])
+		_project_tree.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_canvas"], pal["border"], 1, 6, 4, 4))
+
+func _on_toggle_project_file_tree() -> void:
+	_project_tree_expanded = not _project_tree_expanded
+	if _project_tree_wrap != null:
+		_project_tree_wrap.visible = _project_tree_expanded
+	if _project_tree_expanded:
+		_rebuild_project_file_tree()
+	_update_project_banner()
+
+func _rebuild_project_file_tree() -> void:
+	if _project_tree == null or project_manager == null or not project_manager.is_active:
+		return
+	_project_tree.clear()
+	var root_dir: String = project_manager.active_project_dir
+	if root_dir == "" or not DirAccess.dir_exists_absolute(root_dir):
+		return
+	var root_item: TreeItem = _project_tree.create_item()
+	_populate_project_tree_dir(root_item, root_dir, "")
+
+func _populate_project_tree_dir(parent_item: TreeItem, abs_dir: String, rel_dir: String) -> void:
+	if _project_tree == null or parent_item == null:
+		return
+	var da: DirAccess = DirAccess.open(abs_dir)
+	if da == null:
+		return
+	var dirs: Array[String] = []
+	var files: Array[String] = []
+	var skip_dirs: Array[String] = [".git", "node_modules", ".godot", "__pycache__", ".venv", "venv"]
+	da.list_dir_begin()
+	var nm: String = da.get_next()
+	while nm != "":
+		if nm != "." and nm != "..":
+			if da.current_is_dir():
+				if not (nm in skip_dirs):
+					dirs.append(nm)
+			else:
+				files.append(nm)
+		nm = da.get_next()
+	da.list_dir_end()
+	dirs.sort_custom(func(a: String, b: String) -> bool: return a.to_lower() < b.to_lower())
+	files.sort_custom(func(a: String, b: String) -> bool: return a.to_lower() < b.to_lower())
+	var added: int = 0
+	for dname in dirs:
+		if added >= 250:
+			break
+		var child_abs: String = abs_dir.path_join(dname)
+		var child_rel: String = dname if rel_dir == "" else (rel_dir + "/" + dname)
+		var it: TreeItem = _project_tree.create_item(parent_item)
+		it.set_text(0, "📁 " + dname)
+		it.set_metadata(0, {"abs": child_abs, "rel": child_rel, "is_dir": true, "loaded": false})
+		it.collapsed = true
+		var ph: TreeItem = _project_tree.create_item(it)
+		ph.set_text(0, "...")
+		ph.set_metadata(0, {"placeholder": true})
+		added += 1
+	for fname in files:
+		if added >= 250:
+			break
+		var f_abs: String = abs_dir.path_join(fname)
+		var f_rel: String = fname if rel_dir == "" else (rel_dir + "/" + fname)
+		var fit: TreeItem = _project_tree.create_item(parent_item)
+		fit.set_text(0, "📄 " + fname)
+		fit.set_metadata(0, {"abs": f_abs, "rel": f_rel, "is_dir": false})
+		added += 1
+	if added == 0:
+		var empty_it: TreeItem = _project_tree.create_item(parent_item)
+		empty_it.set_text(0, "(папка пуста)")
+		empty_it.set_selectable(0, false)
+		empty_it.set_metadata(0, {"empty": true})
+
+func _on_project_tree_item_collapsed(item: TreeItem) -> void:
+	if item == null or item.collapsed:
+		return
+	var mv: Variant = item.get_metadata(0)
+	if not (mv is Dictionary):
+		return
+	var md: Dictionary = mv as Dictionary
+	if not bool(md.get("is_dir", false)) or bool(md.get("loaded", false)):
+		return
+	md["loaded"] = true
+	item.set_metadata(0, md)
+	var ch: TreeItem = item.get_first_child()
+	while ch != null:
+		var nxt: TreeItem = ch.get_next()
+		ch.free()
+		ch = nxt
+	_populate_project_tree_dir(item, str(md.get("abs", "")), str(md.get("rel", "")))
+
+func _on_project_tree_item_activated() -> void:
+	if _project_tree == null:
+		return
+	var sel: TreeItem = _project_tree.get_selected()
+	if sel == null:
+		return
+	var mv: Variant = sel.get_metadata(0)
+	if not (mv is Dictionary):
+		return
+	var md: Dictionary = mv as Dictionary
+	if bool(md.get("placeholder", false)) or bool(md.get("empty", false)):
+		return
+	if bool(md.get("is_dir", false)):
+		sel.collapsed = not sel.collapsed
+		_on_project_tree_item_collapsed(sel)
+	else:
+		var abs_p: String = str(md.get("abs", ""))
+		if abs_p != "":
+			OS.shell_open(abs_p)
+
+func _popup_project_tree_menu(md: Dictionary) -> void:
+	if _project_tree_menu == null:
+		return
+	_project_tree_menu_item = md
+	_project_tree_menu.clear()
+	var is_dir: bool = bool(md.get("is_dir", false))
+	var reveal_lbl: String = "🗂 Показать в Проводнике" if OS.get_name() == "Windows" else "🗂 Показать в файловом менеджере"
+	if is_dir:
+		_project_tree_menu.add_item("📂 Открыть папку в системе", 0)
+	else:
+		_project_tree_menu.add_item("📄 Открыть файл", 0)
+	_project_tree_menu.add_item(reveal_lbl, 1)
+	_project_tree_menu.add_separator()
+	_project_tree_menu.add_item("📋 Копировать относительный путь", 2)
+	_project_tree_menu.add_item("📋 Копировать полный путь", 3)
+	_project_tree_menu.add_separator()
+	_project_tree_menu.add_item("🔄 Обновить дерево", 4)
+	var pop_pos: Vector2i = Vector2i(get_viewport().get_mouse_position())
+	if not get_viewport().is_embedding_subwindows() and get_window() != null:
+		pop_pos += get_window().position
+	_project_tree_menu.reset_size()
+	_project_tree_menu.popup(Rect2i(pop_pos, Vector2i(1, 1)))
+
+func _on_project_tree_item_mouse_selected(_pos: Vector2, mouse_button_index: int) -> void:
+	if mouse_button_index != MOUSE_BUTTON_RIGHT or _project_tree == null:
+		return
+	var sel: TreeItem = _project_tree.get_selected()
+	if sel == null:
+		return
+	var mv: Variant = sel.get_metadata(0)
+	if not (mv is Dictionary):
+		return
+	var md: Dictionary = mv as Dictionary
+	if bool(md.get("placeholder", false)) or bool(md.get("empty", false)):
+		return
+	_popup_project_tree_menu(md)
+
+func _on_project_tree_empty_clicked(_pos: Vector2, mouse_button_index: int) -> void:
+	if mouse_button_index != MOUSE_BUTTON_RIGHT or project_manager == null or not project_manager.is_active:
+		return
+	_popup_project_tree_menu({"abs": project_manager.active_project_dir, "rel": ".", "is_dir": true})
+
+func _on_project_tree_menu_id_pressed(id: int) -> void:
+	var abs_p: String = str(_project_tree_menu_item.get("abs", ""))
+	var rel_p: String = str(_project_tree_menu_item.get("rel", ""))
+	match id:
+		0:
+			if abs_p != "":
+				OS.shell_open(abs_p)
+		1:
+			if abs_p != "":
+				FileAttachmentManager.open_containing_folder(abs_p)
+		2:
+			if rel_p != "":
+				DisplayServer.clipboard_set(rel_p)
+				show_toast("📋 Скопировано: " + rel_p)
+		3:
+			if abs_p != "":
+				DisplayServer.clipboard_set(abs_p)
+				show_toast("📋 Полный путь скопирован")
+		4:
+			_rebuild_project_file_tree()
 
 func _update_project_banner() -> void:
 	if _project_banner == null:
@@ -5627,12 +5953,17 @@ func _update_project_banner() -> void:
 	var show_b: bool = project_manager != null and project_manager.is_active and story != null and story.current_mode == "chat"
 	_project_banner.visible = show_b
 	if not show_b:
+		if _project_tree_wrap != null:
+			_project_tree_wrap.visible = false
 		return
 	var p_name: String = project_manager.get_active_project_name()
 	var p_dir: String = project_manager.active_project_dir
-	if _project_banner_title != null:
-		_project_banner_title.text = "Проект: %s" % p_name
-		_project_banner_title.tooltip_text = "Рабочая папка: " + p_dir + "\nКонтекст чата хранится в .mwai_project/chat_context.json"
+	if _project_banner_title_btn != null:
+		var arr_s: String = "▼" if _project_tree_expanded else "▶"
+		_project_banner_title_btn.text = "%s Проект: %s" % [arr_s, p_name]
+		_project_banner_title_btn.tooltip_text = "Рабочая папка: " + p_dir + "\nНажмите, чтобы раскрыть или скрыть дерево файлов проекта."
+	if _project_tree_wrap != null:
+		_project_tree_wrap.visible = _project_tree_expanded
 	if _project_banner_badge != null:
 		var docs_n: int = project_manager.loaded_agents_files.size()
 		if docs_n > 0:
@@ -5712,7 +6043,7 @@ func _handle_project_slash_command(args_str: String) -> void:
 		return
 	_enter_project_mode(project_manager.get_target_default_or_last_dir())
 
-func _enter_project_mode(dir_path: String) -> void:
+func _enter_project_mode(dir_path: String, silent: bool = false) -> void:
 	if project_manager == null or story == null:
 		return
 	if is_generating:
@@ -5764,11 +6095,14 @@ func _enter_project_mode(dir_path: String) -> void:
 	_refresh_idle_status()
 	update_smartbar_ui()
 	_sync_status_controls_popup_state()
-	var docs_cnt: int = project_manager.loaded_agents_files.size()
-	var agents_created: bool = bool(act_res.get("agents_created", false))
-	var docs_note: String = " · создан AGENTS.md" if agents_created else ((" · AGENTS.md (%d)" % docs_cnt) if docs_cnt > 0 else "")
-	var hist_note: String = (" · история: %d" % story.chat_story_log.size()) if not story.chat_story_log.is_empty() else " · новый чат"
-	show_toast("📁 Проект «%s»%s%s" % [project_manager.get_active_project_name(), docs_note, hist_note])
+	if _project_tree_expanded:
+		_rebuild_project_file_tree()
+	if not silent:
+		var docs_cnt: int = project_manager.loaded_agents_files.size()
+		var agents_created: bool = bool(act_res.get("agents_created", false))
+		var docs_note: String = " · создан AGENTS.md" if agents_created else ((" · AGENTS.md (%d)" % docs_cnt) if docs_cnt > 0 else "")
+		var hist_note: String = (" · история: %d" % story.chat_story_log.size()) if not story.chat_story_log.is_empty() else " · новый чат"
+		show_toast("📁 Проект «%s»%s%s" % [project_manager.get_active_project_name(), docs_note, hist_note])
 
 func _exit_project_mode() -> void:
 	if project_manager == null or not project_manager.is_active or story == null:

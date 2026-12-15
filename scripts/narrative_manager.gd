@@ -493,33 +493,48 @@ static func _build_line_numbers_bbcode(line_cnt: int) -> String:
 		arr[i] = str(i + 1)
 	return "[right][code]" + "\n".join(arr) + "[/code][/right]"
 
-static func _update_gutter_numbers(gutter: RichTextLabel, line_cnt: int, code_fs: int) -> void:
+static func _update_gutter_numbers(gutter: Control, line_cnt: int, code_fs: int) -> void:
 	if gutter == null or not is_instance_valid(gutter):
 		return
 	var n: int = maxi(1, line_cnt)
 	var digits: int = maxi(2, str(n).length())
-	gutter.custom_minimum_size = Vector2(float(digits) * float(code_fs) * 0.68 + 10.0, 0.0)
-	gutter.text = _build_line_numbers_bbcode(n)
+	var min_w: float = float(digits) * float(code_fs) * 0.66 + 12.0
+	gutter.custom_minimum_size = Vector2(min_w, gutter.custom_minimum_size.y)
+	gutter.queue_redraw()
+
+static func _style_code_hscrollbar(hbar: HScrollBar, pal: Dictionary, dark: bool) -> void:
+	if hbar == null or not is_instance_valid(hbar):
+		return
+	var accent: Color = pal["accent"]
+	var tr_sb: StyleBoxFlat = StyleBoxFlat.new()
+	tr_sb.bg_color = Color(0.0, 0.0, 0.0, 0.28) if dark else Color(0.0, 0.0, 0.0, 0.08)
+	tr_sb.set_corner_radius_all(5)
+	tr_sb.content_margin_top = 4
+	tr_sb.content_margin_bottom = 4
+	var gr_sb: StyleBoxFlat = StyleBoxFlat.new()
+	gr_sb.bg_color = Color(accent.r, accent.g, accent.b, 0.52)
+	gr_sb.set_corner_radius_all(5)
+	var gr_hl: StyleBoxFlat = StyleBoxFlat.new()
+	gr_hl.bg_color = Color(accent.r, accent.g, accent.b, 0.85)
+	gr_hl.set_corner_radius_all(5)
+	hbar.add_theme_stylebox_override("scroll", tr_sb)
+	hbar.add_theme_stylebox_override("grabber", gr_sb)
+	hbar.add_theme_stylebox_override("grabber_highlight", gr_hl)
+	hbar.add_theme_stylebox_override("grabber_pressed", gr_hl)
 
 static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: int, dark: bool, pal: Dictionary) -> Dictionary:
 	var code_row: HBoxContainer = HBoxContainer.new()
 	code_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	code_row.add_theme_constant_override("separation", 8)
 
-	var gutter: RichTextLabel = RichTextLabel.new()
-	gutter.bbcode_enabled = true
-	gutter.fit_content = true
-	gutter.scroll_active = false
-	gutter.selection_enabled = false
-	gutter.context_menu_enabled = false
-	gutter.autowrap_mode = TextServer.AUTOWRAP_OFF
+	var mono_f: Font = ThemeManager.get_mono_font()
+	var mono_b: Font = ThemeManager.get_mono_bold_font()
+	var mono_i: Font = ThemeManager.get_mono_italic_font()
+
+	var gutter: Control = Control.new()
 	gutter.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	gutter.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	gutter.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	gutter.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	gutter.add_theme_font_size_override("normal_font_size", code_fs)
-	gutter.add_theme_font_size_override("mono_font_size", code_fs)
-	var muted_c: Color = pal["text_muted"]
-	gutter.add_theme_color_override("default_color", Color(muted_c.r, muted_c.g, muted_c.b, 0.68 if dark else 0.78))
 	_update_gutter_numbers(gutter, line_cnt, code_fs)
 	code_row.add_child(gutter)
 
@@ -531,21 +546,148 @@ static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: i
 	sep.color = Color(b_col.r, b_col.g, b_col.b, 0.55)
 	code_row.add_child(sep)
 
-	var code_scroll: ScrollContainer = ScrollContainer.new()
-	code_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	code_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	code_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	code_scroll.follow_focus = false
-	code_scroll.mouse_filter = Control.MOUSE_FILTER_PASS
-	code_row.add_child(code_scroll)
+	var code_clip: Control = Control.new()
+	code_clip.clip_contents = true
+	code_clip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	code_clip.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	code_clip.mouse_filter = Control.MOUSE_FILTER_PASS
+	code_row.add_child(code_clip)
 
 	var code_rtl: RichTextLabel = _make_rich_label(code_bb, code_fs)
 	code_rtl.autowrap_mode = TextServer.AUTOWRAP_OFF
-	code_rtl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	code_rtl.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	code_scroll.add_child(code_rtl)
+	code_rtl.scroll_active = false
+	code_rtl.fit_content = true
+	code_rtl.mouse_filter = Control.MOUSE_FILTER_PASS
+	if mono_f != null:
+		code_rtl.add_theme_font_override("normal_font", mono_f)
+		code_rtl.add_theme_font_override("mono_font", mono_f)
+	if mono_b != null:
+		code_rtl.add_theme_font_override("bold_font", mono_b)
+		code_rtl.add_theme_font_override("bold_italics_font", mono_b)
+	if mono_i != null:
+		code_rtl.add_theme_font_override("italics_font", mono_i)
+	code_rtl.add_theme_font_size_override("normal_font_size", code_fs)
+	code_rtl.add_theme_font_size_override("bold_font_size", code_fs)
+	code_rtl.add_theme_font_size_override("italics_font_size", code_fs)
+	code_rtl.add_theme_font_size_override("bold_italics_font_size", code_fs)
+	code_rtl.add_theme_font_size_override("mono_font_size", code_fs)
+	code_rtl.add_theme_constant_override("line_separation", 2)
+	code_clip.add_child(code_rtl)
 
-	return {"root": code_row, "gutter": gutter, "code_rtl": code_rtl, "code_scroll": code_scroll, "code_fs": code_fs}
+	var muted_c: Color = pal["text_muted"]
+	var gutter_col: Color = Color(muted_c.r, muted_c.g, muted_c.b, 0.70 if dark else 0.80)
+	gutter.draw.connect(func():
+		if not is_instance_valid(code_rtl):
+			return
+		var df: Font = mono_f if mono_f != null else gutter.get_theme_default_font()
+		if df == null:
+			return
+		var lc: int = maxi(1, code_rtl.get_line_count())
+		var asc: float = df.get_ascent(code_fs)
+		var fh: float = df.get_height(code_fs)
+		var total_h: float = float(code_rtl.get_content_height())
+		var draw_w: float = maxf(10.0, gutter.size.x - 4.0)
+		for li in range(lc):
+			var ly: float = code_rtl.get_line_offset(li)
+			var next_y: float = code_rtl.get_line_offset(li + 1) if (li + 1 < lc) else total_h
+			var lh: float = maxf(fh, next_y - ly - 2.0)
+			var base_y: float = ly + maxf(0.0, (lh - fh) * 0.5) + asc
+			gutter.draw_string(df, Vector2(0.0, base_y), str(li + 1), HORIZONTAL_ALIGNMENT_RIGHT, draw_w, code_fs, gutter_col)
+	)
+
+	var hdr_hscroll: HScrollBar = HScrollBar.new()
+	hdr_hscroll.visible = false
+	hdr_hscroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr_hscroll.custom_minimum_size = Vector2(0, 12)
+	hdr_hscroll.step = 1.0
+	hdr_hscroll.focus_mode = Control.FOCUS_NONE
+	hdr_hscroll.mouse_filter = Control.MOUSE_FILTER_STOP
+	hdr_hscroll.tooltip_text = "Горизонтальная прокрутка кода (также можно двигать зажатой средней кнопкой мыши по коду)"
+	_style_code_hscrollbar(hdr_hscroll, pal, dark)
+
+	var hstate: Dictionary = {
+		"scroll_x": 0.0,
+		"max_x": 0.0,
+		"clip_w": 1.0,
+		"content_w": 1.0,
+		"syncing": false,
+		"block_open": true
+	}
+
+	var set_scroll_x_fn: Callable = func(nx: float):
+		if not is_instance_valid(code_rtl):
+			return
+		var mx: float = maxf(0.0, float(hstate.get("max_x", 0.0)))
+		var clamped_x: float = clampf(nx, 0.0, mx)
+		hstate["scroll_x"] = clamped_x
+		code_rtl.position = Vector2(-roundf(clamped_x), 0.0)
+		if is_instance_valid(hdr_hscroll):
+			hstate["syncing"] = true
+			hdr_hscroll.set_value_no_signal(clamped_x)
+			hstate["syncing"] = false
+
+	hdr_hscroll.value_changed.connect(func(v: float):
+		if bool(hstate.get("syncing", false)):
+			return
+		set_scroll_x_fn.call(v)
+	)
+
+	var sync_layout_fn: Callable = func():
+		if not is_instance_valid(code_clip) or not is_instance_valid(code_rtl):
+			return
+		var clip_w: float = maxf(1.0, code_clip.size.x)
+		var cw: float = maxf(clip_w, float(code_rtl.get_content_width()) + 16.0)
+		var ch: float = maxf(float(code_fs) + 8.0, float(code_rtl.get_content_height()) + 4.0)
+		code_rtl.size = Vector2(cw, ch)
+		if absf(code_clip.custom_minimum_size.y - ch) > 0.5:
+			code_clip.custom_minimum_size = Vector2(0.0, ch)
+		if is_instance_valid(gutter):
+			var lc_now: int = maxi(1, code_rtl.get_line_count())
+			var dig_now: int = maxi(2, str(lc_now).length())
+			var gw: float = float(dig_now) * float(code_fs) * 0.66 + 12.0
+			if absf(gutter.custom_minimum_size.x - gw) > 0.5 or absf(gutter.custom_minimum_size.y - ch) > 0.5:
+				gutter.custom_minimum_size = Vector2(gw, ch)
+			gutter.queue_redraw()
+		var max_x: float = maxf(0.0, cw - clip_w)
+		hstate["clip_w"] = clip_w
+		hstate["content_w"] = cw
+		hstate["max_x"] = max_x
+		var cur_x: float = clampf(float(hstate.get("scroll_x", 0.0)), 0.0, max_x)
+		hstate["scroll_x"] = cur_x
+		code_rtl.position = Vector2(-roundf(cur_x), 0.0)
+		if is_instance_valid(hdr_hscroll):
+			var need_bar: bool = (max_x > 2.0) and bool(hstate.get("block_open", true))
+			hdr_hscroll.visible = need_bar
+			hstate["syncing"] = true
+			hdr_hscroll.min_value = 0.0
+			hdr_hscroll.max_value = maxf(1.0, cw)
+			hdr_hscroll.page = clampf(clip_w, 1.0, maxf(1.0, cw))
+			hdr_hscroll.set_value_no_signal(cur_x)
+			hstate["syncing"] = false
+
+	code_clip.resized.connect(sync_layout_fn)
+	code_rtl.resized.connect(sync_layout_fn)
+	code_rtl.finished.connect(func(): sync_layout_fn.call_deferred())
+	sync_layout_fn.call_deferred()
+
+	var hpan_meta: Dictionary = {
+		"hscroll_state": hstate,
+		"set_scroll_x_fn": set_scroll_x_fn
+	}
+	code_clip.set_meta("_mw_code_hpan", hpan_meta)
+	code_rtl.set_meta("_mw_code_hpan", hpan_meta)
+
+	return {
+		"root": code_row,
+		"gutter": gutter,
+		"code_rtl": code_rtl,
+		"code_clip": code_clip,
+		"hdr_hscroll": hdr_hscroll,
+		"hscroll_state": hstate,
+		"set_scroll_x_fn": set_scroll_x_fn,
+		"sync_layout_fn": sync_layout_fn,
+		"code_fs": code_fs
+	}
 
 static func _create_code_block_panel(code_text: String, lang: String, font_size: int, on_copy_text: Callable, linkify_text: bool = false) -> PanelContainer:
 	var pal: Dictionary = ThemeManager.get_palette()
@@ -571,6 +713,10 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 	var lang_title: String = lang.to_upper() if lang != "" else "CODE"
 	var line_cnt: int = maxi(1, code_text.split("\n").size())
 	var hdr_fs: int = maxi(13, int(roundf(float(font_size) * 0.84)))
+
+	var hdr_wrap: VBoxContainer = VBoxContainer.new()
+	hdr_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr_wrap.add_theme_constant_override("separation", 4)
 
 	var hdr: HBoxContainer = HBoxContainer.new()
 	hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -613,13 +759,17 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 					copy_btn.text = "📋 Копировать"
 	copy_btn.pressed.connect(do_copy)
 	hdr.add_child(copy_btn)
-	box.add_child(hdr)
+	hdr_wrap.add_child(hdr)
+	box.add_child(hdr_wrap)
 
 	var body_wrap: VBoxContainer = VBoxContainer.new()
 	body_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body_wrap.add_theme_constant_override("separation", 6)
 	box.add_child(body_wrap)
 
+	var cv_hstate: Variant = null
+	var cv_set_x: Callable = Callable()
+	var cv_sync_fn: Callable = Callable()
 	if linkify_text:
 		var body_bb: String = CommonStyle.linkify_user_bbcode(code_text)
 		var code_rtl: RichTextLabel = _make_rich_label(body_bb, maxi(12, font_size - 1))
@@ -630,12 +780,21 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 		var code_bb: String = "[code]" + CommonStyle.highlight_code_bbcode(code_text, lang) + "[/code]"
 		var cv: Dictionary = _build_numbered_code_view(code_bb, line_cnt, code_fs, dark, pal)
 		body_wrap.add_child(cv["root"] as Control)
+		var hdr_hscroll: HScrollBar = cv["hdr_hscroll"] as HScrollBar
+		hdr_wrap.add_child(hdr_hscroll)
+		cv_hstate = cv["hscroll_state"]
+		cv_set_x = cv["set_scroll_x_fn"] as Callable
+		cv_sync_fn = cv["sync_layout_fn"] as Callable
 
 	var st_box: Dictionary = {"open": true}
 	var do_toggle: Callable = func():
 		var next_open: bool = not bool(st_box.get("open", true))
 		st_box["open"] = next_open
 		body_wrap.visible = next_open
+		if cv_hstate is Dictionary:
+			(cv_hstate as Dictionary)["block_open"] = next_open
+		if cv_sync_fn.is_valid():
+			cv_sync_fn.call_deferred()
 		if is_instance_valid(toggle_btn):
 			toggle_btn.text = ("▼ %s · %d стр." % [lang_title, line_cnt]) if next_open else ("▶ %s · %d стр. (свёрнуто)" % [lang_title, line_cnt])
 	toggle_btn.pressed.connect(do_toggle)
@@ -647,14 +806,18 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 		)
 		body_wrap.add_child(bot_btn)
 
-	panel.set_meta("_mw_sticky_block", {
+	var sticky_meta: Dictionary = {
 		"title": "%s · %d стр." % [lang_title, line_cnt],
 		"kind": "code",
 		"is_expanded_fn": func() -> bool: return bool(st_box.get("open", true)),
 		"toggle_fn": do_toggle,
 		"copy_fn": do_copy,
-		"header_node": hdr
-	})
+		"header_node": hdr_wrap
+	}
+	if cv_hstate is Dictionary and cv_set_x.is_valid():
+		sticky_meta["hscroll_state"] = cv_hstate
+		sticky_meta["set_scroll_x_fn"] = cv_set_x
+	panel.set_meta("_mw_sticky_block", sticky_meta)
 	return panel
 
 static func _make_rich_label(bbcode_text: String, font_size: int) -> RichTextLabel:
@@ -859,23 +1022,18 @@ static func _find_first_visible_card(ui: Dictionary) -> Control:
 	return fallback_card
 
 static func notify_user_scroll(ui: Dictionary, scrolled_up: bool = false) -> void:
-	# Мгновенно отменяем начальную автопрокрутку при любом ручном скролле колесом, свайпом или ползунком
+	# Мгновенно отменяем начальную автопрокрутку при ручном скролле вверх
 	ui["_initial_snap_until_ms"] = 0
 	var next_gen: int = int(ui.get("_smart_scroll_gen", 0)) + 1
 	ui["_smart_scroll_gen"] = next_gen
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
 	if sc != null and is_instance_valid(sc):
 		sc.set_meta("_mw_scroll_gen", next_gen)
-	ui["_user_scrolling_until_ms"] = Time.get_ticks_msec() + 320
+	ui["_user_scrolling_until_ms"] = Time.get_ticks_msec() + (380 if scrolled_up else 180)
 	if ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
 		var lst: Dictionary = ui["_live_stream_state"] as Dictionary
 		if scrolled_up:
 			lst["auto_scroll"] = false
-		elif sc != null and is_instance_valid(sc):
-			var dist_b: float = maxf(0.0, get_max_scroll(sc) - float(sc.scroll_vertical))
-			var last_pv: int = int(lst.get("last_pinned_v", -1))
-			if dist_b > 28.0 or (last_pv >= 0 and sc.scroll_vertical < last_pv - 2):
-				lst["auto_scroll"] = false
 
 static func capture_visible_scroll_anchor(ui: Dictionary) -> Dictionary:
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
@@ -956,23 +1114,26 @@ static func _ensure_sort_children_hook(ui: Dictionary) -> void:
 			var mb: InputEventMouseButton = ev as InputEventMouseButton
 			if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 				NarrativeManager.notify_user_scroll(ui, true)
-			elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN or mb.pressed:
+			elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 				NarrativeManager.notify_user_scroll(ui, false)
 		elif ev is InputEventScreenDrag:
 			var sd: InputEventScreenDrag = ev as InputEventScreenDrag
-			NarrativeManager.notify_user_scroll(ui, sd.relative.y > 1.0)
+			if (OS.has_feature("android") or OS.has_feature("ios")) or sd.device != -1:
+				NarrativeManager.notify_user_scroll(ui, sd.relative.y > 1.0)
 		elif ev is InputEventPanGesture:
 			var pg: InputEventPanGesture = ev as InputEventPanGesture
 			NarrativeManager.notify_user_scroll(ui, pg.delta.y < -0.05)
-		elif ev is InputEventScreenTouch:
-			NarrativeManager.notify_user_scroll(ui, false)
 	)
 	if ui.has("feed_vscrollbar") and ui["feed_vscrollbar"] is VScrollBar:
 		var fvb: VScrollBar = ui["feed_vscrollbar"] as VScrollBar
-		fvb.scrolling.connect(func(): NarrativeManager.notify_user_scroll(ui))
+		fvb.scrolling.connect(func():
+			var dist_f: float = maxf(0.0, NarrativeManager.get_max_scroll(sc) - float(sc.scroll_vertical))
+			NarrativeManager.notify_user_scroll(ui, dist_f > 28.0)
+		)
 		fvb.gui_input.connect(func(ev: InputEvent):
 			if ev is InputEventMouseButton or ev is InputEventScreenTouch or ev is InputEventScreenDrag:
-				NarrativeManager.notify_user_scroll(ui)
+				var dist_fg: float = maxf(0.0, NarrativeManager.get_max_scroll(sc) - float(sc.scroll_vertical))
+				NarrativeManager.notify_user_scroll(ui, dist_fg > 28.0)
 		)
 
 static func _on_messages_list_sorted(ui: Dictionary) -> void:
@@ -1824,6 +1985,47 @@ static func _populate_mcp_trace_details(details: VBoxContainer, mc: Dictionary, 
 	var is_err: bool = bool(mc.get("is_error", false))
 	var is_running: bool = bool(mc.get("running", false))
 	var err_c: Color = Color("#f87171") if dark else Color("#dc2626")
+	var diff_str: String = str(mc.get("diff", "")).strip_edges()
+	if diff_str != "":
+		var diff_hdr_row: HBoxContainer = HBoxContainer.new()
+		diff_hdr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		diff_hdr_row.add_theme_constant_override("separation", 6)
+		var rel_p: String = str(mc.get("rel_path", "")).strip_edges()
+		var enc_p: String = str(mc.get("encoding", "")).strip_edges()
+		var ds_p: String = str(mc.get("diff_stats", "")).strip_edges()
+		var diff_lbl: Label = Label.new()
+		var meta_parts: Array[String] = []
+		if rel_p != "":
+			meta_parts.append(rel_p)
+		if ds_p != "":
+			meta_parts.append(ds_p)
+		if enc_p != "":
+			meta_parts.append(enc_p)
+		diff_lbl.text = "📝 Изменения в файле" + ((" · " + " · ".join(meta_parts)) if not meta_parts.is_empty() else "")
+		diff_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		diff_lbl.clip_text = true
+		diff_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		diff_lbl.add_theme_color_override("font_color", pal["accent"])
+		diff_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.86))))
+		diff_hdr_row.add_child(diff_lbl)
+		var abs_fp: String = str(mc.get("file_path", "")).strip_edges()
+		if abs_fp != "":
+			var open_f_btn: Button = Button.new()
+			open_f_btn.text = "📄 Открыть"
+			open_f_btn.focus_mode = Control.FOCUS_NONE
+			open_f_btn.add_theme_font_size_override("font_size", maxi(12, int(roundf(float(font_size) * 0.80))))
+			_apply_compact_action_btn_style(open_f_btn, pal, 8, 2)
+			open_f_btn.pressed.connect(func(): OS.shell_open(abs_fp))
+			diff_hdr_row.add_child(open_f_btn)
+			var open_dir_btn: Button = Button.new()
+			open_dir_btn.text = "🗂 В папке"
+			open_dir_btn.focus_mode = Control.FOCUS_NONE
+			open_dir_btn.add_theme_font_size_override("font_size", maxi(12, int(roundf(float(font_size) * 0.80))))
+			_apply_compact_action_btn_style(open_dir_btn, pal, 8, 2)
+			open_dir_btn.pressed.connect(func(): FileAttachmentManager.open_containing_folder(abs_fp))
+			diff_hdr_row.add_child(open_dir_btn)
+		details.add_child(diff_hdr_row)
+		details.add_child(_create_code_block_panel(diff_str, "diff", maxi(13, int(roundf(float(font_size) * 0.90))), on_copy_text))
 	var args_var: Variant = mc.get("arguments", {})
 	var req_str: String = JSON.stringify(args_var, "  ") if (args_var is Dictionary or args_var is Array) else str(args_var)
 	if req_str.strip_edges() == "":
@@ -1884,6 +2086,13 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 
 	var time_part: String = "" if is_running else ((" · %d мс" % elapsed_ms) if elapsed_ms > 0 else "")
 	var status_part: String = "⏳ Выполняется..." if is_running else ("⚠️ Ошибка" if is_err else "✓ OK")
+	var rel_p_hdr: String = str(mc.get("rel_path", "")).strip_edges()
+	var diff_st_hdr: String = str(mc.get("diff_stats", "")).strip_edges()
+	var extra_part: String = ""
+	if rel_p_hdr != "":
+		extra_part += " (" + rel_p_hdr + ")"
+	if diff_st_hdr != "":
+		extra_part += " · " + diff_st_hdr
 	var hdr_btn: Button = Button.new()
 	hdr_btn.flat = true
 	hdr_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -1893,7 +2102,7 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	hdr_btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.86))))
 	hdr_btn.add_theme_color_override("font_color", run_c if is_running else (err_c if is_err else ok_c))
 	hdr_btn.add_theme_color_override("font_hover_color", accent_c)
-	hdr_btn.text = "%s 🧩 MCP · %s → %s · %s%s" % ["▼" if is_open else "▶", srv_name, tool_name, status_part, time_part]
+	hdr_btn.text = "%s 🧩 MCP · %s → %s%s · %s%s" % ["▼" if is_open else "▶", srv_name, tool_name, extra_part, status_part, time_part]
 	vbox.add_child(hdr_btn)
 
 	var details: VBoxContainer = VBoxContainer.new()
@@ -1910,12 +2119,12 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 				if details.visible:
 					CommonStyle.animate_collapsible(details, false)
 					mc["expanded"] = false
-					hdr_btn.text = "▶ 🧩 MCP · %s → %s · %s%s" % [srv_name, tool_name, status_part, time_part]
+					hdr_btn.text = "▶ 🧩 MCP · %s → %s%s · %s%s" % [srv_name, tool_name, extra_part, status_part, time_part]
 			)
 			details.add_child(bot_t_btn)
 		CommonStyle.animate_collapsible(details, next_open)
 		mc["expanded"] = next_open
-		hdr_btn.text = "%s 🧩 MCP · %s → %s · %s%s" % ["▼" if next_open else "▶", srv_name, tool_name, status_part, time_part]
+		hdr_btn.text = "%s 🧩 MCP · %s → %s%s · %s%s" % ["▼" if next_open else "▶", srv_name, tool_name, extra_part, status_part, time_part]
 
 	if is_open:
 		_populate_mcp_trace_details(details, mc, font_size, on_copy_text)
@@ -2218,6 +2427,10 @@ static func _create_live_code_panel(lang: String, font_size: int) -> Dictionary:
 
 	var lang_title: String = lang.to_upper() if lang != "" else "CODE"
 	var hdr_fs: int = maxi(13, int(roundf(float(font_size) * 0.84)))
+	var hdr_wrap: VBoxContainer = VBoxContainer.new()
+	hdr_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr_wrap.add_theme_constant_override("separation", 4)
+
 	var hdr: HBoxContainer = HBoxContainer.new()
 	hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_theme_constant_override("separation", 8)
@@ -2244,7 +2457,8 @@ static func _create_live_code_panel(lang: String, font_size: int) -> Dictionary:
 	_apply_compact_action_btn_style(copy_btn, pal, 8, 3)
 	copy_btn.visible = false
 	hdr.add_child(copy_btn)
-	box.add_child(hdr)
+	hdr_wrap.add_child(hdr)
+	box.add_child(hdr_wrap)
 
 	var body_wrap: VBoxContainer = VBoxContainer.new()
 	body_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2254,7 +2468,12 @@ static func _create_live_code_panel(lang: String, font_size: int) -> Dictionary:
 	var code_fs: int = ThemeManager.get_code_font_size(font_size)
 	var cv: Dictionary = _build_numbered_code_view("", 1, code_fs, dark, pal)
 	var code_rtl: RichTextLabel = cv["code_rtl"] as RichTextLabel
-	var gutter: RichTextLabel = cv["gutter"] as RichTextLabel
+	var gutter: Control = cv["gutter"] as Control
+	var hdr_hscroll: HScrollBar = cv["hdr_hscroll"] as HScrollBar
+	var cv_hstate: Dictionary = cv["hscroll_state"] as Dictionary
+	var cv_set_x: Callable = cv["set_scroll_x_fn"] as Callable
+	var cv_sync_fn: Callable = cv["sync_layout_fn"] as Callable
+	hdr_wrap.add_child(hdr_hscroll)
 	body_wrap.add_child(cv["root"] as Control)
 
 	var st_live: Dictionary = {"open": true, "lines": 1}
@@ -2262,6 +2481,8 @@ static func _create_live_code_panel(lang: String, font_size: int) -> Dictionary:
 		var next_o: bool = not bool(st_live.get("open", true))
 		st_live["open"] = next_o
 		body_wrap.visible = next_o
+		cv_hstate["block_open"] = next_o
+		cv_sync_fn.call_deferred()
 		var lc: int = int(st_live.get("lines", 0))
 		var sfx: String = (" · %d стр." % lc) if lc > 0 else ""
 		if is_instance_valid(toggle_btn):
@@ -2274,12 +2495,15 @@ static func _create_live_code_panel(lang: String, font_size: int) -> Dictionary:
 		"is_expanded_fn": func() -> bool: return bool(st_live.get("open", true)),
 		"toggle_fn": toggle_live,
 		"copy_fn": Callable(),
-		"header_node": hdr
+		"header_node": hdr_wrap,
+		"hscroll_state": cv_hstate,
+		"set_scroll_x_fn": cv_set_x
 	})
 	return {
-		"panel": panel, "hdr": hdr, "toggle_btn": toggle_btn, "body_wrap": body_wrap,
+		"panel": panel, "hdr": hdr_wrap, "toggle_btn": toggle_btn, "body_wrap": body_wrap,
 		"code_rtl": code_rtl, "gutter": gutter, "code_fs": code_fs, "copy_btn": copy_btn, "lang": lang, "lang_title": lang_title,
-		"font_size": font_size, "st_live": st_live, "toggle_live": toggle_live
+		"font_size": font_size, "st_live": st_live, "toggle_live": toggle_live,
+		"hscroll_state": cv_hstate, "set_scroll_x_fn": cv_set_x, "sync_layout_fn": cv_sync_fn
 	}
 
 static func _finalize_live_code_panel(code_info: Dictionary, code_text: String, on_copy_text: Callable) -> void:
@@ -2291,9 +2515,12 @@ static func _finalize_live_code_panel(code_info: Dictionary, code_text: String, 
 	st_live["lines"] = line_cnt
 	if code_rtl != null and is_instance_valid(code_rtl):
 		code_rtl.text = "[code]" + CommonStyle.highlight_code_bbcode(code_text, lang) + "[/code]"
-	var gutter: RichTextLabel = code_info.get("gutter", null) as RichTextLabel
+	var gutter: Control = code_info.get("gutter", null) as Control
 	if gutter != null and is_instance_valid(gutter):
 		_update_gutter_numbers(gutter, line_cnt, int(code_info.get("code_fs", ThemeManager.get_code_font_size(int(code_info.get("font_size", 16))))))
+	var sync_f: Variant = code_info.get("sync_layout_fn", Callable())
+	if sync_f is Callable and (sync_f as Callable).is_valid():
+		(sync_f as Callable).call_deferred()
 	var toggle_btn: Button = code_info.get("toggle_btn", null) as Button
 	if toggle_btn != null and is_instance_valid(toggle_btn):
 		var is_o: bool = bool(st_live.get("open", true))
@@ -2326,14 +2553,18 @@ static func _finalize_live_code_panel(code_info: Dictionary, code_text: String, 
 		copy_btn.pressed.connect(do_copy)
 	var panel: PanelContainer = code_info.get("panel", null) as PanelContainer
 	if panel != null and is_instance_valid(panel):
-		panel.set_meta("_mw_sticky_block", {
+		var final_sm: Dictionary = {
 			"title": "%s · %d стр." % [lang_title, line_cnt],
 			"kind": "code",
 			"is_expanded_fn": func() -> bool: return bool(st_live.get("open", true)),
 			"toggle_fn": toggle_live,
 			"copy_fn": do_copy,
 			"header_node": code_info.get("hdr", null)
-		})
+		}
+		if code_info.has("hscroll_state") and code_info.has("set_scroll_x_fn"):
+			final_sm["hscroll_state"] = code_info["hscroll_state"]
+			final_sm["set_scroll_x_fn"] = code_info["set_scroll_x_fn"]
+		panel.set_meta("_mw_sticky_block", final_sm)
 
 static func _reset_live_stream_body(body_box: VBoxContainer, state: Dictionary) -> void:
 	for ch in body_box.get_children():
@@ -2807,19 +3038,14 @@ static func pin_live_stream_bottom_if_needed(ui: Dictionary) -> void:
 	var sc: ScrollContainer = ui["messages_scroll"] as ScrollContainer
 	if sc == null or not is_instance_valid(sc) or not sc.visible:
 		return
-	# Если пользователь сам прокрутил ленту вверх (колёсиком, пальцем или ползунком) — немедленно отпускаем скролл
-	var last_pv: int = int(st.get("last_pinned_v", -1))
-	if last_pv >= 0 and sc.scroll_vertical < last_pv - 3:
-		st["auto_scroll"] = false
-		return
 	var max_sc: float = get_max_scroll(sc)
 	if max_sc > float(sc.scroll_vertical) + 2.0:
 		var target_v: int = int(roundf(max_sc))
 		var diff_v: float = max_sc - float(sc.scroll_vertical)
-		if diff_v <= 24.0:
+		if diff_v <= 24.0 or diff_v >= 160.0:
 			sc.scroll_vertical = target_v
 		else:
-			sc.scroll_vertical = int(roundf(lerpf(float(sc.scroll_vertical), max_sc, 0.45)))
+			sc.scroll_vertical = int(roundf(lerpf(float(sc.scroll_vertical), max_sc, 0.55)))
 	st["last_pinned_v"] = sc.scroll_vertical
 
 static func update_live_stream_card(ui: Dictionary, raw_text: String, status_text: String, current_font_size: int, on_copy_text: Callable = Callable(), pre_cleaned: bool = false) -> void:
@@ -2858,15 +3084,13 @@ static func update_live_stream_card(ui: Dictionary, raw_text: String, status_tex
 		}
 		ui["_live_stream_state"] = state
 
-	# Проверяем позицию скролла ДО изменения высоты, чтобы не мешать пользователю читать выше
+	# Если пользователь сам докрутил обратно до низа — возобновляем автопрокрутку (но НЕ сбрасываем её из-за роста контента!)
 	if ui.has("messages_scroll"):
 		var sc_chk: ScrollContainer = ui["messages_scroll"] as ScrollContainer
 		if sc_chk != null and is_instance_valid(sc_chk) and sc_chk.visible:
 			var dist_b: float = maxf(0.0, get_max_scroll(sc_chk) - float(sc_chk.scroll_vertical))
 			var user_busy: bool = Time.get_ticks_msec() < int(ui.get("_user_scrolling_until_ms", 0))
-			if dist_b > 32.0:
-				state["auto_scroll"] = false
-			elif not user_busy and dist_b <= 18.0:
+			if not user_busy and dist_b <= 20.0:
 				state["auto_scroll"] = true
 
 	var w_lbl_v: Variant = state.get("wait_lbl", null)
@@ -3010,9 +3234,12 @@ static func update_live_stream_card(ui: Dictionary, raw_text: String, status_tex
 			var st_lv: Dictionary = c_info2.get("st_live", {}) as Dictionary
 			if live_lines != int(st_lv.get("lines", 1)):
 				st_lv["lines"] = live_lines
-				var g_rtl: RichTextLabel = c_info2.get("gutter", null) as RichTextLabel
-				if g_rtl != null and is_instance_valid(g_rtl):
-					_update_gutter_numbers(g_rtl, live_lines, int(c_info2.get("code_fs", ThemeManager.get_code_font_size(current_font_size))))
+				var g_ctrl: Control = c_info2.get("gutter", null) as Control
+				if g_ctrl != null and is_instance_valid(g_ctrl):
+					_update_gutter_numbers(g_ctrl, live_lines, int(c_info2.get("code_fs", ThemeManager.get_code_font_size(current_font_size))))
+			var sf_lv: Variant = c_info2.get("sync_layout_fn", Callable())
+			if sf_lv is Callable and (sf_lv as Callable).is_valid():
+				(sf_lv as Callable).call_deferred()
 			state["active_raw"] = tail
 	else:
 		var pending_fence: int = -1

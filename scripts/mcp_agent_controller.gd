@@ -23,8 +23,9 @@ var _on_stamp_latest: Callable
 var _active: bool = false
 var _paused: bool = false
 var _canceled_by_user: bool = false
+var max_steps_limit: int = 0
 var _step: int = 0
-var _step_budget: int = MAX_STEPS
+var _step_budget: int = 0
 var _messages: Array = []
 var _traces: Array = []
 var _pending_narrative: String = ""
@@ -206,11 +207,16 @@ func style_banner() -> void:
 		_cancel_btn.add_theme_color_override("font_color", rc)
 		_cancel_btn.add_theme_color_override("font_hover_color", rc)
 
+func set_max_steps_limit(limit: int) -> void:
+	max_steps_limit = maxi(0, limit)
+	if not _active and not _paused:
+		_step_budget = max_steps_limit
+
 func clear_paused_state() -> void:
 	_paused = false
 	_active = false
 	_step = 0
-	_step_budget = MAX_STEPS
+	_step_budget = max_steps_limit
 	_messages.clear()
 	_traces.clear()
 	_pending_narrative = ""
@@ -249,7 +255,8 @@ func _on_continue_pressed() -> void:
 	var saved_calls: Array[Dictionary] = _pending_calls.duplicate(true)
 	_paused = false
 	_active = true
-	_step_budget = _step + MAX_STEPS
+	var extra_steps: int = max_steps_limit if max_steps_limit > 0 else MAX_STEPS
+	_step_budget = _step + extra_steps
 	_pending_narrative = ""
 	_pending_calls.clear()
 	if _banner != null:
@@ -291,7 +298,7 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 	_paused = false
 	_canceled_by_user = false
 	_step = 0
-	_step_budget = MAX_STEPS
+	_step_budget = max_steps_limit
 	_traces.clear()
 	_pending_narrative = ""
 	_pending_calls.clear()
@@ -366,7 +373,9 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 		if not tool_prompts.is_empty():
 			tool_prompts.append(ToolResultProcessor.build_system_prompt())
 
-	var sys_prompt: String = "Ты — толковый AI-ассистент. Отвечай на языке пользователя, используй Markdown и блоки кода с указанием языка.\n\n" + FileAttachmentManager.AI_FILE_GEN_PROMPT_HINT + "\n\n" + "\n\n".join(tool_prompts)
+	var is_proj_mode_now: bool = is_chat_mode and project_manager != null and project_manager.is_active
+	var file_gen_hint: String = ("В режиме проекта создавай и изменяй файлы прямо в проекте через project_write_file / project_edit_file (блоки file:path также сохраняются непосредственно в папку проекта, НЕ в generated_files).") if is_proj_mode_now else FileAttachmentManager.AI_FILE_GEN_PROMPT_HINT
+	var sys_prompt: String = "Ты — толковый AI-ассистент. Отвечай на языке пользователя, используй Markdown и блоки кода с указанием языка.\n\n" + file_gen_hint + "\n\n" + "\n\n".join(tool_prompts)
 	_messages.append({"role": "system", "content": sys_prompt})
 
 	if use_temp_context:
@@ -467,14 +476,24 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			if p_out == "":
 				p_out = "(пустой ответ)"
 			var p_fmt: Dictionary = result_processor.format_tool_output(prj_srv_label, tool_name, p_out, p_err, extract_dict)
+			var p_diff: String = str(p_res.get("diff", ""))
+			var p_diff_stats: String = str(p_res.get("diff_stats", ""))
+			var p_file_path: String = str(p_res.get("file_path", ""))
+			var p_rel_path: String = str(p_res.get("rel_path", ""))
+			var p_encoding: String = str(p_res.get("encoding", ""))
 			_traces.append({
 				"server_name": prj_srv_label,
 				"tool_name": tool_name,
 				"arguments": args_dict.duplicate(true),
 				"output": str(p_fmt.get("trace_text", "")),
+				"diff": p_diff,
+				"diff_stats": p_diff_stats,
+				"file_path": p_file_path,
+				"rel_path": p_rel_path,
+				"encoding": p_encoding,
 				"is_error": p_err,
 				"elapsed_ms": p_dt,
-				"expanded": false
+				"expanded": (p_diff != "")
 			})
 			_sync_live_traces()
 			results_blocks.append(str(p_fmt.get("agent_text", "")))
@@ -712,7 +731,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 	var err_hint: String = " Часть вызовов завершилась ошибкой — проверь точную схему параметров инструмента (типы, enum, имена полей) перед повторным вызовом." if had_errors else ""
 	_messages.append({
 		"role": "user",
-		"content": "[MCP_TOOL_RESULTS]\n" + "\n\n".join(results_blocks) + "\n\nИспользуй эти реальные данные." + err_hint + " Дай пользователю итоговый ответ в Markdown (или вызови следующий инструмент, если необходимо)."
+		"content": "[MCP_TOOL_RESULTS]\n" + "\n\n".join(results_blocks) + "\n\nИспользуй эти реальные данные." + err_hint + " Продолжай выполнять задачу автономно до полного завершения (вызывай следующие инструменты без остановки, пока все необходимые шаги не будут сделаны). Остановись и дай итоговый ответ в Markdown только когда задача полностью выполнена, требуются вводные от пользователя или возникла непреодолимая сложность."
 	})
 	var next_status: String = "🤖 Формирую ответ по данным инструментов (шаг %d)..." % _step
 	ui["live_status_label"].text = next_status
@@ -818,7 +837,7 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 
 	var calls: Array[Dictionary] = mcp_manager.extract_mcp_calls(narrative)
 	if not calls.is_empty():
-		if _step < _step_budget:
+		if _step_budget <= 0 or _step < _step_budget:
 			_execute_calls(narrative, calls)
 			return
 		# Лимит шагов: пауза с кнопками «Продолжить» и «Отменить»
@@ -885,7 +904,8 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		"prompt_tokens": total_in,
 		"agent_steps": _acc_steps
 	}
-	var gen_res: Dictionary = FileAttachmentManager.extract_and_save_generated_files(clean_answer)
+	var target_proj_dir: String = project_manager.active_project_dir if (project_manager != null and project_manager.is_active) else ""
+	var gen_res: Dictionary = FileAttachmentManager.extract_and_save_generated_files(clean_answer, target_proj_dir)
 	var final_answer_txt: String = str(gen_res.get("cleaned_text", clean_answer))
 	var gen_files_arr: Array = gen_res.get("files", []) if gen_res.get("files", []) is Array else []
 	var saved_u_atts: Array = FileAttachmentManager.strip_heavy_fields_for_history(_user_attachments)

@@ -6,6 +6,7 @@ const REQUEST_TIMEOUT_SEC: float = 25.0
 const MAX_RESPONSE_BYTES: int = 4194304
 const MAX_MD_BYTES: int = 262144
 
+var global_enabled: bool = true
 var servers: Array[Dictionary] = []
 var _sessions: Dictionary = {}
 var _proto_versions: Dictionary = {}
@@ -15,6 +16,7 @@ func _init() -> void:
 
 func load_servers() -> void:
 	servers.clear()
+	global_enabled = true
 	if not FileAccess.file_exists(CONFIG_PATH):
 		return
 	var f: FileAccess = FileAccess.open(CONFIG_PATH, FileAccess.READ)
@@ -26,13 +28,46 @@ func load_servers() -> void:
 		for item_var in (parsed as Array):
 			if item_var is Dictionary:
 				servers.append(_normalize_server(item_var as Dictionary))
+	elif parsed is Dictionary:
+		var pd: Dictionary = parsed as Dictionary
+		global_enabled = bool(pd.get("global_enabled", true))
+		var arr_v: Variant = pd.get("servers", [])
+		if arr_v is Array:
+			for item_var in (arr_v as Array):
+				if item_var is Dictionary:
+					servers.append(_normalize_server(item_var as Dictionary))
 
 func save_servers() -> void:
 	var f: FileAccess = FileAccess.open(CONFIG_PATH, FileAccess.WRITE)
 	if f == null:
 		return
-	f.store_string(JSON.stringify(servers, "\t"))
+	var payload: Dictionary = {"global_enabled": global_enabled, "servers": servers}
+	f.store_string(JSON.stringify(payload, "\t"))
 	f.close()
+
+func set_global_enabled(v: bool) -> void:
+	global_enabled = v
+	save_servers()
+
+func set_server_enabled(server_id: String, v: bool) -> void:
+	for s in servers:
+		if str(s.get("id", "")) == server_id:
+			s["enabled"] = v
+			save_servers()
+			return
+
+func get_servers_summary() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for s in servers:
+		var tv: Variant = s.get("tools", [])
+		var t_cnt: int = (tv as Array).size() if tv is Array else 0
+		out.append({
+			"id": str(s.get("id", "")),
+			"name": str(s.get("name", "MCP")),
+			"enabled": bool(s.get("enabled", false)),
+			"tools_count": t_cnt
+		})
+	return out
 
 func _normalize_server(d: Dictionary) -> Dictionary:
 	var raw_tools: Variant = d.get("tools", [])
@@ -212,6 +247,8 @@ func has_active_tools() -> bool:
 	return get_active_count() > 0
 
 func get_active_count() -> int:
+	if not global_enabled:
+		return 0
 	var count: int = 0
 	for s in servers:
 		if not bool(s.get("enabled", false)):
@@ -224,6 +261,8 @@ func get_active_count() -> int:
 	return count
 
 func find_server_for_call(server_id: String, tool_name: String) -> Dictionary:
+	if not global_enabled:
+		return {}
 	if server_id != "":
 		var exact: Dictionary = get_server(server_id)
 		if not exact.is_empty() and bool(exact.get("enabled", false)):
@@ -317,6 +356,8 @@ func _summarize_tool_params(tool: Dictionary) -> String:
 	return "; ".join(parts)
 
 func build_agent_system_prompt() -> String:
+	if not global_enabled:
+		return ""
 	var active: Array[Dictionary] = []
 	for s in servers:
 		if not bool(s.get("enabled", false)):
@@ -332,8 +373,8 @@ func build_agent_system_prompt() -> String:
 	var bt: String = String.chr(96)
 	var fence: String = bt + bt + bt
 	var lines: Array[String] = [
-		"РЕЖИМ MCP-АГЕНТА:",
-		"У пользователя подключены внешние MCP-сервисы. Если запрос пользователя требует данных или действий из подключённого сервиса, НЕ выдумывай ответ — вызови нужный инструмент.",
+		"=== ВНЕШНИЕ MCP-СЕРВЕРЫ (относятся ТОЛЬКО к вызовам соответствующих MCP-инструментов, НЕ к AGENTS.md проекта) ===",
+		"У пользователя подключены внешние MCP-сервисы. Если запрос пользователя требует данных или действий из подключённого сервиса, НЕ выдумывай ответ — вызови нужный инструмент. НЕ путай инструкции внешних MCP-серверов с файлом AGENTS.md проекта и его стандартным шаблоном.",
 		"Если обычный вопрос не связан с MCP-сервисами, отвечай напрямую без вызова инструментов.",
 		"СТРОГО соблюдай имена параметров, типы данных и допустимые значения (enum) из описания каждого инструмента. Не выдумывай вложенные объекты сортировки/фильтров, если в схеме указана строка или другой тип.",
 		"",
@@ -411,8 +452,63 @@ static func normalize_json_numbers(val: Variant) -> Variant:
 		return out_a
 	return val
 
+func _try_parse_call_json_variant(raw_json: String) -> Variant:
+	var s: String = raw_json.strip_edges()
+	if s == "":
+		return null
+	var parsed: Variant = JSON.parse_string(s)
+	if parsed != null:
+		return parsed
+	# Исправляем висячие запятые перед } или ] и случайные переносы строк
+	var re_trail: RegEx = RegEx.create_from_string(",\\s*([\\}\\]])")
+	var fixed: String = re_trail.sub(s, "$1", true)
+	parsed = JSON.parse_string(fixed)
+	if parsed != null:
+		return parsed
+	# Если внутри одного блока несколько JSON-объектов подряд (по строкам)
+	var multi: Array = []
+	var pos: int = 0
+	var flen: int = fixed.length()
+	while pos < flen:
+		var obj_s: int = fixed.find("{", pos)
+		if obj_s == -1:
+			break
+		var depth: int = 0
+		var in_str: bool = false
+		var esc: bool = false
+		var obj_e: int = -1
+		for idx in range(obj_s, flen):
+			var ch: String = fixed.substr(idx, 1)
+			if in_str:
+				if esc:
+					esc = false
+				elif ch == "\\":
+					esc = true
+				elif ch == "\"":
+					in_str = false
+			else:
+				if ch == "\"":
+					in_str = true
+				elif ch == "{":
+					depth += 1
+				elif ch == "}":
+					depth -= 1
+					if depth == 0:
+						obj_e = idx + 1
+						break
+		if obj_e > obj_s:
+			var one: Variant = JSON.parse_string(fixed.substr(obj_s, obj_e - obj_s))
+			if one is Dictionary:
+				multi.append(one)
+			pos = obj_e
+		else:
+			break
+	if not multi.is_empty():
+		return multi
+	return null
+
 func _append_parsed_call_json(raw_json: String, kind: String, calls: Array[Dictionary]) -> void:
-	var parsed: Variant = JSON.parse_string(raw_json)
+	var parsed: Variant = _try_parse_call_json_variant(raw_json)
 	var items: Array = []
 	if parsed is Array:
 		items = parsed as Array
@@ -425,10 +521,14 @@ func _append_parsed_call_json(raw_json: String, kind: String, calls: Array[Dicti
 		var t_name: String = str(item.get("tool", item.get("endpoint", item.get("name", "")))).strip_edges()
 		if t_name == "":
 			continue
-		var sid: String = str(item.get("serverId", item.get("server_id", item.get("serverld", item.get("apiId", item.get("api_id", "")))))).strip_edges()
+		var sid: String = str(item.get("serverId", item.get("server", item.get("server_id", item.get("serverld", item.get("apiId", item.get("api_id", ""))))))) .strip_edges()
 		if kind == "api_call" and sid != "" and not sid.begins_with("api:"):
 			sid = "api:" + sid
-		var args_var: Variant = item.get("arguments", item.get("args", item.get("params", {})))
+		var args_var: Variant = item.get("arguments", item.get("args", item.get("params", item.get("parameters", {}))))
+		if args_var is String:
+			var parsed_as: Variant = JSON.parse_string(str(args_var))
+			if parsed_as is Dictionary:
+				args_var = parsed_as
 		var norm_args: Variant = normalize_json_numbers(args_var) if args_var is Dictionary else {}
 		var args: Dictionary = norm_args if norm_args is Dictionary else {}
 		var extract_var: Variant = item.get("extract", item.get("filter", item.get("query", {})))
@@ -491,30 +591,41 @@ func _find_unfenced_call_ranges(text: String) -> Array[Dictionary]:
 
 func extract_mcp_calls(text: String) -> Array[Dictionary]:
 	var calls: Array[Dictionary] = []
-	var re: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60(mcp_call|api_call)\\s*([\\s\\S]*?)\\x60\\x60\\x60")
-	var matches: Array[RegExMatch] = re.search_all(text)
-	for m in matches:
+	# 1) Fenced ```mcp_call / ```api_call / ```tool_call
+	var re_fence: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60[ \\t]*(mcp_call|api_call|tool_call)\\b[^\\n]*\\n([\\s\\S]*?)\\x60\\x60\\x60")
+	for m in re_fence.search_all(text):
 		var kind: String = m.get_string(1).to_lower()
 		var raw_json: String = m.get_string(2).strip_edges()
-		if raw_json == "":
-			continue
-		_append_parsed_call_json(raw_json, kind, calls)
-	if calls.is_empty():
-		var without_fenced: String = re.sub(text, "", true)
-		var unfenced: Array[Dictionary] = _find_unfenced_call_ranges(without_fenced)
-		for r in unfenced:
-			_append_parsed_call_json(str(r.get("json", "")), str(r.get("kind", "mcp_call")), calls)
+		if raw_json != "":
+			_append_parsed_call_json(raw_json, kind, calls)
+	var rest: String = re_fence.sub(text, "", true)
+	# 2) XML <mcp_call>...</mcp_call>, <api_call>...</api_call>, <tool_call>...</tool_call>
+	var re_xml: RegEx = RegEx.create_from_string("(?is)<(mcp_call|api_call|tool_call)(?:\\s[^>]*)?>([\\s\\S]*?)</\\1>")
+	for mx in re_xml.search_all(rest):
+		var kind_x: String = mx.get_string(1).to_lower()
+		var raw_x: String = mx.get_string(2).strip_edges()
+		if raw_x != "":
+			_append_parsed_call_json(raw_x, kind_x, calls)
+	rest = re_xml.sub(rest, "", true)
+	# 3) Unfenced fallback (mcp_call { ... })
+	var unfenced: Array[Dictionary] = _find_unfenced_call_ranges(rest)
+	for r in unfenced:
+		_append_parsed_call_json(str(r.get("json", "")), str(r.get("kind", "mcp_call")), calls)
 	return calls
 
 func strip_mcp_call_blocks(text: String) -> String:
-	var re: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60(?:mcp_call|api_call)\\s*[\\s\\S]*?\\x60\\x60\\x60")
-	var cleaned: String = re.sub(text, "", true)
+	var re_fence: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60[ \\t]*(?:mcp_call|api_call|tool_call)\\b[^\\n]*\\n[\\s\\S]*?\\x60\\x60\\x60")
+	var cleaned: String = re_fence.sub(text, "", true)
+	var re_xml: RegEx = RegEx.create_from_string("(?is)<(mcp_call|api_call|tool_call)(?:\\s[^>]*)?>[\\s\\S]*?</\\1>")
+	cleaned = re_xml.sub(cleaned, "", true)
 	var ranges: Array[Dictionary] = _find_unfenced_call_ranges(cleaned)
 	for i in range(ranges.size() - 1, -1, -1):
 		var r: Dictionary = ranges[i]
 		var st: int = int(r.get("start", 0))
 		var en: int = int(r.get("end", 0))
 		cleaned = cleaned.substr(0, st) + cleaned.substr(en)
+	var re_blanks: RegEx = RegEx.create_from_string("\\n{3,}")
+	cleaned = re_blanks.sub(cleaned, "\n\n", true)
 	return cleaned.strip_edges()
 
 static func format_learn_timestamp() -> String:

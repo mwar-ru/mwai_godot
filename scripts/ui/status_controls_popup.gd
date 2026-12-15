@@ -13,6 +13,9 @@ signal attach_file_requested
 signal clear_clipboard_cache_requested
 signal toggle_project_mode
 signal select_project_requested
+signal merge_project_agents_requested
+signal toggle_mcp_global
+signal toggle_mcp_server(server_id: String)
 signal closed
 
 var is_open: bool = false
@@ -36,6 +39,10 @@ var _btn_attach: Button = null
 var _btn_clip_cache: Button = null
 var _btn_project_mode: Button = null
 var _btn_project_select: Button = null
+var _btn_project_merge_agents: Button = null
+var _mcp_section_hdr: Label = null
+var _btn_mcp_global: Button = null
+var _mcp_servers_grid: GridContainer = null
 var _section_labels: Array[Label] = []
 
 func _ready() -> void:
@@ -147,14 +154,34 @@ func _build_ui() -> void:
 	g4.add_child(_btn_project_select)
 	_vbox.add_child(g4)
 
+	_btn_project_merge_agents = _make_item_btn("Слить AGENTS.md со стандартным", func():
+		close()
+		merge_project_agents_requested.emit()
+	)
+	_btn_project_merge_agents.visible = false
+	_vbox.add_child(_btn_project_merge_agents)
+
+	# Секция 5: Быстрое управление MCP-серверами
+	_mcp_section_hdr = _add_section_header("MCP-СЕРВЕРЫ")
+	_mcp_section_hdr.visible = false
+	_btn_mcp_global = _make_item_btn("MCP: Вкл", func():
+		toggle_mcp_global.emit()
+	)
+	_btn_mcp_global.visible = false
+	_vbox.add_child(_btn_mcp_global)
+	_mcp_servers_grid = _make_grid()
+	_mcp_servers_grid.visible = false
+	_vbox.add_child(_mcp_servers_grid)
+
 	apply_theme()
 
-func _add_section_header(title: String) -> void:
+func _add_section_header(title: String) -> Label:
 	var lbl: Label = Label.new()
 	lbl.text = title
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_section_labels.append(lbl)
 	_vbox.add_child(lbl)
+	return lbl
 
 func _make_grid() -> GridContainer:
 	var g: GridContainer = GridContainer.new()
@@ -194,7 +221,7 @@ func apply_theme() -> void:
 		lbl.add_theme_font_size_override("font_size", hdr_fs)
 		lbl.add_theme_color_override("font_color", pal["text_muted"])
 
-	for b in [_btn_fast, _btn_web, _btn_ctx, _btn_tmp, _btn_bulk_main, _btn_bulk_tmp, _btn_compress, _btn_find, _btn_attach, _btn_clip_cache, _btn_project_mode, _btn_project_select]:
+	for b in [_btn_fast, _btn_web, _btn_ctx, _btn_tmp, _btn_bulk_main, _btn_bulk_tmp, _btn_compress, _btn_find, _btn_attach, _btn_clip_cache, _btn_project_mode, _btn_project_select, _btn_project_merge_agents, _btn_mcp_global]:
 		if b != null:
 			b.add_theme_font_size_override("font_size", btn_fs)
 	_style_neutral_btn(_btn_compress, "compress")
@@ -203,6 +230,8 @@ func apply_theme() -> void:
 	_style_neutral_btn(_btn_clip_cache, "trash")
 	_style_neutral_btn(_btn_project_mode, "folder_code")
 	_style_neutral_btn(_btn_project_select, "folder_open")
+	_style_neutral_btn(_btn_project_merge_agents, "refresh")
+	_style_neutral_btn(_btn_mcp_global, "globe")
 
 func _style_neutral_btn(btn: Button, icon_name: String) -> void:
 	if btn == null:
@@ -332,6 +361,55 @@ func sync_state(state: Dictionary) -> void:
 		_btn_project_select.text = "Сменить папку проекта..." if proj_active else "Выбрать папку проекта..."
 		_btn_project_select.tooltip_text = "Открыть окно выбора папки проекта (/project_select)"
 		_style_neutral_btn(_btn_project_select, "folder_open")
+	if _btn_project_merge_agents != null:
+		_btn_project_merge_agents.visible = proj_active
+		_btn_project_merge_agents.disabled = is_gen
+		_btn_project_merge_agents.tooltip_text = "Запустить агента для аккуратного объединения AGENTS.md проекта со стандартным шаблоном (/project_agents merge)"
+		_style_neutral_btn(_btn_project_merge_agents, "refresh")
+
+	var mcp_list_v: Variant = state.get("mcp_servers", [])
+	var mcp_list: Array = mcp_list_v if mcp_list_v is Array else []
+	var has_mcp: bool = not mcp_list.is_empty()
+	var mcp_global_on: bool = bool(state.get("mcp_global_enabled", true))
+	if _mcp_section_hdr != null:
+		_mcp_section_hdr.visible = has_mcp
+	if _btn_mcp_global != null:
+		_btn_mcp_global.visible = has_mcp
+		if has_mcp:
+			var en_cnt: int = 0
+			for ms_v in mcp_list:
+				if ms_v is Dictionary and bool((ms_v as Dictionary).get("enabled", false)):
+					en_cnt += 1
+			_btn_mcp_global.disabled = is_gen
+			_btn_mcp_global.text = ("MCP-серверы: Вкл (%d из %d)" % [en_cnt, mcp_list.size()]) if mcp_global_on else ("MCP-серверы: Все отключены (нажмите для включения)")
+			_btn_mcp_global.tooltip_text = "Быстро отключить/включить все MCP-серверы без удаления настроек, чтобы не засорять контекст"
+			_style_colored_btn(_btn_mcp_global, "globe", green_c if en_cnt > 0 else accent, mcp_global_on)
+	if _mcp_servers_grid != null:
+		for ch in _mcp_servers_grid.get_children():
+			_mcp_servers_grid.remove_child(ch)
+			ch.queue_free()
+		_mcp_servers_grid.visible = has_mcp
+		if has_mcp:
+			var btn_fs_m: int = maxi(12, ThemeManager.last_font_size - 2)
+			for ms_v in mcp_list:
+				if not (ms_v is Dictionary):
+					continue
+				var ms: Dictionary = ms_v as Dictionary
+				var sid: String = str(ms.get("id", ""))
+				var sname: String = str(ms.get("name", "MCP"))
+				var sen: bool = bool(ms.get("enabled", false))
+				var s_tools: int = int(ms.get("tools_count", 0))
+				var sb_btn: Button = _make_item_btn(
+					("%s %s%s" % ["✓" if sen else "○", sname, (" (%d)" % s_tools) if s_tools > 0 else ""]),
+					func(): toggle_mcp_server.emit(sid)
+				)
+				sb_btn.disabled = is_gen
+				sb_btn.add_theme_font_size_override("font_size", btn_fs_m)
+				sb_btn.tooltip_text = "Включить или отключить MCP «%s» (состояние сохраняется между сессиями)" % sname
+				_style_colored_btn(sb_btn, "context_on" if sen else "context_off", green_c if mcp_global_on else pal["text_muted"], sen and mcp_global_on)
+				_mcp_servers_grid.add_child(sb_btn)
+	if is_open:
+		call_deferred("_position_panel")
 
 func toggle_above(anchor: Control, state: Dictionary) -> void:
 	if is_open:

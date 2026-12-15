@@ -715,7 +715,10 @@ static func apply_accent_button_style(btn: Button, active: bool, radius: int = 8
 		btn.remove_theme_color_override("font_hover_color")
 
 static func _on_touch_gui_input(event: InputEvent, node: Variant) -> void:
-	if event.get_class() == "InputEventScreenDrag":
+	if event is InputEventScreenDrag:
+		var sd: InputEventScreenDrag = event as InputEventScreenDrag
+		if not (OS.has_feature("android") or OS.has_feature("ios")) and sd.device == -1:
+			return
 		var rel: Variant = event.get("relative")
 		if rel != null and rel is Vector2:
 			var dy: float = (rel as Vector2).y
