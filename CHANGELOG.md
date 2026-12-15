@@ -2,6 +2,22 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.7.4]
+### Fixed
+- **Light theme readability on `VendorsModal` metadata hint card** (`scripts/ui/vendors_modal.gd`):
+  - Explicitly styled the read-only YAML `TextEdit` (`read_only`/`normal` StyleBoxes, `font_readonly_color`/`font_color = pal["text"]`, monospace font), switched description text to high-contrast `pal["text"]`, and added explicit accent hover/pressed/focus colors on the collapsible toggle button.
+- **Project Mode edge cases for autonomous agents** (`scripts/project_mode_manager.gd`, `scripts/mcp_agent_controller.gd`, `scripts/main.gd`):
+  - Added `read_text_with_encoding()` with UTF-16 LE and UTF-8 BOM decoding, fixed `project_edit_file` failing on Windows `CRLF` files while preserving original line endings, fixed `project_search_text` returning empty results when targeting a single file (and skipped UTF-16 LE binary false positives), added tool/parameter name aliases, and refreshed the inline Project File Tree automatically after file changes.
+
+### Added
+- **Optional Auto-Context Compression** (`scripts/settings_drawer.gd`, `scripts/main.gd`, `scripts/mcp_agent_controller.gd`):
+  - Added an opt-in **Auto-Context Compression** toggle (disabled by default) in `SettingsDrawer` supporting threshold configuration in either **% of model context window** or **fixed token count**, persisted in `user://settings.json`.
+  - Triggers safely after turn completion (plain chat and multi-step agent runs) with anti-loop protection and preservation of the most recent exchange when ≥3 active turns exist, plus automatic mid-run compaction of older tool outputs inside `McpAgentController`.
+- **Built-in Desktop Git & GitHub Actions Integration** (`scripts/git_github_manager.gd`, `scripts/settings_drawer.gd`, `scripts/mcp_agent_controller.gd`, `scripts/main.gd`):
+  - Added `GitGithubManager` running Git asynchronously on a worker `Thread` with full support for both in-project `.git` and external `--git-dir` + `--work-tree` repositories (keeping `.git` outside working project folders).
+  - Stored GitHub PAT and Git configuration strictly in `user://git_github_config.json` (never in project repos or `.git/config`), passed PAT securely via per-command `-c http.extraHeader`, and redacted tokens from all outputs.
+  - Exposed 10 autonomous Project Mode tools (`git_status`, `git_diff`, `git_log`, `git_commit`, `git_push`, `git_branch`, `git_tag`, `git_init_or_sync_remote`, `github_actions_status`, `github_actions_logs` with 302-safe redirect fetching that strips `Authorization` before hitting Azure Blob Storage) plus Settings UI and a live connection test button.
+
 ## [0.7.3]
 ### Fixed
 - **Code block line-number alignment & non-hijacking header horizontal scroll** (`scripts/theme_manager.gd`, `scripts/narrative_manager.gd`, `scripts/ui/scroll_assist.gd`):

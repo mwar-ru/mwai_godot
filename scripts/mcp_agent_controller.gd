@@ -12,6 +12,7 @@ var custom_api_manager: CustomApiManager
 var web_search_manager: WebSearchManager
 var slash_manager: SlashCommandManager = null
 var project_manager: ProjectModeManager = null
+var git_manager: GitGithubManager = null
 
 var _on_rebuild: Callable
 var _on_toast: Callable
@@ -91,6 +92,9 @@ func set_slash_manager(p_slash: SlashCommandManager) -> void:
 
 func set_project_manager(p_mgr: ProjectModeManager) -> void:
 	project_manager = p_mgr
+
+func set_git_manager(g_mgr: GitGithubManager) -> void:
+	git_manager = g_mgr
 
 func is_active() -> bool:
 	return _active
@@ -349,6 +353,10 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 			var prj_c: String = project_manager.build_project_system_prompt(true)
 			if prj_c != "":
 				tool_prompts.append(prj_c)
+			if git_manager != null and git_manager.enabled:
+				var git_c: String = git_manager.build_agent_system_prompt(project_manager.active_project_dir, true)
+				if git_c != "":
+					tool_prompts.append(git_c)
 	else:
 		if web_search_manager != null and web_search_manager.enabled:
 			var wp: String = web_search_manager.build_agent_system_prompt()
@@ -370,6 +378,10 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 			var prj_p: String = project_manager.build_project_system_prompt(false)
 			if prj_p != "":
 				tool_prompts.append(prj_p)
+			if git_manager != null and git_manager.enabled:
+				var git_p: String = git_manager.build_agent_system_prompt(project_manager.active_project_dir, false)
+				if git_p != "":
+					tool_prompts.append(git_p)
 		if not tool_prompts.is_empty():
 			tool_prompts.append(ToolResultProcessor.build_system_prompt())
 
@@ -496,7 +508,52 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				"expanded": (p_diff != "")
 			})
 			_sync_live_traces()
+			if p_ok and ProjectModeManager.normalize_project_tool_name(tool_name) in ["project_write_file", "project_edit_file", "project_delete_file"] and host != null and host.has_method("_refresh_project_tree_if_open"):
+				host.call("_refresh_project_tree_if_open")
 			results_blocks.append(str(p_fmt.get("agent_text", "")))
+			continue
+		if git_manager != null and git_manager.enabled and project_manager != null and project_manager.is_active and (srv_id.to_lower() in ["git", "github", "git_github"] or GitGithubManager.is_git_github_tool(tool_name)):
+			var git_srv_label: String = "🔀 Git / GitHub"
+			var st_git: String = "🔀 %s..." % tool_name
+			ui["live_status_label"].text = st_git
+			if host != null and host.has_method("set_live_stream_status"):
+				host.call("set_live_stream_status", st_git)
+			_sync_live_traces({
+				"server_name": git_srv_label,
+				"tool_name": tool_name,
+				"arguments": args_dict.duplicate(true),
+				"output": "",
+				"is_error": false,
+				"running": true,
+				"elapsed_ms": 0,
+				"expanded": false
+			})
+			var g_t0: int = Time.get_ticks_msec()
+			var g_res: Dictionary = await git_manager.execute_tool_async(host.get_tree(), project_manager.active_project_dir, tool_name, args_dict)
+			if _canceled_by_user:
+				return
+			var g_dt: int = maxi(1, Time.get_ticks_msec() - g_t0)
+			var g_ok: bool = bool(g_res.get("ok", false))
+			var g_err: bool = not g_ok
+			if g_err:
+				had_errors = true
+			var g_out: String = str(g_res.get("text", g_res.get("error", ""))).strip_edges()
+			if g_out == "":
+				g_out = "(пустой ответ)"
+			var g_fmt: Dictionary = result_processor.format_tool_output(git_srv_label, tool_name, g_out, g_err, extract_dict)
+			_traces.append({
+				"server_name": git_srv_label,
+				"tool_name": tool_name,
+				"arguments": args_dict.duplicate(true),
+				"output": str(g_fmt.get("trace_text", "")),
+				"is_error": g_err,
+				"elapsed_ms": g_dt,
+				"expanded": g_err
+			})
+			_sync_live_traces()
+			if g_ok and tool_name.to_lower() == "git_branch" and host != null and host.has_method("_refresh_project_tree_if_open"):
+				host.call("_refresh_project_tree_if_open")
+			results_blocks.append(str(g_fmt.get("agent_text", "")))
 			continue
 		if ToolResultProcessor.is_local_data_call(srv_id, tool_name):
 			var clean_local: String = "list_results" if tool_name.to_lower() == "list_results" else "query_result"
@@ -744,7 +801,44 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 		ui["narrative_box"].visible = true
 		var fs: int = host.layout.current_font_size + 1 if host.get("layout") != null else 15
 		ui["narrative_box"].append_text("[color=#38bdf8][font_size=%d]Вы: %s[/font_size][/color]\n\n" % [fs, CommonStyle.escape_bbcode(_user_text)])
+	_compact_agent_messages_if_needed()
 	api.send_chat(_messages, host.get_tree(), false)
+
+func _compact_agent_messages_if_needed() -> void:
+	if api == null or _messages.size() < 8:
+		return
+	var ctx_lim: int = int(api.call("get_model_context_limit")) if api.has_method("get_model_context_limit") else 128000
+	if ctx_lim <= 0:
+		ctx_lim = 128000
+	var threshold: int = int(float(ctx_lim) * 0.82)
+	if host != null and host.has_method("get_auto_compress_threshold_tokens"):
+		var cfg_thr: int = int(host.call("get_auto_compress_threshold_tokens"))
+		if cfg_thr > 0:
+			threshold = mini(threshold, cfg_thr)
+	var cur_est: int = ApiClient.estimate_messages_tokens(_messages)
+	if cur_est < threshold:
+		return
+	# Compact older intermediate tool-result turns while keeping system prompt, initial request, and last 6 turns intact
+	var keep_tail: int = 6
+	var end_idx: int = _messages.size() - keep_tail
+	var compacted_any: bool = false
+	for i in range(2, end_idx):
+		var m_var: Variant = _messages[i]
+		if not (m_var is Dictionary):
+			continue
+		var m: Dictionary = m_var
+		var c_str: String = str(m.get("content", ""))
+		if c_str.length() > 700:
+			if c_str.begins_with("[MCP_TOOL_RESULTS]"):
+				m["content"] = c_str.substr(0, 520) + "
+... [промежуточный вывод инструмента сокращён для экономии контекста]"
+			else:
+				m["content"] = c_str.substr(0, 520) + "
+... [сокращено]"
+			compacted_any = true
+	if compacted_any and _on_toast.is_valid():
+		var after_est: int = ApiClient.estimate_messages_tokens(_messages)
+		_on_toast.call("🗜️ Рабочий контекст агента уплотнён (%d → %d tok)" % [cur_est, after_est])
 
 func _run_agent_slash_command(cmd_d: Dictionary, args_dict: Dictionary, extract_dict: Dictionary, results_blocks: Array[String]) -> bool:
 	var c_name: String = str(cmd_d.get("name", ""))
@@ -953,6 +1047,8 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		var s_id: String = SoundManager.SOUND_CHAT_MCP if used_mcp_sound else (SoundManager.SOUND_CHAT_THINKING if used_thinking_sound else SoundManager.SOUND_CHAT_REPLY)
 		host.call("_notify_ai_event", s_id, clean_answer)
 	_on_autosave.call()
+	if not _no_context and not _use_temp_context and host != null and host.has_method("_maybe_auto_compress_context"):
+		host.call_deferred("_maybe_auto_compress_context")
 	if host != null and host.has_method("_dispatch_next_queued_request"):
 		host.call_deferred("_dispatch_next_queued_request")
 

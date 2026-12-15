@@ -956,6 +956,9 @@ func _build_vendor_detail_view(v_dict: Dictionary, pal: Dictionary, is_narrow: b
 		l_toggle.text = "Подсказка: metadata (контекст и размышления)" if is_narrow else "Подсказка: настройка metadata (контекст и размышления в llama-swap / llama.cpp)"
 		l_toggle.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 		l_toggle.add_theme_color_override("font_color", pal["accent"])
+		l_toggle.add_theme_color_override("font_hover_color", pal["accent"])
+		l_toggle.add_theme_color_override("font_pressed_color", pal["accent"])
+		l_toggle.add_theme_color_override("font_focus_color", pal["accent"])
 		IconManager.apply_button_icon(l_toggle, "chevron_down", 14, pal["accent"])
 		lv.add_child(l_toggle)
 
@@ -986,7 +989,7 @@ func _build_vendor_detail_view(v_dict: Dictionary, pal: Dictionary, is_narrow: b
 		l_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		l_desc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		l_desc.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
-		l_desc.add_theme_color_override("font_color", pal["text_muted"])
+		l_desc.add_theme_color_override("font_color", pal["text"])
 		l_body.add_child(l_desc)
 
 		var l_code: TextEdit = TextEdit.new()
@@ -998,11 +1001,21 @@ func _build_vendor_detail_view(v_dict: Dictionary, pal: Dictionary, is_narrow: b
 		l_code.custom_minimum_size = Vector2(0, 140)
 		l_code.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		l_code.add_theme_font_size_override("font_size", maxi(11, CommonStyle.caption_font_size() - 1))
+		var l_code_bg: Color = Color("#0b1020") if ThemeManager.is_dark() else Color("#f8fafc")
+		var l_code_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(l_code_bg, pal["border"], 1, 6, 8, 6)
+		l_code.add_theme_stylebox_override("read_only", l_code_sb)
+		l_code.add_theme_stylebox_override("normal", l_code_sb)
+		l_code.add_theme_color_override("font_color", pal["text"])
+		l_code.add_theme_color_override("font_readonly_color", pal["text"])
+		var mono_f: Font = ThemeManager.get_mono_font()
+		if mono_f != null:
+			l_code.add_theme_font_override("font", mono_f)
 		l_body.add_child(l_code)
 
 		var copy_ex_btn: Button = Button.new()
 		copy_ex_btn.text = "Копировать пример YAML"
 		copy_ex_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		CommonStyle.apply_accent_button_style(copy_ex_btn, false, 8, 10, 4)
 		IconManager.apply_button_icon(copy_ex_btn, "copy", 14, pal["text"])
 		copy_ex_btn.pressed.connect(func():
 			DisplayServer.clipboard_set(yaml_example)

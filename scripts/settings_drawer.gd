@@ -22,6 +22,7 @@ signal input_min_lines_changed
 signal code_font_size_changed(new_size: int)
 signal project_contexts_dir_changed(new_dir: String)
 signal agent_max_steps_changed(new_limit: int)
+signal auto_compress_settings_changed
 
 var current_anchor: Control = null
 var toggle_button: Control = null
@@ -37,6 +38,16 @@ var custom_api_manager: CustomApiManager = null
 var sound_manager: SoundManager = null
 var slash_manager: SlashCommandManager = null
 var project_manager: ProjectModeManager = null
+var git_manager: GitGithubManager = null
+var _git_section_expanded: bool = false
+var _git_token_visible: bool = false
+var _git_test_status: String = ""
+var _git_dir_dialog: FileDialog = null
+var _git_dir_edit_ref: LineEdit = null
+var auto_compress_enabled: bool = false
+var auto_compress_mode: String = "percent"
+var auto_compress_percent: int = 75
+var auto_compress_tokens: int = 64000
 var _sounds_expanded: bool = false
 var _sound_file_dialog: FileDialog = null
 var _picking_sound_id: String = ""
@@ -101,6 +112,13 @@ func mark_dirty() -> void:
 
 func set_project_manager(pm: ProjectModeManager) -> void:
 	project_manager = pm
+	if is_open:
+		build_ui()
+	else:
+		_dirty_rebuild = true
+
+func set_git_manager(gm: GitGithubManager) -> void:
+	git_manager = gm
 	if is_open:
 		build_ui()
 	else:
@@ -477,6 +495,127 @@ func build_ui() -> void:
 	steps_row.add_child(steps_plus)
 	steps_row.add_child(steps_inf_btn)
 	sec_ai.add_child(steps_row)
+
+	# Автосжатие контекста (опционально, по умолчанию выключено)
+	var ac_cb: CheckBox = CheckBox.new()
+	ac_cb.text = "🗜️ Автосжатие контекста"
+	ac_cb.button_pressed = auto_compress_enabled
+	ac_cb.tooltip_text = "Автоматически сжимать контекст чата после завершения ответа, когда заполнение достигает заданного порога"
+	ac_cb.add_theme_font_size_override("font_size", small_f)
+	ac_cb.toggled.connect(func(v: bool):
+		auto_compress_enabled = v
+		save_settings()
+		auto_compress_settings_changed.emit()
+		_rebuild_preserving_scroll()
+	)
+	sec_ai.add_child(ac_cb)
+
+	if auto_compress_enabled:
+		var ac_mode_row: HBoxContainer = HBoxContainer.new()
+		ac_mode_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ac_mode_row.add_theme_constant_override("separation", 6)
+		for ac_m in [{"id": "percent", "label": "% от окна модели"}, {"id": "tokens", "label": "Фикс. токены"}]:
+			var ac_id: String = str(ac_m["id"])
+			var ac_b: Button = Button.new()
+			ac_b.text = str(ac_m["label"])
+			ac_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			ac_b.custom_minimum_size = Vector2(0, 32)
+			ac_b.add_theme_font_size_override("font_size", small_f)
+			CommonStyle.apply_accent_button_style(ac_b, auto_compress_mode == ac_id, 7, 8, 2)
+			ac_b.pressed.connect(func():
+				auto_compress_mode = ac_id
+				save_settings()
+				auto_compress_settings_changed.emit()
+				_rebuild_preserving_scroll()
+			)
+			ac_mode_row.add_child(ac_b)
+		sec_ai.add_child(ac_mode_row)
+
+		var ac_val_row: HBoxContainer = HBoxContainer.new()
+		ac_val_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ac_val_row.add_theme_constant_override("separation", 6)
+		var ac_val_lbl: Label = Label.new()
+		ac_val_lbl.text = "Порог (%)" if auto_compress_mode == "percent" else "Порог (токенов)"
+		ac_val_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ac_val_lbl.add_theme_font_size_override("font_size", small_f)
+		ac_val_lbl.add_theme_color_override("font_color", pal["text"])
+		ac_val_row.add_child(ac_val_lbl)
+
+		var ac_minus: Button = Button.new()
+		ac_minus.text = "−"
+		ac_minus.focus_mode = Control.FOCUS_NONE
+		ac_minus.custom_minimum_size = Vector2(30, 32)
+		ac_minus.add_theme_font_size_override("font_size", small_f)
+		CommonStyle.apply_accent_button_style(ac_minus, false, 7, 4, 2)
+
+		var ac_edit: LineEdit = LineEdit.new()
+		ac_edit.text = str(auto_compress_percent) if auto_compress_mode == "percent" else str(auto_compress_tokens)
+		ac_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		ac_edit.custom_minimum_size = Vector2(74, 32)
+		ac_edit.add_theme_font_size_override("font_size", small_f)
+
+		var ac_plus: Button = Button.new()
+		ac_plus.text = "+"
+		ac_plus.focus_mode = Control.FOCUS_NONE
+		ac_plus.custom_minimum_size = Vector2(30, 32)
+		ac_plus.add_theme_font_size_override("font_size", small_f)
+		CommonStyle.apply_accent_button_style(ac_plus, false, 7, 4, 2)
+
+		var ac_hint: Label = Label.new()
+		ac_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		ac_hint.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+		ac_hint.add_theme_color_override("font_color", pal["text_muted"])
+
+		var update_ac_hint: Callable = func():
+			var cur_lim: int = int(api.call("get_model_context_limit")) if (api != null and api.has_method("get_model_context_limit")) else 128000
+			if cur_lim <= 0:
+				cur_lim = 128000
+			var eff_thr: int = auto_compress_tokens if auto_compress_mode == "tokens" else maxi(2000, int(round(float(cur_lim) * float(auto_compress_percent) / 100.0)))
+			if is_instance_valid(ac_hint):
+				ac_hint.text = "Сработает после завершения ответа при ≥ %d tok (окно текущей модели: %d tok)." % [eff_thr, cur_lim]
+		update_ac_hint.call()
+
+		var apply_ac_val: Callable = func(v: int):
+			if auto_compress_mode == "percent":
+				auto_compress_percent = clampi(v, 30, 95)
+				if is_instance_valid(ac_edit):
+					ac_edit.text = str(auto_compress_percent)
+			else:
+				auto_compress_tokens = clampi(v, 4000, 1000000)
+				if is_instance_valid(ac_edit):
+					ac_edit.text = str(auto_compress_tokens)
+			save_settings()
+			auto_compress_settings_changed.emit()
+			update_ac_hint.call()
+
+		ac_minus.pressed.connect(func():
+			if auto_compress_mode == "percent":
+				apply_ac_val.call(auto_compress_percent - 5)
+			else:
+				apply_ac_val.call(auto_compress_tokens - 8000)
+		)
+		ac_plus.pressed.connect(func():
+			if auto_compress_mode == "percent":
+				apply_ac_val.call(auto_compress_percent + 5)
+			else:
+				apply_ac_val.call(auto_compress_tokens + 8000)
+		)
+		var commit_ac_edit: Callable = func():
+			if not is_instance_valid(ac_edit):
+				return
+			var rs: String = ac_edit.text.strip_edges().trim_suffix("%")
+			if rs.is_valid_int():
+				apply_ac_val.call(int(rs))
+			else:
+				ac_edit.text = str(auto_compress_percent) if auto_compress_mode == "percent" else str(auto_compress_tokens)
+		ac_edit.text_submitted.connect(func(_t: String): commit_ac_edit.call())
+		ac_edit.focus_exited.connect(commit_ac_edit)
+
+		ac_val_row.add_child(ac_minus)
+		ac_val_row.add_child(ac_edit)
+		ac_val_row.add_child(ac_plus)
+		sec_ai.add_child(ac_val_row)
+		sec_ai.add_child(ac_hint)
 
 	# ===== 2. ОФОРМЛЕНИЕ И ОБОИ =====
 	var sec_look: VBoxContainer = _make_section_card(root_vbox, "🎨 Тема и фоновый узор")
@@ -1122,6 +1261,212 @@ func build_ui() -> void:
 		proj_btns.add_child(reset_proj_btn)
 		sec_proj.add_child(proj_btns)
 
+	if git_manager != null:
+		var sec_git: VBoxContainer = _make_section_card(root_vbox, "🔀 Git и GitHub (автономный агент)")
+		var git_en_cb: CheckBox = CheckBox.new()
+		git_en_cb.text = "Включить инструменты Git / GitHub в режиме проекта"
+		git_en_cb.button_pressed = git_manager.enabled
+		git_en_cb.add_theme_font_size_override("font_size", small_f)
+		git_en_cb.toggled.connect(func(v: bool):
+			git_manager.enabled = v
+			git_manager.save_config()
+			_rebuild_preserving_scroll()
+		)
+		sec_git.add_child(git_en_cb)
+
+		var git_push_cb: CheckBox = CheckBox.new()
+		git_push_cb.text = "Разрешить агенту git push и отправку тегов"
+		git_push_cb.button_pressed = git_manager.allow_push
+		git_push_cb.add_theme_font_size_override("font_size", small_f)
+		git_push_cb.toggled.connect(func(v: bool):
+			git_manager.allow_push = v
+			git_manager.save_config()
+		)
+		sec_git.add_child(git_push_cb)
+
+		var git_exp_btn: Button = Button.new()
+		git_exp_btn.text = "▲ Скрыть настройки Git и токена" if _git_section_expanded else "▼ Настройки Git, токена и репозитория"
+		git_exp_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		git_exp_btn.custom_minimum_size = Vector2(0, 32)
+		git_exp_btn.add_theme_font_size_override("font_size", small_f)
+		CommonStyle.apply_accent_button_style(git_exp_btn, false, 8, 8, 4)
+		git_exp_btn.pressed.connect(func():
+			_git_section_expanded = not _git_section_expanded
+			_rebuild_preserving_scroll()
+		)
+		sec_git.add_child(git_exp_btn)
+
+		if _git_section_expanded:
+			var g_name_le: LineEdit = LineEdit.new()
+			g_name_le.text = git_manager.user_name
+			g_name_le.placeholder_text = "Git user.name (например, Ivan Ivanov)"
+			g_name_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			g_name_le.custom_minimum_size = Vector2(0, 32)
+			g_name_le.add_theme_font_size_override("font_size", small_f)
+			sec_git.add_child(g_name_le)
+
+			var g_mail_le: LineEdit = LineEdit.new()
+			g_mail_le.text = git_manager.user_email
+			g_mail_le.placeholder_text = "Git user.email (например, user@example.com)"
+			g_mail_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			g_mail_le.custom_minimum_size = Vector2(0, 32)
+			g_mail_le.add_theme_font_size_override("font_size", small_f)
+			sec_git.add_child(g_mail_le)
+
+			var tok_row: HBoxContainer = HBoxContainer.new()
+			tok_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			tok_row.add_theme_constant_override("separation", 6)
+			var g_tok_le: LineEdit = LineEdit.new()
+			g_tok_le.text = git_manager.github_token
+			g_tok_le.secret = not _git_token_visible
+			g_tok_le.placeholder_text = "GitHub Token PAT (ghp_... / github_pat_...)"
+			g_tok_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			g_tok_le.custom_minimum_size = Vector2(0, 32)
+			g_tok_le.add_theme_font_size_override("font_size", small_f)
+			tok_row.add_child(g_tok_le)
+			var tok_eye: Button = Button.new()
+			tok_eye.text = "🙈" if _git_token_visible else "👁"
+			tok_eye.custom_minimum_size = Vector2(36, 32)
+			CommonStyle.apply_accent_button_style(tok_eye, false, 7, 4, 2)
+			tok_eye.pressed.connect(func():
+				_git_token_visible = not _git_token_visible
+				g_tok_le.secret = not _git_token_visible
+				tok_eye.text = "🙈" if _git_token_visible else "👁"
+			)
+			tok_row.add_child(tok_eye)
+			sec_git.add_child(tok_row)
+
+			var tok_note: Label = Label.new()
+			tok_note.text = "Токен хранится только локально в профиле приложения (user://git_github_config.json) и никогда не записывается в .git/config или файлы проекта."
+			tok_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			tok_note.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+			tok_note.add_theme_color_override("font_color", pal["text_muted"])
+			sec_git.add_child(tok_note)
+
+			var g_def_repo_le: LineEdit = LineEdit.new()
+			g_def_repo_le.text = git_manager.default_github_repo
+			g_def_repo_le.placeholder_text = "GitHub Repo по умолчанию (owner/repo)"
+			g_def_repo_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			g_def_repo_le.custom_minimum_size = Vector2(0, 32)
+			g_def_repo_le.add_theme_font_size_override("font_size", small_f)
+			sec_git.add_child(g_def_repo_le)
+
+			var has_active_proj: bool = project_manager != null and project_manager.is_active and project_manager.active_project_dir != ""
+			var p_git_dir_le: LineEdit = null
+			var p_remote_le: LineEdit = null
+			var p_repo_le: LineEdit = null
+			var p_branch_le: LineEdit = null
+			if has_active_proj:
+				var pcfg: Dictionary = git_manager.get_project_config(project_manager.active_project_dir)
+				var p_hdr: Label = Label.new()
+				p_hdr.text = "Текущий проект: %s" % project_manager.get_active_project_name()
+				p_hdr.add_theme_font_size_override("font_size", small_f)
+				p_hdr.add_theme_color_override("font_color", pal["accent"])
+				sec_git.add_child(p_hdr)
+
+				var gd_row: HBoxContainer = HBoxContainer.new()
+				gd_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				gd_row.add_theme_constant_override("separation", 6)
+				p_git_dir_le = LineEdit.new()
+				p_git_dir_le.text = str(pcfg.get("git_dir", ""))
+				p_git_dir_le.placeholder_text = "Внешняя папка .git / репо (пусто = .git внутри проекта)"
+				p_git_dir_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				p_git_dir_le.custom_minimum_size = Vector2(0, 32)
+				p_git_dir_le.add_theme_font_size_override("font_size", small_f)
+				_git_dir_edit_ref = p_git_dir_le
+				gd_row.add_child(p_git_dir_le)
+				var gd_pick: Button = Button.new()
+				gd_pick.text = "📂"
+				gd_pick.tooltip_text = "Выбрать внешнюю папку Git-репозитория"
+				gd_pick.custom_minimum_size = Vector2(36, 32)
+				CommonStyle.apply_accent_button_style(gd_pick, false, 7, 4, 2)
+				gd_pick.pressed.connect(_open_git_dir_picker)
+				gd_row.add_child(gd_pick)
+				sec_git.add_child(gd_row)
+
+				p_remote_le = LineEdit.new()
+				p_remote_le.text = str(pcfg.get("remote_url", ""))
+				p_remote_le.placeholder_text = "Remote URL origin (https://github.com/owner/repo.git)"
+				p_remote_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				p_remote_le.custom_minimum_size = Vector2(0, 32)
+				p_remote_le.add_theme_font_size_override("font_size", small_f)
+				sec_git.add_child(p_remote_le)
+
+				var pr_row: HBoxContainer = HBoxContainer.new()
+				pr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				pr_row.add_theme_constant_override("separation", 6)
+				p_repo_le = LineEdit.new()
+				p_repo_le.text = str(pcfg.get("github_repo", ""))
+				p_repo_le.placeholder_text = "GitHub Repo проекта (owner/repo)"
+				p_repo_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				p_repo_le.custom_minimum_size = Vector2(0, 32)
+				p_repo_le.add_theme_font_size_override("font_size", small_f)
+				pr_row.add_child(p_repo_le)
+				p_branch_le = LineEdit.new()
+				p_branch_le.text = str(pcfg.get("default_branch", "main"))
+				p_branch_le.placeholder_text = "main"
+				p_branch_le.custom_minimum_size = Vector2(88, 32)
+				p_branch_le.add_theme_font_size_override("font_size", small_f)
+				pr_row.add_child(p_branch_le)
+				sec_git.add_child(pr_row)
+
+			var save_git_fields: Callable = func():
+				git_manager.user_name = g_name_le.text.strip_edges()
+				git_manager.user_email = g_mail_le.text.strip_edges()
+				git_manager.github_token = g_tok_le.text.strip_edges()
+				git_manager.default_github_repo = g_def_repo_le.text.strip_edges()
+				if has_active_proj and p_git_dir_le != null:
+					git_manager.set_project_config(project_manager.active_project_dir, {
+						"git_dir": p_git_dir_le.text.strip_edges(),
+						"remote_url": p_remote_le.text.strip_edges(),
+						"github_repo": p_repo_le.text.strip_edges(),
+						"default_branch": p_branch_le.text.strip_edges(),
+					})
+				else:
+					git_manager.save_config()
+
+			var g_btn_row: HBoxContainer = HBoxContainer.new()
+			g_btn_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			g_btn_row.add_theme_constant_override("separation", 6)
+			var g_save_btn: Button = Button.new()
+			g_save_btn.text = "💾 Сохранить"
+			g_save_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			g_save_btn.custom_minimum_size = Vector2(0, 34)
+			g_save_btn.add_theme_font_size_override("font_size", small_f)
+			CommonStyle.apply_accent_button_style(g_save_btn, true, 8, 8, 4)
+			g_save_btn.pressed.connect(func():
+				save_git_fields.call()
+				_git_test_status = "✓ Настройки Git и GitHub сохранены."
+				_rebuild_preserving_scroll()
+			)
+			g_btn_row.add_child(g_save_btn)
+
+			var g_test_btn: Button = Button.new()
+			g_test_btn.text = "🔍 Проверить"
+			g_test_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			g_test_btn.custom_minimum_size = Vector2(0, 34)
+			g_test_btn.add_theme_font_size_override("font_size", small_f)
+			CommonStyle.apply_accent_button_style(g_test_btn, false, 8, 8, 4)
+			g_test_btn.pressed.connect(func():
+				save_git_fields.call()
+				_git_test_status = "⏳ Проверяю Git и GitHub..."
+				_rebuild_preserving_scroll()
+				var active_p: String = project_manager.active_project_dir if has_active_proj else ""
+				var t_res: Dictionary = await git_manager.test_connection_async(get_tree(), active_p)
+				_git_test_status = str(t_res.get("summary", ""))
+				_rebuild_preserving_scroll()
+			)
+			g_btn_row.add_child(g_test_btn)
+			sec_git.add_child(g_btn_row)
+
+			if _git_test_status != "":
+				var g_st_lbl: Label = Label.new()
+				g_st_lbl.text = _git_test_status
+				g_st_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				g_st_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+				g_st_lbl.add_theme_color_override("font_color", pal["text"])
+				sec_git.add_child(g_st_lbl)
+
 	# ===== 5. ОБНОВЛЕНИЯ ПРИЛОЖЕНИЯ =====
 	var sec_upd: VBoxContainer = _make_section_card(root_vbox, "🚀 Обновления приложения")
 	var upd_top_row: HBoxContainer = HBoxContainer.new()
@@ -1432,6 +1777,30 @@ func _open_project_contexts_dir_picker() -> void:
 		_proj_ctx_dir_dialog.popup_centered(Vector2i(int(vp.x * 0.9), int(vp.y * 0.72)))
 
 
+func _open_git_dir_picker() -> void:
+	if _git_dir_dialog == null:
+		_git_dir_dialog = FileDialog.new()
+		_git_dir_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
+		_git_dir_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_git_dir_dialog.use_native_dialog = not OS.has_feature("android") and not OS.has_feature("ios")
+		_git_dir_dialog.title = "Выберите внешнюю папку Git-репозитория"
+		_git_dir_dialog.dir_selected.connect(func(chosen_dir: String):
+			var norm_d: String = GitGithubManager.normalize_path(chosen_dir)
+			if _git_dir_edit_ref != null and is_instance_valid(_git_dir_edit_ref):
+				_git_dir_edit_ref.text = norm_d
+		)
+		add_child(_git_dir_dialog)
+	var start_d: String = _git_dir_edit_ref.text.strip_edges() if (_git_dir_edit_ref != null and is_instance_valid(_git_dir_edit_ref)) else ""
+	if start_d == "" or not DirAccess.dir_exists_absolute(start_d):
+		start_d = project_manager.active_project_dir if (project_manager != null and project_manager.is_active) else OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
+	if DirAccess.dir_exists_absolute(start_d):
+		_git_dir_dialog.current_dir = start_d
+	if _git_dir_dialog.use_native_dialog:
+		_git_dir_dialog.popup()
+	else:
+		var vp: Vector2 = get_viewport_rect().size
+		_git_dir_dialog.popup_centered(Vector2i(int(minf(vp.x * 0.9, 680.0)), int(minf(vp.y * 0.8, 520.0))))
+
 func _input(event: InputEvent) -> void:
 	if not is_open:
 		return
@@ -1461,6 +1830,10 @@ func save_settings() -> void:
 		"web_search_enabled": web_search_enabled,
 		"request_timeout_sec": api.request_timeout_sec,
 		"agent_max_steps": agent_max_steps,
+		"auto_compress_enabled": auto_compress_enabled,
+		"auto_compress_mode": auto_compress_mode,
+		"auto_compress_percent": auto_compress_percent,
+		"auto_compress_tokens": auto_compress_tokens,
 		"available_models": available_models,
 		"address_to_last_model": address_to_last_model
 	}
@@ -1486,6 +1859,11 @@ func load_settings() -> void:
 		web_search_enabled = bool(d.get("web_search_enabled", false))
 		api.request_timeout_sec = float(d.get("request_timeout_sec", 0.0))
 		agent_max_steps = maxi(0, int(d.get("agent_max_steps", 0)))
+		auto_compress_enabled = bool(d.get("auto_compress_enabled", false))
+		var ac_m_raw: String = str(d.get("auto_compress_mode", "percent")).strip_edges()
+		auto_compress_mode = ac_m_raw if ac_m_raw in ["percent", "tokens"] else "percent"
+		auto_compress_percent = clampi(int(d.get("auto_compress_percent", 75)), 30, 95)
+		auto_compress_tokens = clampi(int(d.get("auto_compress_tokens", 64000)), 4000, 1000000)
 		address_history = d.get("history", [])
 		model_history = d.get("model_history", [])
 		available_models = d.get("available_models", [])

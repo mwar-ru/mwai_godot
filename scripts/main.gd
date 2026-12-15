@@ -130,6 +130,8 @@ var image_viewer_modal: ImageViewerModal = null
 var pending_attachments: Array = []
 var _file_picker_dialog: FileDialog = null
 var project_manager: ProjectModeManager = null
+var git_manager: GitGithubManager = null
+var _last_auto_compress_log_size: int = -1
 var project_picker_modal: ProjectPickerModal = null
 var _regular_chat_backup: Dictionary = {}
 var _project_banner: PanelContainer = null
@@ -463,12 +465,16 @@ func _finish_startup_async() -> void:
 	)
 	mcp_agent.set_slash_manager(slash_manager)
 	project_manager = ProjectModeManager.new()
+	git_manager = GitGithubManager.new()
 	mcp_agent.set_project_manager(project_manager)
+	mcp_agent.set_git_manager(git_manager)
 	if settings_drawer != null:
 		if mcp_agent.has_method("set_max_steps_limit"):
 			mcp_agent.set_max_steps_limit(settings_drawer.agent_max_steps)
 		if settings_drawer.has_method("set_project_manager"):
 			settings_drawer.set_project_manager(project_manager)
+		if settings_drawer.has_method("set_git_manager"):
+			settings_drawer.set_git_manager(git_manager)
 
 	model_switcher = ModelSwitcherPopup.new()
 	add_child(model_switcher)
@@ -1581,7 +1587,7 @@ func _request_stop_generation(clear_all_queue: bool, is_steer_interrupt: bool = 
 		_on_stream_canceled(_live_stream_text, "", {"canceled_by_user": true})
 
 func _dispatch_next_queued_request() -> void:
-	if is_generating:
+	if is_generating or _is_compressing_context:
 		return
 	if request_queue.is_empty():
 		# Подбираем на всякий случай устаревший story.chat_queue, если он остался от старой сессии
@@ -2098,6 +2104,8 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		var pc_has_think: bool = thinking.strip_edges() != "" or th_tok > 0
 		_notify_ai_event(SoundManager.SOUND_CHAT_THINKING if pc_has_think else SoundManager.SOUND_CHAT_REPLY, final_nar_text)
 		_trigger_auto_save()
+		if not pc_no_ctx and not pc_tmp_ctx:
+			call_deferred("_maybe_auto_compress_context")
 		call_deferred("_dispatch_next_queued_request")
 		return
 
@@ -2426,13 +2434,57 @@ func _sync_compress_button_state() -> void:
 		tip = "Дождитесь завершения текущей генерации"
 	settings_drawer.set_compress_context_state(can_compress, tip)
 
-func _on_compress_context_requested() -> void:
+func get_auto_compress_threshold_tokens() -> int:
+	if settings_drawer == null or not settings_drawer.auto_compress_enabled:
+		return 0
+	if settings_drawer.auto_compress_mode == "tokens":
+		return clampi(settings_drawer.auto_compress_tokens, 4000, 1000000)
+	var ctx_lim: int = _get_active_context_limit()
+	var pct: int = clampi(settings_drawer.auto_compress_percent, 30, 95)
+	return maxi(2000, int(round(float(ctx_lim) * float(pct) / 100.0)))
+
+func _maybe_auto_compress_context() -> void:
+	if settings_drawer == null or not settings_drawer.auto_compress_enabled:
+		return
 	if is_generating or _is_compressing_context:
-		show_toast("Дождитесь завершения текущего запроса")
+		return
+	if mcp_agent != null and (mcp_agent.is_active() or mcp_agent.is_paused()):
+		return
+	if story == null or story.current_mode != "chat":
+		return
+	var log_sz: int = story.chat_story_log.size()
+	if log_sz == 0 or log_sz == _last_auto_compress_log_size:
+		return
+	var threshold_tok: int = get_auto_compress_threshold_tokens()
+	if threshold_tok <= 0:
+		return
+	var eff_ctx: int = story.chat_context_tokens
+	var last_var: Variant = story.chat_story_log[log_sz - 1]
+	if last_var is Dictionary:
+		var le: Dictionary = last_var
+		var ust: Variant = le.get("user_stats", {})
+		if ust is Dictionary:
+			var pt: int = int((ust as Dictionary).get("prompt_tokens", 0))
+			var st_v: Variant = le.get("stats", {})
+			var ot: int = int((st_v as Dictionary).get("content_tokens", 0)) if st_v is Dictionary else 0
+			eff_ctx = maxi(eff_ctx, pt + ot)
+	if eff_ctx < threshold_tok:
+		return
+	_last_auto_compress_log_size = log_sz
+	_run_compress_context(true)
+
+func _on_compress_context_requested() -> void:
+	_run_compress_context(false)
+
+func _run_compress_context(auto_triggered: bool = false) -> void:
+	if is_generating or _is_compressing_context:
+		if not auto_triggered:
+			show_toast("Дождитесь завершения текущего запроса")
 		return
 	var is_sb: bool = (story.current_mode == "game") and sandbox_manager != null and sandbox_manager.is_active
 	if story.current_mode == "game" and not is_sb:
-		show_toast("Сжатие контекста недоступно в текстовом квесте")
+		if not auto_triggered:
+			show_toast("Сжатие контекста недоступно в текстовом квесте")
 		return
 	if is_sb:
 		_is_compressing_context = true
@@ -2449,37 +2501,56 @@ func _on_compress_context_requested() -> void:
 			update_smartbar_ui()
 			_trigger_auto_save()
 			show_toast("🗜️ Контекст песочницы сжат: %d → %d tok" % [int(sb_res.get("before", 0)), int(sb_res.get("after", 0))])
-		else:
+		elif not auto_triggered:
 			show_toast(str(sb_res.get("reason", "Контекст песочницы уже компактный")))
+		call_deferred("_dispatch_next_queued_request")
 		return
 
-	# Сжатие контекста Чата: собираем все включённые в контекст сообщения
-	var ctx_lines: Array[String] = []
-	var included_count: int = 0
-	for entry_var in story.chat_story_log:
+	# Сжатие контекста Чата: собираем включённые в контекст сообщения
+	# При автосжатии и наличии ≥3 активных ходов оставляем самый последний ход нетронутым для непрерывности работы
+	var active_indices: Array[int] = []
+	for idx_i in range(story.chat_story_log.size()):
+		var entry_var: Variant = story.chat_story_log[idx_i]
 		if entry_var is Dictionary:
-			var e: Dictionary = entry_var
-			var act_s: String = str(e.get("action", "")).strip_edges()
-			var nar_s: String = str(e.get("narrative", "")).strip_edges()
-			if bool(e.get("user_in_context", true)) and act_s != "":
-				ctx_lines.append("Пользователь: " + act_s)
-				included_count += 1
-			if bool(e.get("assistant_in_context", true)) and nar_s != "":
-				ctx_lines.append("Ассистент: " + nar_s)
-				included_count += 1
+			var e_chk: Dictionary = entry_var
+			var has_u: bool = bool(e_chk.get("user_in_context", true)) and str(e_chk.get("action", "")).strip_edges() != ""
+			var has_a: bool = bool(e_chk.get("assistant_in_context", true)) and str(e_chk.get("narrative", "")).strip_edges() != ""
+			if has_u or has_a:
+				active_indices.append(idx_i)
+	var preserve_last_idx: int = -1
+	if auto_triggered and active_indices.size() >= 3:
+		preserve_last_idx = active_indices[active_indices.size() - 1]
+
+	var ctx_lines: Array[String] = []
+	var compress_indices: Array[int] = []
+	var included_count: int = 0
+	for idx_i in active_indices:
+		if idx_i == preserve_last_idx:
+			continue
+		compress_indices.append(idx_i)
+		var e: Dictionary = story.chat_story_log[idx_i]
+		var act_s: String = str(e.get("action", "")).strip_edges()
+		var nar_s: String = str(e.get("narrative", "")).strip_edges()
+		if bool(e.get("user_in_context", true)) and act_s != "":
+			ctx_lines.append("Пользователь: " + act_s)
+			included_count += 1
+		if bool(e.get("assistant_in_context", true)) and nar_s != "":
+			ctx_lines.append("Ассистент: " + nar_s)
+			included_count += 1
 	if included_count < 2:
-		show_toast("Контекст чата уже компактный — сжимать нечего")
+		if not auto_triggered:
+			show_toast("Контекст чата уже компактный — сжимать нечего")
 		return
 
 	var before_tok: int = maxi(story.chat_context_tokens, ApiClient.estimate_tokens("\n".join(ctx_lines)))
 	_is_compressing_context = true
 	set_ui_locked(true)
 	_sync_compress_button_state()
-	ui["live_status_label"].text = "🗜️ Сжимаю контекст чата..."
+	ui["live_status_label"].text = "🗜️ Автосжатие контекста чата..." if auto_triggered else "🗜️ Сжимаю контекст чата..."
 	_set_live_status_color(true)
 
 	var compress_msgs: Array = [
-		{"role": "system", "content": "Ты сжимаешь историю диалога для сохранения рабочей памяти (контекста). Составь плотное, точное и структурированное резюме на языке диалога: 1) цель и тема обсуждения; 2) все важные факты, числа, ID, имена, код/решения; 3) текущее состояние и открытые вопросы. Без воды."},
+		{"role": "system", "content": "Ты сжимаешь историю диалога для сохранения рабочей памяти (контекста). Составь плотное, точное и структурированное резюме на языке диалога: 1) цель и тема обсуждения; 2) все важные факты, пути файлов, числа, ID, имена, код/решения; 3) текущее состояние и открытые вопросы. Без воды."},
 		{"role": "user", "content": "Сожми следующий контекст диалога:\n\n" + "\n\n".join(ctx_lines)}
 	]
 	var t0_c: int = Time.get_ticks_msec()
@@ -2488,7 +2559,8 @@ func _on_compress_context_requested() -> void:
 		get_tree(),
 		func(el: float, tok: int):
 			if ui.has("live_status_label"):
-				ui["live_status_label"].text = "🗜️ Сжимаю контекст... (⏱️ %.1fs | 🔢 %d tok)" % [el, tok],
+				var pref: String = "🗜️ Автосжатие" if auto_triggered else "🗜️ Сжимаю контекст"
+				ui["live_status_label"].text = "%s... (⏱️ %.1fs | 🔢 %d tok)" % [pref, el, tok],
 		false
 	)
 	var dt_c: float = (Time.get_ticks_msec() - t0_c) / 1000.0
@@ -2500,15 +2572,16 @@ func _on_compress_context_requested() -> void:
 		set_ui_locked(false)
 		_sync_compress_button_state()
 		show_toast("❌ Не удалось сжать контекст: " + str(res.get("error", "пустой ответ")))
+		call_deferred("_dispatch_next_queued_request")
 		return
 
 	var summary_txt: String = str(res.get("content", "")).strip_edges()
 	var sum_tok: int = int(res.get("tokens", ApiClient.estimate_tokens(summary_txt)))
-	# Исключаем старые сообщения из контекста (не удаляя их из ленты!), а сжатое резюме включаем в контекст
-	for entry_var in story.chat_story_log:
-		if entry_var is Dictionary:
-			(entry_var as Dictionary)["user_in_context"] = false
-			(entry_var as Dictionary)["assistant_in_context"] = false
+	# Исключаем сжатые сообщения из контекста (не удаляя их из ленты!), а резюме включаем в контекст
+	for c_idx in compress_indices:
+		if c_idx >= 0 and c_idx < story.chat_story_log.size() and story.chat_story_log[c_idx] is Dictionary:
+			(story.chat_story_log[c_idx] as Dictionary)["user_in_context"] = false
+			(story.chat_story_log[c_idx] as Dictionary)["assistant_in_context"] = false
 
 	var sum_entry: Dictionary = {
 		"action": "",
@@ -2528,10 +2601,15 @@ func _on_compress_context_requested() -> void:
 		"model": api.model_name,
 		"address": api.base_url,
 		"is_summary": true,
+		"auto_compressed": auto_triggered,
 		"user_in_context": false,
 		"assistant_in_context": true
 	}
-	story.chat_story_log.append(sum_entry)
+	if preserve_last_idx >= 0 and preserve_last_idx <= story.chat_story_log.size():
+		story.chat_story_log.insert(preserve_last_idx, sum_entry)
+	else:
+		story.chat_story_log.append(sum_entry)
+	_last_auto_compress_log_size = story.chat_story_log.size()
 	story.chat_tokens += sum_tok
 	_recalculate_chat_context_tokens()
 	set_ui_locked(false)
@@ -2539,7 +2617,9 @@ func _on_compress_context_requested() -> void:
 	update_smartbar_ui()
 	rebuild_narrative()
 	_trigger_auto_save()
-	show_toast("🗜️ Контекст сжат: %d → %d tok" % [before_tok, story.chat_context_tokens])
+	var toast_pref: String = "🗜️ Автосжатие контекста" if auto_triggered else "🗜️ Контекст сжат"
+	show_toast("%s: %d → %d tok" % [toast_pref, before_tok, story.chat_context_tokens])
+	call_deferred("_dispatch_next_queued_request")
 
 func _format_compact_num(n: int) -> String:
 	if n >= 1000000:
@@ -5784,6 +5864,10 @@ func _on_toggle_project_file_tree() -> void:
 	if _project_tree_expanded:
 		_rebuild_project_file_tree()
 	_update_project_banner()
+
+func _refresh_project_tree_if_open() -> void:
+	if _project_tree_expanded and _project_tree != null:
+		_rebuild_project_file_tree()
 
 func _rebuild_project_file_tree() -> void:
 	if _project_tree == null or project_manager == null or not project_manager.is_active:

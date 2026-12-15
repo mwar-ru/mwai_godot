@@ -777,22 +777,41 @@ static func build_unified_diff(rel_path: String, old_text: String, new_text: Str
 		"stats": "+%d / -%d" % [added, removed]
 	}
 
-func _read_text_file_safe(abs_path: String, max_chars: int = 16000) -> String:
+static func read_text_with_encoding(abs_path: String, max_bytes: int = MAX_READ_BYTES) -> Dictionary:
 	if not FileAccess.file_exists(abs_path):
-		return ""
+		return {"ok": false, "text": "", "encoding": "utf-8", "truncated": false}
 	var f: FileAccess = FileAccess.open(abs_path, FileAccess.READ)
 	if f == null:
-		return ""
+		return {"ok": false, "text": "", "encoding": "utf-8", "truncated": false}
 	var sz: int = f.get_length()
-	if sz > MAX_READ_BYTES:
-		var buf: PackedByteArray = f.get_buffer(MAX_READ_BYTES)
-		f.close()
-		var s_big: String = strip_bom_prefix(buf.get_string_from_utf8())
-		return s_big.substr(0, mini(s_big.length(), max_chars)) + "\n...[файл обрезан по лимиту]"
-	var txt: String = strip_bom_prefix(f.get_as_text())
+	var truncated: bool = sz > max_bytes
+	var read_len: int = mini(sz, max_bytes)
+	var buf: PackedByteArray = f.get_buffer(read_len)
 	f.close()
+	var enc: String = "utf-8"
+	var txt: String = ""
+	if buf.size() >= 2 and buf[0] == 0xFF and buf[1] == 0xFE:
+		enc = "utf-16-le"
+		var body_u16: PackedByteArray = buf.slice(2)
+		if body_u16.size() % 2 == 1:
+			body_u16.resize(body_u16.size() - 1)
+		txt = body_u16.get_string_from_utf16()
+	elif buf.size() >= 3 and buf[0] == 0xEF and buf[1] == 0xBB and buf[2] == 0xBF:
+		enc = "utf-8-bom"
+		txt = buf.slice(3).get_string_from_utf8()
+	else:
+		txt = strip_bom_prefix(buf.get_string_from_utf8())
+	return {"ok": true, "text": txt, "encoding": enc, "truncated": truncated}
+
+func _read_text_file_safe(abs_path: String, max_chars: int = 16000) -> String:
+	var r: Dictionary = read_text_with_encoding(abs_path, MAX_READ_BYTES)
+	if not bool(r.get("ok", false)):
+		return ""
+	var txt: String = str(r.get("text", ""))
 	if txt.length() > max_chars:
 		return txt.substr(0, max_chars) + "\n...[файл обрезан по лимиту]"
+	if bool(r.get("truncated", false)):
+		return txt + "\n...[файл обрезан по лимиту]"
 	return txt
 
 func _extract_referenced_md_paths(md_content: String) -> Array[String]:
@@ -924,11 +943,40 @@ func build_project_system_prompt(compact: bool = false) -> String:
 # ВЫПОЛНЕНИЕ ИНСТРУМЕНТОВ ПРОЕКТА
 # ==============================================================================
 
+static func normalize_project_tool_name(tool_name: String) -> String:
+	var t: String = tool_name.strip_edges().to_lower()
+	match t:
+		"list_files", "list_dir", "list_directory", "ls":
+			return "project_list_files"
+		"read_file", "read", "cat", "view_file":
+			return "project_read_file"
+		"write_file", "create_file", "save_file":
+			return "project_write_file"
+		"edit_file", "replace_in_file", "patch_file":
+			return "project_edit_file"
+		"delete_file", "remove_file", "rm":
+			return "project_delete_file"
+		"search_text", "grep", "search_files", "find_text":
+			return "project_search_text"
+		"get_standard_agents_template", "standard_agents_template":
+			return "project_get_standard_agents_template"
+		_:
+			return tool_name.strip_edges()
+
 static func is_project_tool(tool_name: String) -> bool:
-	return PROJECT_TOOLS.has(tool_name.strip_edges())
+	var norm: String = normalize_project_tool_name(tool_name)
+	return PROJECT_TOOLS.has(norm)
+
+static func _arg_str(args: Dictionary, keys: Array[String], fallback: String = "") -> String:
+	for k in keys:
+		if args.has(k):
+			var v: Variant = args.get(k)
+			if v != null:
+				return str(v)
+	return fallback
 
 func execute_tool(tool_name: String, args: Dictionary) -> Dictionary:
-	var t_name: String = tool_name.strip_edges()
+	var t_name: String = normalize_project_tool_name(tool_name)
 	match t_name:
 		"project_list_files":
 			return _tool_list_files(args)
@@ -951,8 +999,8 @@ func execute_tool(tool_name: String, args: Dictionary) -> Dictionary:
 			return {"ok": false, "error": "Неизвестный инструмент проекта: " + t_name}
 
 func _tool_list_files(args: Dictionary) -> Dictionary:
-	var sub_p: String = str(args.get("path", "")).strip_edges()
-	var max_d: int = clampi(int(args.get("max_depth", 3)), 1, 6)
+	var sub_p: String = _arg_str(args, ["path", "dir", "directory", "folder"], "").strip_edges()
+	var max_d: int = clampi(int(args.get("max_depth", args.get("depth", 3))), 1, 6)
 	var res: Dictionary = resolve_safe_path(sub_p, true, false)
 	if not bool(res.get("ok", false)):
 		return res
@@ -968,7 +1016,7 @@ func _tool_list_files(args: Dictionary) -> Dictionary:
 	return {"ok": true, "output": "Файлы в «%s» (%d):\n%s%s" % [str(res["rel_path"]), out.size(), "\n".join(out), suffix]}
 
 func _tool_read_file(args: Dictionary) -> Dictionary:
-	var raw_p: String = str(args.get("path", "")).strip_edges()
+	var raw_p: String = _arg_str(args, ["path", "file_path", "filepath", "file", "filename"], "").strip_edges()
 	var res: Dictionary = resolve_safe_path(raw_p, false, false)
 	if not bool(res.get("ok", false)):
 		return res
@@ -976,11 +1024,13 @@ func _tool_read_file(args: Dictionary) -> Dictionary:
 	var rel_p: String = str(res["rel_path"])
 	if not FileAccess.file_exists(abs_p):
 		return {"ok": false, "error": "Файл не найден: " + rel_p}
-	var txt: String = _read_text_file_safe(abs_p, 64000)
+	var txt: String = _read_text_file_safe(abs_p, 64000).replace("\r\n", "\n")
 	var all_lines: PackedStringArray = txt.split("\n")
 	var total_l: int = all_lines.size()
-	var start_l: int = maxi(1, int(args.get("start_line", 1)))
+	var start_l: int = maxi(1, int(args.get("start_line", args.get("offset", 1))))
 	var end_l: int = int(args.get("end_line", 0))
+	if end_l <= 0 and args.has("limit") and int(args.get("limit", 0)) > 0:
+		end_l = start_l + int(args.get("limit", 200)) - 1
 	if end_l <= 0:
 		end_l = mini(total_l, start_l + 299)
 	else:
@@ -992,8 +1042,8 @@ func _tool_read_file(args: Dictionary) -> Dictionary:
 	return {"ok": true, "output": header + "\n" + "\n".join(out_l)}
 
 func _tool_write_file(args: Dictionary) -> Dictionary:
-	var raw_p: String = str(args.get("path", "")).strip_edges()
-	var content: String = str(args.get("content", ""))
+	var raw_p: String = _arg_str(args, ["path", "file_path", "filepath", "file", "filename"], "").strip_edges()
+	var content: String = _arg_str(args, ["content", "text", "data", "body"], "")
 	var req_enc: String = str(args.get("encoding", "")).strip_edges()
 	var res: Dictionary = resolve_safe_path(raw_p, false, false)
 	if not bool(res.get("ok", false)):
@@ -1007,7 +1057,7 @@ func _tool_write_file(args: Dictionary) -> Dictionary:
 			return {"ok": false, "error": "Не удалось создать родительскую папку для %s (код %d)" % [rel_p, mk_err]}
 	var existed: bool = FileAccess.file_exists(abs_p)
 	var prev_enc: String = detect_file_encoding(abs_p) if existed else ""
-	var prev_content: String = _read_text_file_safe(abs_p, 262144) if existed else ""
+	var prev_content: String = _read_text_file_safe(abs_p, 262144).replace("\r\n", "\n") if existed else ""
 	var enc_to_use: String = resolve_write_encoding(rel_p, req_enc, prev_enc)
 	var w_res: Dictionary = write_text_with_encoding(abs_p, content, enc_to_use)
 	if not bool(w_res.get("ok", false)):
@@ -1016,7 +1066,7 @@ func _tool_write_file(args: Dictionary) -> Dictionary:
 		refresh_agents_docs_index()
 	var line_cnt: int = content.split("\n").size()
 	var action_word: String = "Перезаписан" if existed else "Создан"
-	var diff_info: Dictionary = build_unified_diff(rel_p, prev_content, content, not existed)
+	var diff_info: Dictionary = build_unified_diff(rel_p, prev_content, content.replace("\r\n", "\n"), not existed)
 	var diff_stats: String = str(diff_info.get("stats", ""))
 	var enc_note: String = ", кодировка: %s" % enc_to_use
 	var summary: String = "%s файл %s (%d строк, %d байт%s%s)." % [
@@ -1034,9 +1084,9 @@ func _tool_write_file(args: Dictionary) -> Dictionary:
 	}
 
 func _tool_edit_file(args: Dictionary) -> Dictionary:
-	var raw_p: String = str(args.get("path", "")).strip_edges()
-	var old_text: String = str(args.get("old_text", ""))
-	var new_text: String = str(args.get("new_text", ""))
+	var raw_p: String = _arg_str(args, ["path", "file_path", "filepath", "file", "filename"], "").strip_edges()
+	var old_text: String = _arg_str(args, ["old_text", "old_string", "search", "find", "target"], "")
+	var new_text: String = _arg_str(args, ["new_text", "new_string", "replace", "replacement"], "")
 	var replace_all: bool = bool(args.get("replace_all", false))
 	var req_enc: String = str(args.get("encoding", "")).strip_edges()
 	if old_text == "":
@@ -1048,25 +1098,29 @@ func _tool_edit_file(args: Dictionary) -> Dictionary:
 	var rel_p: String = str(res["rel_path"])
 	if not FileAccess.file_exists(abs_p):
 		return {"ok": false, "error": "Файл не найден: " + rel_p}
-	var prev_enc: String = detect_file_encoding(abs_p)
-	var f_r: FileAccess = FileAccess.open(abs_p, FileAccess.READ)
-	if f_r == null:
+	var read_res: Dictionary = read_text_with_encoding(abs_p, 1024 * 1024)
+	if not bool(read_res.get("ok", false)):
 		return {"ok": false, "error": "Не удалось прочитать файл: " + rel_p}
-	var orig: String = strip_bom_prefix(f_r.get_as_text())
-	f_r.close()
-	var idx: int = orig.find(old_text)
+	var prev_enc: String = str(read_res.get("encoding", "utf-8"))
+	var orig_raw: String = str(read_res.get("text", ""))
+	var has_crlf: bool = orig_raw.contains("\r\n")
+	var orig: String = orig_raw.replace("\r\n", "\n")
+	var old_norm: String = old_text.replace("\r\n", "\n")
+	var new_norm: String = new_text.replace("\r\n", "\n")
+	var idx: int = orig.find(old_norm)
 	if idx == -1:
 		return {"ok": false, "error": "Фрагмент old_text не найден в %s. Сначала прочитайте актуальное содержимое через project_read_file." % rel_p}
 	var updated: String = ""
 	var count_rep: int = 0
 	if replace_all:
-		count_rep = orig.count(old_text)
-		updated = orig.replace(old_text, new_text)
+		count_rep = orig.count(old_norm)
+		updated = orig.replace(old_norm, new_norm)
 	else:
 		count_rep = 1
-		updated = orig.substr(0, idx) + new_text + orig.substr(idx + old_text.length())
+		updated = orig.substr(0, idx) + new_norm + orig.substr(idx + old_norm.length())
 	var enc_to_use: String = resolve_write_encoding(rel_p, req_enc, prev_enc)
-	var w_res: Dictionary = write_text_with_encoding(abs_p, updated, enc_to_use)
+	var to_write: String = updated.replace("\n", "\r\n") if has_crlf else updated
+	var w_res: Dictionary = write_text_with_encoding(abs_p, to_write, enc_to_use)
 	if not bool(w_res.get("ok", false)):
 		return {"ok": false, "error": "Не удалось сохранить изменения в файл: " + rel_p}
 	if rel_p.to_lower().ends_with(".md"):
@@ -1087,7 +1141,7 @@ func _tool_edit_file(args: Dictionary) -> Dictionary:
 	}
 
 func _tool_delete_file(args: Dictionary) -> Dictionary:
-	var raw_p: String = str(args.get("path", "")).strip_edges()
+	var raw_p: String = _arg_str(args, ["path", "file_path", "filepath", "file", "filename"], "").strip_edges()
 	var res: Dictionary = resolve_safe_path(raw_p, false, false)
 	if not bool(res.get("ok", false)):
 		return res
@@ -1101,18 +1155,21 @@ func _tool_delete_file(args: Dictionary) -> Dictionary:
 	return {"ok": true, "output": "Удалено: " + rel_p}
 
 func _tool_search_text(args: Dictionary) -> Dictionary:
-	var query: String = str(args.get("query", "")).strip_edges()
+	var query: String = _arg_str(args, ["query", "pattern", "text", "needle", "search"], "").strip_edges()
 	if query == "":
 		return {"ok": false, "error": "Укажите строку поиска query."}
-	var sub_p: String = str(args.get("path", "")).strip_edges()
-	var max_res: int = clampi(int(args.get("max_results", 40)), 1, 100)
+	var sub_p: String = _arg_str(args, ["path", "file_path", "dir", "directory"], "").strip_edges()
+	var max_res: int = clampi(int(args.get("max_results", args.get("limit", 40))), 1, 100)
 	var res: Dictionary = resolve_safe_path(sub_p, true, false)
 	if not bool(res.get("ok", false)):
 		return res
 	var abs_p: String = str(res["abs_path"])
 	var rel_base: String = "" if str(res["rel_path"]) == "." else str(res["rel_path"])
 	var all_entries: Array[String] = []
-	_collect_directory_tree(abs_p, rel_base, 1, 5, all_entries, 400)
+	if FileAccess.file_exists(abs_p) and not DirAccess.dir_exists_absolute(abs_p):
+		all_entries.append(rel_base)
+	else:
+		_collect_directory_tree(abs_p, rel_base, 1, 5, all_entries, 400)
 	var q_low: String = query.to_lower()
 	var hits: Array[String] = []
 	for entry in all_entries:
@@ -1132,17 +1189,25 @@ func _tool_search_text(args: Dictionary) -> Dictionary:
 			continue
 		var raw_bytes: PackedByteArray = f.get_buffer(f.get_length())
 		f.close()
-		# Пропускаем бинарные файлы (наличие нулевого байта в начале)
-		var is_bin: bool = false
-		var check_n: int = mini(raw_bytes.size(), 512)
-		for bi in range(check_n):
-			if raw_bytes[bi] == 0:
-				is_bin = true
-				break
-		if is_bin:
-			continue
-		var txt: String = raw_bytes.get_string_from_utf8()
-		var flines: PackedStringArray = txt.split("\n")
+		var is_utf16_le: bool = raw_bytes.size() >= 2 and raw_bytes[0] == 0xFF and raw_bytes[1] == 0xFE
+		if not is_utf16_le:
+			var is_bin: bool = false
+			var check_n: int = mini(raw_bytes.size(), 512)
+			for bi in range(check_n):
+				if raw_bytes[bi] == 0:
+					is_bin = true
+					break
+			if is_bin:
+				continue
+		var txt: String = ""
+		if is_utf16_le:
+			var body_u16: PackedByteArray = raw_bytes.slice(2)
+			if body_u16.size() % 2 == 1:
+				body_u16.resize(body_u16.size() - 1)
+			txt = body_u16.get_string_from_utf16()
+		else:
+			txt = strip_bom_prefix(raw_bytes.get_string_from_utf8())
+		var flines: PackedStringArray = txt.replace("\r\n", "\n").split("\n")
 		for li in range(flines.size()):
 			if hits.size() >= max_res:
 				break
