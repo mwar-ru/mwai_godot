@@ -6232,8 +6232,8 @@ func _strip_interruption_banners(raw_nar: String) -> String:
 		if idx >= 0:
 			out = out.substr(0, idx)
 	var err_idx: int = out.find("[color=#f87171]❌ Ошибка обращения к модели:")
-		if err_idx >= 0:
-			out = out.substr(0, err_idx)
+	if err_idx >= 0:
+		out = out.substr(0, err_idx)
 	return out.strip_edges()
 
 func resume_interrupted_entry(entry_idx: int) -> void:

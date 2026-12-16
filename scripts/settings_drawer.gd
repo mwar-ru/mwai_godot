@@ -1599,7 +1599,7 @@ func build_ui() -> void:
 				ext_row.add_theme_constant_override("separation", 6)
 				var g_ext_root_le: LineEdit = LineEdit.new()
 				g_ext_root_le.text = git_manager.external_git_root
-				g_ext_root_le.placeholder_text = "Например: C:\GitRepos — внутри создастся <repo>.git"
+				g_ext_root_le.placeholder_text = "Например: C:\\GitRepos — внутри создастся <repo>.git"
 				g_ext_root_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				g_ext_root_le.custom_minimum_size = Vector2(0, 32)
 				g_ext_root_le.add_theme_font_size_override("font_size", small_f)
