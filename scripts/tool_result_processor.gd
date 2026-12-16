@@ -105,8 +105,42 @@ func execute_local_call(tool_name: String, args: Dictionary) -> Dictionary:
 		}
 	return {"is_error": false, "output": execute_query_on_entry(entry, args)}
 
+static func strip_ansi_and_control(text: String) -> String:
+	if text == "":
+		return ""
+	var cleaned: String = text.replace("\r\n", "\n").replace("\r", "\n")
+	# Strip ANSI CSI (ESC[...m / cursor) and OSC (ESC]...BEL/ST) escape sequences cleanly
+	if cleaned.find(String.chr(27)) >= 0:
+		var re_csi: RegEx = RegEx.new()
+		if re_csi.compile("\u001b\\[[0-9;?]*[ -/]*[@-~]") == OK:
+			cleaned = re_csi.sub(cleaned, "", true)
+		var re_osc: RegEx = RegEx.new()
+		if re_osc.compile("\u001b\\][^\u0007\u001b]*(?:\u0007|\u001b\\\\)") == OK:
+			cleaned = re_osc.sub(cleaned, "", true)
+	var n: int = cleaned.length()
+	var has_bad: bool = false
+	for i in range(n):
+		var cp: int = cleaned.unicode_at(i)
+		if cp < 32 and cp != 9 and cp != 10:
+			has_bad = true
+			break
+	if not has_bad:
+		return cleaned
+	var out_parts: PackedStringArray = PackedStringArray()
+	var start_i: int = 0
+	for i in range(n):
+		var cp: int = cleaned.unicode_at(i)
+		if cp < 32 and cp != 9 and cp != 10:
+			if i > start_i:
+				out_parts.append(cleaned.substr(start_i, i - start_i))
+			start_i = i + 1
+	if start_i < n:
+		out_parts.append(cleaned.substr(start_i))
+	return "".join(out_parts)
+
 func format_tool_output(source: String, tool_name: String, raw_text: String, is_error: bool, extract_spec: Dictionary = {}) -> Dictionary:
-	var safe_raw: String = raw_text if raw_text != "" else "(пустой ответ)"
+	var cleaned_raw: String = strip_ansi_and_control(raw_text)
+	var safe_raw: String = cleaned_raw if cleaned_raw != "" else "(пустой ответ)"
 	var entry: Dictionary = store(source, tool_name, safe_raw)
 	var rid: String = str(entry.get("id", "res_1"))
 	var st_lbl: String = "ОШИБКА" if is_error else "OK"

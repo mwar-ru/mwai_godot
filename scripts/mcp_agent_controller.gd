@@ -1104,6 +1104,7 @@ func export_interrupted_snapshot() -> Dictionary:
 		"user_timestamp": _user_timestamp,
 		"attachments": FileAttachmentManager.strip_heavy_fields_for_history(_user_attachments),
 		"traces": _traces.duplicate(true),
+		"mcp_calls": _traces.duplicate(true),
 		"thinking": _thinking,
 		"partial_narrative": _pending_narrative,
 		"no_context": _no_context,

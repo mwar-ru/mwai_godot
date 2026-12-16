@@ -26,6 +26,7 @@ signal stream_error(error_message: String)
 signal stream_canceled(partial_narrative: String, partial_thinking: String, stats: Dictionary)
 signal model_context_limit_updated(limit_tokens: int)
 signal model_reasoning_capability_updated(capability: String, reason: String)
+signal reasoning_efforts_discovered(supported_efforts: Array, suggested_effort: String, bad_effort: String)
 
 const MODEL_CTX_CACHE_PATH: String = "user://model_ctx_cache.json"
 const REASONING_CACHE_PATH: String = "user://model_reasoning_cache.json"
@@ -145,6 +146,31 @@ func clear_ctx_cache_for_url(p_url: String) -> void:
 func clear_provider_caches(p_url: String) -> void:
 	clear_reasoning_cache_for_url(p_url)
 	clear_ctx_cache_for_url(p_url)
+
+# RFC 8259 safe JSON serializer: Godot JSON.stringify leaves raw ASCII control chars (e.g. U+001B ESC from ANSI CI logs)
+# unescaped inside JSON strings, causing strict servers like llama.cpp (nlohmann::json) to reject requests with HTTP 400.
+static func safe_json_stringify(val: Variant) -> String:
+	var raw_s: String = JSON.stringify(val)
+	var n: int = raw_s.length()
+	var has_ctrl: bool = false
+	for i in range(n):
+		if raw_s.unicode_at(i) < 32:
+			has_ctrl = true
+			break
+	if not has_ctrl:
+		return raw_s
+	var out_parts: PackedStringArray = PackedStringArray()
+	var chunk_start: int = 0
+	for i in range(n):
+		var cp: int = raw_s.unicode_at(i)
+		if cp < 32:
+			if i > chunk_start:
+				out_parts.append(raw_s.substr(chunk_start, i - chunk_start))
+			out_parts.append("\\u%04x" % cp)
+			chunk_start = i + 1
+	if chunk_start < n:
+		out_parts.append(raw_s.substr(chunk_start))
+	return "".join(out_parts)
 
 static func _reasoning_source_priority(src: String) -> int:
 	match src:
@@ -329,6 +355,7 @@ func record_model_reasoning_capability(p_url: String, p_model: String, cap_mode:
 	var prev_mode: String = str(prev.get("mode", ""))
 	var prev_de: String = str(prev.get("default_effort", ""))
 	var prev_ef: Array = prev.get("efforts", []) if (prev.get("efforts", []) is Array) else []
+	var prev_verified: bool = bool(prev.get("efforts_verified", false))
 	if prev_src == "manual" and source != "manual":
 		return
 	if not prev.is_empty() and _reasoning_source_priority(source) < _reasoning_source_priority(prev_src):
@@ -341,17 +368,172 @@ func record_model_reasoning_capability(p_url: String, p_model: String, cap_mode:
 		var ne: String = normalize_effort_name(str(ev))
 		if ne != "" and ne != "none" and not norm_ef.has(ne):
 			norm_ef.append(ne)
-	if norm_ef.is_empty() and not prev_ef.is_empty() and cap_mode != REASONING_NONE:
+	var keep_verified: bool = prev_verified and not prev_ef.is_empty() and cap_mode != REASONING_NONE
+	if keep_verified:
+		norm_ef = prev_ef.duplicate()
+		if norm_de == "" or not norm_ef.has(norm_de):
+			norm_de = prev_de if (prev_de != "" and norm_ef.has(prev_de)) else pick_middle_reasoning_effort(norm_ef)
+	elif norm_ef.is_empty() and not prev_ef.is_empty() and cap_mode != REASONING_NONE:
 		norm_ef = prev_ef.duplicate()
 	if cap_mode == REASONING_NONE:
 		norm_de = ""
 		norm_ef = []
-	var changed: bool = (prev_mode != cap_mode) or (prev_src != source) or (prev_de != norm_de) or (str(prev_ef) != str(norm_ef))
-	_model_reasoning_cache[key] = {"mode": cap_mode, "source": source, "reason": reason, "default_effort": norm_de, "efforts": norm_ef}
+		keep_verified = false
+	var changed: bool = (prev_mode != cap_mode) or (prev_src != source) or (prev_de != norm_de) or (str(prev_ef) != str(norm_ef)) or (prev_verified != keep_verified)
+	_model_reasoning_cache[key] = {"mode": cap_mode, "source": source, "reason": reason, "default_effort": norm_de, "efforts": norm_ef, "efforts_verified": keep_verified}
 	if save_now and changed:
 		_save_reasoning_cache()
 	if changed and _ctx_cache_key(base_url, model_name) == key:
 		model_reasoning_capability_updated.emit(cap_mode, reason)
+
+static func pick_middle_reasoning_effort(efforts: Array) -> String:
+	var order: Array[String] = ["minimal", "low", "medium", "high", "xhigh"]
+	var active: Array[String] = []
+	for lvl in order:
+		for ev in efforts:
+			if normalize_effort_name(str(ev)) == lvl and not active.has(lvl):
+				active.append(lvl)
+	if active.is_empty():
+		return ""
+	return active[int(active.size() / 2)]
+
+static func parse_unsupported_reasoning_effort_error(raw_err: String) -> Dictionary:
+	var res: Dictionary = {"matched": false, "bad_effort": "", "supported_efforts": [], "supports_none": false, "suggested_effort": ""}
+	var msg_text: String = raw_err
+	var j_start: int = raw_err.find("{")
+	if j_start >= 0:
+		var parsed_j: Variant = JSON.parse_string(raw_err.substr(j_start))
+		if parsed_j is Dictionary:
+			var pd: Dictionary = parsed_j as Dictionary
+			if pd.has("error") and pd["error"] is Dictionary:
+				var em: String = str((pd["error"] as Dictionary).get("message", "")).strip_edges()
+				if em != "":
+					msg_text = em
+			elif pd.has("message"):
+				var em2: String = str(pd.get("message", "")).strip_edges()
+				if em2 != "":
+					msg_text = em2
+	var low: String = msg_text.to_lower()
+	if not ("reasoning_effort" in low or "reasoning.effort" in low or ("effort" in low and ("supported levels" in low or "supported values" in low or "allowed values" in low))):
+		return res
+	if not ("not supported" in low or "unsupported" in low or "invalid" in low or "supported levels" in low or "supported values" in low or "allowed" in low):
+		return res
+
+	var bad_eff: String = ""
+	var re_bad: RegEx = RegEx.new()
+	if re_bad.compile("(?i)(?:reasoning[_.]effort|invalid value[:\\s]+)[\\s\\\\\"'`]+([a-z0-9_-]+)") == OK:
+		var m_bad: RegExMatch = re_bad.search(msg_text)
+		if m_bad != null:
+			bad_eff = normalize_effort_name(m_bad.get_string(1))
+
+	var markers: Array[String] = [
+		"supported levels:",
+		"supported values are:",
+		"supported values:",
+		"allowed levels:",
+		"allowed values:",
+		"valid levels:",
+		"valid values:"
+	]
+	var list_tail: String = ""
+	for mk in markers:
+		var mi: int = low.find(mk)
+		if mi >= 0:
+			list_tail = msg_text.substr(mi + mk.length())
+			break
+	if list_tail == "":
+		return res
+
+	var cut_idx: int = list_tail.length()
+	for stop_ch in ["\"", "}", "\n", "\r", ";", "."]:
+		var si: int = list_tail.find(stop_ch)
+		if si >= 0 and si < cut_idx:
+			cut_idx = si
+	list_tail = list_tail.substr(0, cut_idx)
+
+	var norm_tail: String = list_tail.replace("[", " ").replace("]", " ").replace("(", " ").replace(")", " ").replace("'", " ").replace("`", " ").replace("/", ",").replace(" or ", ",").replace(" and ", ",")
+	var found_active: Array[String] = []
+	var supports_none: bool = false
+	for part in norm_tail.split(","):
+		var tok: String = normalize_effort_name(part.strip_edges())
+		if tok == "":
+			continue
+		if tok == "none":
+			supports_none = true
+		elif not found_active.has(tok):
+			found_active.append(tok)
+
+	var ordered_active: Array[String] = []
+	for lvl in ["minimal", "low", "medium", "high", "xhigh"]:
+		if found_active.has(lvl):
+			ordered_active.append(lvl)
+	if ordered_active.is_empty():
+		return res
+
+	var suggested: String = pick_middle_reasoning_effort(ordered_active)
+	res["matched"] = true
+	res["bad_effort"] = bad_eff
+	res["supported_efforts"] = ordered_active
+	res["supports_none"] = supports_none
+	res["suggested_effort"] = suggested
+	return res
+
+func _handle_unsupported_reasoning_effort_error(raw_err: String) -> Dictionary:
+	var parsed: Dictionary = parse_unsupported_reasoning_effort_error(raw_err)
+	if not bool(parsed.get("matched", false)):
+		return {"handled": false}
+	var sup_effs: Array = parsed.get("supported_efforts", [])
+	var suggested: String = str(parsed.get("suggested_effort", "")).strip_edges()
+	var bad_eff: String = str(parsed.get("bad_effort", "")).strip_edges()
+	if sup_effs.is_empty() or suggested == "":
+		return {"handled": false}
+	var supports_none: bool = bool(parsed.get("supports_none", false))
+
+	_load_reasoning_cache()
+	var key: String = _ctx_cache_key(base_url, model_name)
+	var prev: Dictionary = _model_reasoning_cache.get(key, {}) if (_model_reasoning_cache.get(key, {}) is Dictionary) else {}
+	var cur_cap: Dictionary = get_model_reasoning_capability(base_url, model_name)
+	var cap_mode: String = str(prev.get("mode", cur_cap.get("mode", REASONING_HYBRID)))
+	if cap_mode == REASONING_NONE:
+		cap_mode = REASONING_HYBRID if supports_none else REASONING_ONLY
+	var prev_src: String = str(prev.get("source", cur_cap.get("source", "runtime")))
+	var reason_txt: String = "Подтверждённые сервером уровни: " + ", ".join(sup_effs)
+	_model_reasoning_cache[key] = {
+		"mode": cap_mode,
+		"source": prev_src if prev_src != "" else "runtime",
+		"reason": reason_txt,
+		"default_effort": suggested,
+		"efforts": sup_effs.duplicate(),
+		"efforts_verified": true
+	}
+	_save_reasoning_cache()
+
+	reasoning_effort = suggested
+	if suggested != "none" and not supports_none:
+		fast_mode = false
+
+	model_reasoning_capability_updated.emit(cap_mode, reason_txt)
+	reasoning_efforts_discovered.emit(sup_effs.duplicate(), suggested, bad_eff)
+
+	var sup_labels: Array[String] = []
+	for lv in sup_effs:
+		var lvs: String = str(lv)
+		sup_labels.append("%s (%s)" % [format_reasoning_effort_ru(lvs), lvs])
+	var bad_part: String = ("«%s» (%s)" % [format_reasoning_effort_ru(bad_eff), bad_eff]) if bad_eff != "" else "выбранный уровень"
+	var sug_label: String = "«%s» (%s)" % [format_reasoning_effort_ru(suggested), suggested]
+	var friendly: String = (
+		"Уровень размышлений %s не поддерживается шаблоном модели.\n" % bad_part
+		+ "✅ Реальные уровни модели сохранены и обновлены в интерфейсе: %s.\n" % ", ".join(sup_labels)
+		+ "🧠 Автоматически выбран средний из доступных: %s.\n\n" % sug_label
+		+ "👉 Нажмите «▶ Продолжить с места обрыва» — запрос сразу продолжится с уровнем %s. Либо сначала выберите другой уровень на кнопке размышлений и затем нажмите «▶ Продолжить с места обрыва»." % sug_label
+	)
+	return {
+		"handled": true,
+		"friendly_message": friendly,
+		"supported_efforts": sup_effs,
+		"suggested_effort": suggested,
+		"bad_effort": bad_eff
+	}
 
 func get_model_reasoning_effort_options(p_url: String = "", p_model: String = "") -> Array[String]:
 	var use_url: String = p_url if p_url.strip_edges() != "" else base_url
@@ -805,7 +987,7 @@ func fetch_active_model_context_limit(tree: SceneTree) -> int:
 			var req: HTTPRequest = HTTPRequest.new()
 			req.timeout = 6.0
 			tree.root.add_child(req)
-			var body_json: String = JSON.stringify({"name": model_name, "model": model_name})
+			var body_json: String = safe_json_stringify({"name": model_name, "model": model_name})
 			var err: int = req.request(url_show, _get_headers(prov), HTTPClient.METHOD_POST, body_json)
 			if err == OK:
 				var res: Array = await req.request_completed
@@ -1752,7 +1934,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		client.close()
 		_emit_stream_canceled({}, req_fast_mode, req_start_ms, effective_msgs)
 		return
-	err = client.request(HTTPClient.METHOD_POST, endpoint, _get_headers(active_prov), JSON.stringify(payload_dict))
+	err = client.request(HTTPClient.METHOD_POST, endpoint, _get_headers(active_prov), safe_json_stringify(payload_dict))
 	if err != OK:
 		_has_active_request = false
 		stream_error.emit("Ошибка запроса на %s (код %d)" % [_mask_endpoint(endpoint), err])
@@ -1807,6 +1989,11 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			clean_err += "\n💡 Подсказка: анонимный пул LLM7 AI перегружен или требует пополнения баланса (https://dash.llm7.io/#/billing). Переключитесь на Pollinations AI (openai-fast, без ключа) или добавьте бесплатный ключ БЕЗ карты в Groq / OpenRouter / Google Gemini."
 		_has_active_request = false
 		_active_stream_client = null
+		if response_code == 400 or response_code == 422:
+			var eff_fix: Dictionary = _handle_unsupported_reasoning_effort_error(clean_err)
+			if bool(eff_fix.get("handled", false)):
+				stream_error.emit(str(eff_fix.get("friendly_message", clean_err)))
+				return
 		stream_error.emit("HTTP %d от %s: %s" % [response_code, _mask_endpoint(endpoint), clean_err])
 		return
 
@@ -2298,7 +2485,7 @@ func send_chat_background_stream(messages: Array, tree: SceneTree, on_progress: 
 				elif is_local_srv:
 					payload["think"] = false
 
-	err = client.request(HTTPClient.METHOD_POST, endpoint, _get_headers(active_prov), JSON.stringify(payload))
+	err = client.request(HTTPClient.METHOD_POST, endpoint, _get_headers(active_prov), safe_json_stringify(payload))
 	if err != OK:
 		client.close()
 		return {"error": "Request failed on %s" % _mask_endpoint(endpoint)}

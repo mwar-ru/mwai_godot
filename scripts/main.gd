@@ -386,6 +386,8 @@ func _finish_startup_async() -> void:
 	_user_preferred_fast_mode = api.fast_mode
 	if api.has_signal("model_reasoning_capability_updated"):
 		api.model_reasoning_capability_updated.connect(_on_model_reasoning_capability_updated)
+	if api.has_signal("reasoning_efforts_discovered"):
+		api.reasoning_efforts_discovered.connect(_on_api_reasoning_efforts_discovered)
 	settings_drawer.set_mcp_managers(mcp_manager, custom_api_manager)
 	web_search_manager.enabled = settings_drawer.web_search_enabled
 	settings_drawer.open_vendors_requested.connect(_on_open_vendors_pressed)
@@ -2248,11 +2250,17 @@ func _on_stream_error(msg: String) -> void:
 		partial_think = (partial_think + _live_thinking_pending).strip_edges()
 	if partial_text == "" and interrupted_snap.has("partial_narrative"):
 		partial_text = str(interrupted_snap.get("partial_narrative", "")).strip_edges()
-	if partial_think == "" and interrupted_snap.has("thinking"):
-		partial_think = str(interrupted_snap.get("thinking", "")).strip_edges()
+	if interrupted_snap.has("thinking") and str(interrupted_snap.get("thinking", "")).strip_edges() != "":
+		var snap_err_th: String = str(interrupted_snap.get("thinking", "")).strip_edges()
+		if partial_think == "":
+			partial_think = snap_err_th
+		elif not partial_think.begins_with(snap_err_th) and not snap_err_th.ends_with(partial_think):
+			partial_think = snap_err_th + "\n\n" + partial_think
 	var interrupted_mcp_calls: Array = []
-	if interrupted_snap.has("mcp_calls") and interrupted_snap["mcp_calls"] is Array:
+	if interrupted_snap.has("mcp_calls") and interrupted_snap["mcp_calls"] is Array and not (interrupted_snap["mcp_calls"] as Array).is_empty():
 		interrupted_mcp_calls = (interrupted_snap["mcp_calls"] as Array).duplicate(true)
+	elif interrupted_snap.has("traces") and interrupted_snap["traces"] is Array and not (interrupted_snap["traces"] as Array).is_empty():
+		interrupted_mcp_calls = (interrupted_snap["traces"] as Array).duplicate(true)
 	clear_live_stream()
 
 	if sandbox_manager and sandbox_manager.is_generating_game:
@@ -2265,12 +2273,35 @@ func _on_stream_error(msg: String) -> void:
 		var healed_err_part: String = NarrativeManager.heal_partial_markdown(partial_text)
 		var err_block: String = "[color=#f87171]❌ Ошибка обращения к модели:\n" + msg + "[/color]"
 		var combined_nar: String = (healed_err_part + "\n\n[color=#fbbf24]⚠️ Ответ прерван:[/color]\n" + err_block) if healed_err_part != "" else err_block
+		var err_atts: Array = []
+		if pc_copy.has("attachments") and pc_copy["attachments"] is Array:
+			err_atts = (pc_copy["attachments"] as Array).duplicate(true)
+		elif interrupted_snap.has("attachments") and interrupted_snap["attachments"] is Array:
+			err_atts = (interrupted_snap["attachments"] as Array).duplicate(true)
+		var err_stats: Dictionary = {}
+		var acc_ct: int = int(interrupted_snap.get("acc_content_tokens", 0))
+		var acc_th: int = int(interrupted_snap.get("acc_thinking_tokens", 0))
+		var acc_tot: int = maxi(acc_ct + acc_th, int(interrupted_snap.get("acc_total_tokens", 0)))
+		var acc_time: float = float(interrupted_snap.get("acc_total_time", 0.0))
+		if acc_tot > 0 or acc_time > 0.0 or not interrupted_mcp_calls.is_empty():
+			err_stats = {
+				"content_tokens": acc_ct,
+				"thinking_tokens": acc_th,
+				"total_tokens": acc_tot,
+				"total_time": acc_time,
+				"thinking_time": float(interrupted_snap.get("acc_thinking_time", 0.0)),
+				"content_time": float(interrupted_snap.get("acc_content_time", 0.0)),
+				"agent_steps": int(interrupted_snap.get("acc_steps", 1))
+			}
+			story.chat_tokens += acc_tot
 		var err_entry: Dictionary = {
 			"action": err_action,
+			"attachments": FileAttachmentManager.strip_heavy_fields_for_history(err_atts),
 			"user_timestamp": err_ts if err_ts != "" else _format_now_timestamp(),
 			"narrative": combined_nar,
 			"thinking": partial_think,
 			"mcp_calls": interrupted_mcp_calls,
+			"stats": err_stats,
 			"interrupted_error": true,
 			"timestamp": _format_now_timestamp(),
 			"model": api.model_name if api != null else "",
@@ -3327,6 +3358,23 @@ func _apply_model_reasoning_mode(show_notice: bool = false) -> void:
 func _on_model_reasoning_capability_updated(_cap: String, _reason: String) -> void:
 	_apply_model_reasoning_mode(true)
 	_sync_status_controls_popup_state()
+
+func _on_api_reasoning_efforts_discovered(supported_efforts: Array, suggested_effort: String, _bad_effort: String) -> void:
+	if api == null:
+		return
+	_close_reasoning_effort_menu()
+	var pref_key: String = ApiClient._ctx_cache_key(api.base_url, api.model_name)
+	var norm_sug: String = ApiClient.normalize_effort_name(suggested_effort)
+	if norm_sug != "":
+		_model_effort_prefs[pref_key] = norm_sug
+		_save_model_effort_prefs()
+		api.reasoning_effort = norm_sug
+		if norm_sug != "none":
+			api.fast_mode = false
+	_update_fast_mode_btn_ui()
+	_sync_status_controls_popup_state()
+	if not supported_efforts.is_empty() and norm_sug != "":
+		show_toast("🧠 Уровни модели сохранены — выбран «%s»" % ApiClient.format_reasoning_effort_ru(norm_sug))
 
 func _on_vendor_models_refreshed(_vendor_id: String, _base_url: String) -> void:
 	if api != null:
@@ -6495,6 +6543,26 @@ func resume_interrupted_entry(entry_idx: int) -> void:
 	var part_think: String = str(e.get("thinking", "")).strip_edges()
 	var mc_arr_v: Variant = e.get("mcp_calls", [])
 	var mc_arr: Array = mc_arr_v as Array if mc_arr_v is Array else []
+
+	# Если ответ оборвался до генерации первого токена (например HTTP 400 / смена уровня размышлений),
+	# повторяем исходный запрос напрямую, убрав дубль из контекста прерванной записи
+	if part_nar == "" and part_think == "" and mc_arr.is_empty() and orig_action != "":
+		e["user_in_context"] = false
+		e["user_temp_context"] = false
+		var retry_atts: Array = []
+		var saved_atts_v: Variant = e.get("attachments", [])
+		if saved_atts_v is Array and not (saved_atts_v as Array).is_empty():
+			var proto_s: String = api.get_active_protocol() if (api != null and api.has_method("get_active_protocol")) else "openai"
+			for sa_v in (saved_atts_v as Array):
+				if sa_v is Dictionary:
+					var sa_p: String = str((sa_v as Dictionary).get("path", "")).strip_edges()
+					if sa_p != "" and FileAccess.file_exists(sa_p):
+						var re_att: Dictionary = FileAttachmentManager.inspect_file(sa_p, proto_s, false)
+						if bool(re_att.get("supported", false)):
+							retry_atts.append(re_att)
+		show_toast("▶ Повторяю запрос с обновлёнными параметрами...")
+		_launch_chat_request(orig_action, false, false, "", retry_atts)
+		return
 
 	var blocks: Array[String] = []
 	blocks.append("Предыдущий ответ был прерван (сетевой сбой или остановка). Продолжи решение задачи точно с места обрыва, НЕ начиная всё с нуля и НЕ повторяя уже успешно выполненные действия.")

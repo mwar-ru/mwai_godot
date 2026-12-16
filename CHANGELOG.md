@@ -2,6 +2,16 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.7.8]
+### Fixed & Improved
+- **RFC 8259 Control-Character JSON Escaping & ANSI Code Stripping** (`scripts/api_client.gd`, `scripts/tool_result_processor.gd`):
+  - Added `ApiClient.safe_json_stringify()` to escape raw ASCII control bytes (`< 0x20`, including `U+001B` ESC from GitHub Actions ANSI logs) into `\u00XX` sequences on all outgoing LLM HTTP requests, fixing `HTTP 400 [json.exception.parse_error.101]` in `llama.cpp` and other strict JSON servers.
+  - Added `ToolResultProcessor.strip_ansi_and_control()` to strip ANSI CSI/OSC escape sequences and stray control characters from all tool outputs before display and prompt injection.
+- **Preserved Completed Tool Traces & Accumulated Stats on Mid-Run Errors** (`scripts/mcp_agent_controller.gd`, `scripts/main.gd`):
+  - Fixed `Main._on_stream_error()` reading `"mcp_calls"` while `McpAgentController.export_interrupted_snapshot()` exported `"traces"`, and merged accumulated `stats` (`total_tokens`, `thinking_tokens`, `content_tokens`, `total_time`, `agent_steps`) plus prior thinking so completed tool cards remain fully visible above error banners and Resume works seamlessly.
+- **Automatic `reasoning_effort` Error Recovery, Verified Level Caching & Clean 0-Token Resume** (`scripts/api_client.gd`, `scripts/main.gd`):
+  - Added `parse_unsupported_reasoning_effort_error()` and `_handle_unsupported_reasoning_effort_error()` to cache verified server-reported effort levels (`efforts_verified = true`), auto-select the middle available level (`high` for `[low, high, xhigh]`), update the Thinking button/dropdown live via `reasoning_efforts_discovered`, and resend 0-token errored turns cleanly on Resume without duplicating context.
+
 ## [0.7.7]
 ### Added
 - **Multi-Level Reasoning Effort Selector (Online Providers & Local `llama-swap` / `llama.cpp` / `Ollama`)** (`scripts/api_client.gd`, `scripts/main.gd`, `scripts/ui/status_controls_popup.gd`, `scripts/slash_command_manager.gd`, `scripts/ui/vendors_modal.gd`):
