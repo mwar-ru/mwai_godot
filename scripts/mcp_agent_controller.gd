@@ -450,6 +450,16 @@ func _sync_live_traces(active_call: Dictionary = {}) -> void:
 
 func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 	_step += 1
+	# Сохраняем промежуточные пояснения модели хронологически прямо перед вызовами инструментов этого шага
+	var step_note: String = mcp_manager.strip_mcp_call_blocks(narrative)
+	step_note = mcp_manager.strip_mcp_learn_blocks(step_note).strip_edges()
+	if step_note != "":
+		_traces.append({
+			"kind": "note",
+			"text": step_note,
+			"step": _step
+		})
+		_sync_live_traces()
 	var results_blocks: Array[String] = []
 	var had_errors: bool = false
 	for call_item in calls:
@@ -505,10 +515,10 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				"encoding": p_encoding,
 				"is_error": p_err,
 				"elapsed_ms": p_dt,
-				"expanded": (p_diff != "")
+				"expanded": false
 			})
 			_sync_live_traces()
-			if p_ok and ProjectModeManager.normalize_project_tool_name(tool_name) in ["project_write_file", "project_edit_file", "project_delete_file"] and host != null and host.has_method("_refresh_project_tree_if_open"):
+			if p_ok and ProjectModeManager.normalize_project_tool_name(tool_name) in ["project_write_file", "project_edit_file", "project_delete_file", "project_generate_icon"] and host != null and host.has_method("_refresh_project_tree_if_open"):
 				host.call("_refresh_project_tree_if_open")
 			results_blocks.append(str(p_fmt.get("agent_text", "")))
 			continue
@@ -557,7 +567,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				"output": str(g_fmt.get("trace_text", "")),
 				"is_error": g_err,
 				"elapsed_ms": g_dt,
-				"expanded": g_err
+				"expanded": false
 			})
 			_sync_live_traces()
 			if g_ok and (norm_git_tool in ["git_branch", "git_pull", "git_restore", "project_run_command"]) and host != null and host.has_method("_refresh_project_tree_if_open"):
@@ -839,11 +849,9 @@ func _compact_agent_messages_if_needed() -> void:
 		var c_str: String = str(m.get("content", ""))
 		if c_str.length() > 700:
 			if c_str.begins_with("[MCP_TOOL_RESULTS]"):
-				m["content"] = c_str.substr(0, 520) + "
-... [промежуточный вывод инструмента сокращён для экономии контекста]"
+				m["content"] = c_str.substr(0, 520) + "\n... [промежуточный вывод инструмента сокращён для экономии контекста]"
 			else:
-				m["content"] = c_str.substr(0, 520) + "
-... [сокращено]"
+				m["content"] = c_str.substr(0, 520) + "\n... [сокращено]"
 			compacted_any = true
 	if compacted_any and _on_toast.is_valid():
 		var after_est: int = ApiClient.estimate_messages_tokens(_messages)
@@ -1008,7 +1016,8 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		"agent_steps": _acc_steps
 	}
 	var target_proj_dir: String = project_manager.active_project_dir if (project_manager != null and project_manager.is_active) else ""
-	var gen_res: Dictionary = FileAttachmentManager.extract_and_save_generated_files(clean_answer, target_proj_dir)
+	var ctx_files: Array = FileAttachmentManager.collect_context_files_from_log(story.chat_story_log, _user_attachments) if (target_proj_dir == "" and story != null) else []
+	var gen_res: Dictionary = FileAttachmentManager.extract_and_save_generated_files(clean_answer, target_proj_dir, ctx_files)
 	var final_answer_txt: String = str(gen_res.get("cleaned_text", clean_answer))
 	var gen_files_arr: Array = gen_res.get("files", []) if gen_res.get("files", []) is Array else []
 	var saved_u_atts: Array = FileAttachmentManager.strip_heavy_fields_for_history(_user_attachments)

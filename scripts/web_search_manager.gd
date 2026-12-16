@@ -12,6 +12,10 @@ var instructions: String = DEFAULT_INSTRUCTIONS
 var instructions_source: String = ""
 var instructions_source_cache: String = ""
 var self_learning: bool = false
+var search_provider: String = "auto" # "auto" | "tavily" | "brave" | "searxng"
+var search_api_key: String = ""
+var searxng_url: String = ""
+var _curl_seq: int = 0
 
 func _init() -> void:
 	load_config()
@@ -32,6 +36,10 @@ func load_config() -> void:
 		instructions_source = str(d.get("instructions_source", "")).strip_edges()
 		instructions_source_cache = str(d.get("instructions_source_cache", ""))
 		self_learning = bool(d.get("self_learning", false))
+		var sp: String = str(d.get("search_provider", "auto")).strip_edges().to_lower()
+		search_provider = sp if sp in ["auto", "tavily", "brave", "searxng"] else "auto"
+		search_api_key = str(d.get("search_api_key", "")).strip_edges()
+		searxng_url = str(d.get("searxng_url", "")).strip_edges()
 
 func save_config() -> void:
 	var f: FileAccess = FileAccess.open(CONFIG_PATH, FileAccess.WRITE)
@@ -40,7 +48,10 @@ func save_config() -> void:
 			"instructions": instructions,
 			"instructions_source": instructions_source,
 			"instructions_source_cache": instructions_source_cache,
-			"self_learning": self_learning
+			"self_learning": self_learning,
+			"search_provider": search_provider,
+			"search_api_key": search_api_key.strip_edges(),
+			"searxng_url": searxng_url.strip_edges()
 		}, "  "))
 		f.close()
 
@@ -170,29 +181,137 @@ static func _is_safe_public_url(url_str: String) -> bool:
 		return false
 	return true
 
-func _http_get(tree: SceneTree, url_str: String, timeout_sec: float = 12.0) -> Dictionary:
+static func _is_desktop_os() -> bool:
+	return OS.get_name() in ["Windows", "macOS", "Linux", "FreeBSD", "NetBSD", "OpenBSD", "BSD"]
+
+func _curl_request_async(tree: SceneTree, url_str: String, method_str: String, headers: PackedStringArray, body_str: String, timeout_sec: float = 12.0) -> Dictionary:
+	if not _is_desktop_os() or tree == null:
+		return {"ok": false, "code": 0, "body": "", "error": "curl недоступен"}
+	_curl_seq += 1
+	var uid: String = "%d_%d_%d" % [OS.get_process_id(), Time.get_ticks_msec(), _curl_seq]
+	var tmp_d: String = OS.get_user_data_dir()
+	var cfg_p: String = tmp_d.path_join("_mwai_ws_cfg_%s.txt" % uid)
+	var in_p: String = tmp_d.path_join("_mwai_ws_in_%s.bin" % uid)
+	var out_p: String = tmp_d.path_join("_mwai_ws_out_%s.bin" % uid)
+	var cfg_lines: PackedStringArray = PackedStringArray([
+		"url = \"%s\"" % url_str.replace("\\", "\\\\").replace("\"", "\\\""),
+		"request = \"%s\"" % method_str,
+	])
+	for h in headers:
+		var hs: String = str(h).strip_edges()
+		if hs != "":
+			cfg_lines.append("header = \"%s\"" % hs.replace("\\", "\\\\").replace("\"", "\\\""))
+	var has_in: bool = false
+	if body_str != "":
+		var bf: FileAccess = FileAccess.open(in_p, FileAccess.WRITE)
+		if bf != null:
+			bf.store_buffer(body_str.to_utf8_buffer())
+			bf.close()
+			has_in = true
+			cfg_lines.append("data-binary = \"@%s\"" % in_p.replace("\\", "\\\\").replace("\"", "\\\""))
+	var cf: FileAccess = FileAccess.open(cfg_p, FileAccess.WRITE)
+	if cf == null:
+		return {"ok": false, "code": 0, "body": "", "error": "curl cfg write error"}
+	cf.store_string("\n".join(cfg_lines) + "\n")
+	cf.close()
+
+	var exe: String = "curl.exe" if OS.get_name() == "Windows" else "curl"
+	var args: PackedStringArray = PackedStringArray([
+		"-sSL", "--max-redirs", "5", "--max-time", str(int(timeout_sec)),
+		"-w", "\n__MWAI_HTTP_CODE__:%{http_code}",
+		"-o", out_p, "-K", cfg_p
+	])
+	var st: Dictionary = {"done": false, "ec": -1, "meta": ""}
+	var th: Thread = Thread.new()
+	var terr: int = th.start(func() -> void:
+		var arr: Array = []
+		var ec: int = OS.execute(exe, args, arr, true, false)
+		var s: String = ""
+		for x in arr:
+			s += str(x)
+		st["ec"] = ec
+		st["meta"] = s
+		st["done"] = true
+	)
+	if terr != OK:
+		DirAccess.remove_absolute(cfg_p)
+		if has_in:
+			DirAccess.remove_absolute(in_p)
+		return {"ok": false, "code": 0, "body": "", "error": "curl thread start failed"}
+	var t0: int = Time.get_ticks_msec()
+	var timed_out: bool = false
+	while not bool(st["done"]):
+		await tree.process_frame
+		if float(Time.get_ticks_msec() - t0) / 1000.0 >= (timeout_sec + 3.0):
+			timed_out = true
+			break
+	if not timed_out:
+		th.wait_to_finish()
+	elif bool(st["done"]):
+		th.wait_to_finish()
+
+	var resp_body: String = ""
+	if FileAccess.file_exists(out_p):
+		var rf: FileAccess = FileAccess.open(out_p, FileAccess.READ)
+		if rf != null:
+			resp_body = rf.get_buffer(rf.get_length()).get_string_from_utf8()
+			rf.close()
+	DirAccess.remove_absolute(cfg_p)
+	if has_in:
+		DirAccess.remove_absolute(in_p)
+	if FileAccess.file_exists(out_p):
+		DirAccess.remove_absolute(out_p)
+	if timed_out:
+		return {"ok": false, "code": 0, "body": "", "error": "curl timeout"}
+
+	var meta_s: String = str(st["meta"])
+	var http_code: int = 0
+	var marker: String = "__MWAI_HTTP_CODE__:"
+	var mpos: int = meta_s.rfind(marker)
+	if mpos >= 0:
+		http_code = int(meta_s.substr(mpos + marker.length()).strip_edges())
+	var ok_c: bool = (int(st["ec"]) == 0 and http_code >= 200 and http_code < 400)
+	return {"ok": ok_c, "code": http_code, "body": resp_body, "error": "" if ok_c else ("curl HTTP %d (ec=%d)" % [http_code, int(st["ec"])])}
+
+func _http_request_raw(tree: SceneTree, url_str: String, method: int = HTTPClient.METHOD_GET, extra_headers: PackedStringArray = PackedStringArray(), body_str: String = "", timeout_sec: float = 12.0) -> Dictionary:
+	var headers: PackedStringArray = PackedStringArray([
+		"User-Agent: " + USER_AGENT,
+		"Accept: text/html,application/xhtml+xml,application/xml,application/json;q=0.9,*/*;q=0.8",
+		"Accept-Language: ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
+		"Connection: close"
+	])
+	for eh in extra_headers:
+		headers.append(str(eh))
 	var req: HTTPRequest = HTTPRequest.new()
 	req.timeout = timeout_sec
 	req.max_redirects = 5
+	req.set_tls_options(TLSOptions.client())
 	tree.root.add_child(req)
-	var headers: PackedStringArray = PackedStringArray([
-		"User-Agent: " + USER_AGENT,
-		"Accept: text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
-		"Accept-Language: ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7"
-	])
-	var err: int = req.request(url_str, headers, HTTPClient.METHOD_GET)
+	var err: int = req.request(url_str, headers, method, body_str)
+	var method_str: String = "POST" if method == HTTPClient.METHOD_POST else "GET"
 	if err != OK:
 		req.queue_free()
+		if _is_desktop_os():
+			return await _curl_request_async(tree, url_str, method_str, headers, body_str, timeout_sec)
 		return {"ok": false, "code": 0, "body": "", "error": "HTTPRequest init failed (%d)" % err}
 	var res: Array = await req.request_completed
 	req.queue_free()
 	var r_code: int = int(res[0])
 	var http_code: int = int(res[1])
 	var body_bytes: PackedByteArray = res[3]
-	var body_str: String = body_bytes.get_string_from_utf8()
-	if r_code != HTTPRequest.RESULT_SUCCESS or http_code < 200 or http_code >= 400:
-		return {"ok": false, "code": http_code, "body": body_str, "error": "HTTP %d (code %d)" % [http_code, r_code]}
-	return {"ok": true, "code": http_code, "body": body_str, "error": ""}
+	var body_str_out: String = body_bytes.get_string_from_utf8()
+	if r_code != HTTPRequest.RESULT_SUCCESS:
+		if _is_desktop_os():
+			var cres: Dictionary = await _curl_request_async(tree, url_str, method_str, headers, body_str, timeout_sec)
+			if bool(cres.get("ok", false)) or int(cres.get("code", 0)) > 0:
+				return cres
+		return {"ok": false, "code": http_code, "body": body_str_out, "error": "HTTP %d (result=%d)" % [http_code, r_code]}
+	if http_code < 200 or http_code >= 400:
+		return {"ok": false, "code": http_code, "body": body_str_out, "error": "HTTP %d" % http_code}
+	return {"ok": true, "code": http_code, "body": body_str_out, "error": ""}
+
+func _http_get(tree: SceneTree, url_str: String, timeout_sec: float = 12.0) -> Dictionary:
+	return await _http_request_raw(tree, url_str, HTTPClient.METHOD_GET, PackedStringArray(), "", timeout_sec)
 
 static func _unwrap_ddg_url(raw_href: String) -> String:
 	var href: String = _decode_entities(raw_href.strip_edges())
@@ -209,26 +328,89 @@ static func _unwrap_ddg_url(raw_href: String) -> String:
 			return decoded
 	return href
 
-func _search_ddg_html(tree: SceneTree, query: String, max_results: int) -> Array[Dictionary]:
+static func _strip_cdata(s: String) -> String:
+	var t: String = s.strip_edges()
+	if t.begins_with("<![CDATA[") and t.ends_with("]]>"):
+		t = t.substr(9, t.length() - 12)
+	return _strip_html(t)
+
+func _search_bing_rss(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
-	var url: String = "https://html.duckduckgo.com/html/?q=" + query.uri_encode()
+	var url: String = "https://www.bing.com/search?format=rss&q=" + query.uri_encode()
 	var resp: Dictionary = await _http_get(tree, url, 12.0)
 	if not bool(resp.get("ok", false)):
+		diag.append("Bing RSS: " + str(resp.get("error", "ошибка")))
 		return out
-	var html: String = str(resp.get("body", ""))
-	var re_link: RegEx = RegEx.create_from_string("(?is)<a[^>]*class=\"[^\"]*result__a[^\"]*\"[^>]*href=\"([^\"]+)\"[^>]*>([\\s\\S]*?)</a>")
-	var re_snip: RegEx = RegEx.create_from_string("(?is)class=\"[^\"]*result__snippet[^\"]*\"[^>]*>([\\s\\S]*?)</(?:a|div|span)>")
-	var links: Array[RegExMatch] = re_link.search_all(html)
+	var xml: String = str(resp.get("body", ""))
+	var re_item: RegEx = RegEx.create_from_string("(?is)<item>([\\s\\S]*?)</item>")
+	var re_title: RegEx = RegEx.create_from_string("(?is)<title>([\\s\\S]*?)</title>")
+	var re_link: RegEx = RegEx.create_from_string("(?is)<link>([\\s\\S]*?)</link>")
+	var re_desc: RegEx = RegEx.create_from_string("(?is)<description>([\\s\\S]*?)</description>")
+	for m in re_item.search_all(xml):
+		if out.size() >= max_results:
+			break
+		var chunk: String = m.get_string(1)
+		var mt: RegExMatch = re_title.search(chunk)
+		var ml: RegExMatch = re_link.search(chunk)
+		var md: RegExMatch = re_desc.search(chunk)
+		var title_s: String = _strip_cdata(mt.get_string(1)) if mt != null else ""
+		var link_s: String = _decode_entities(ml.get_string(1).strip_edges()) if ml != null else ""
+		var desc_s: String = _strip_cdata(md.get_string(1)) if md != null else ""
+		if title_s != "" and (link_s.begins_with("http://") or link_s.begins_with("https://")):
+			out.append({"title": title_s, "url": link_s, "snippet": desc_s})
+	return out
+
+func _parse_ddg_anchors(html: String, max_results: int) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var re_a: RegEx = RegEx.create_from_string("(?is)<a\\b([^>]*)>([\\s\\S]*?)</a>")
+	var re_href: RegEx = RegEx.create_from_string("(?i)href\\s*=\\s*[\"']([^\"']+)[\"']")
+	var re_snip: RegEx = RegEx.create_from_string("(?is)class\\s*=\\s*[\"'][^\"']*(?:result__snippet|result-snippet)[^\"']*[\"'][^>]*>([\\s\\S]*?)</(?:a|div|span|td)>")
 	var snips: Array[RegExMatch] = re_snip.search_all(html)
-	for i in range(mini(links.size(), max_results)):
-		var href: String = _unwrap_ddg_url(links[i].get_string(1))
-		var title: String = _strip_html(links[i].get_string(2))
-		var snippet: String = _strip_html(snips[i].get_string(1)) if i < snips.size() else ""
+	var snip_idx: int = 0
+	for m in re_a.search_all(html):
+		if out.size() >= max_results:
+			break
+		var attrs: String = m.get_string(1)
+		var low_a: String = attrs.to_lower()
+		if not (low_a.contains("result__a") or low_a.contains("result-link")):
+			continue
+		var hm: RegExMatch = re_href.search(attrs)
+		if hm == null:
+			continue
+		var href: String = _unwrap_ddg_url(hm.get_string(1))
+		var title: String = _strip_html(m.get_string(2))
+		var snippet: String = _strip_html(snips[snip_idx].get_string(1)) if snip_idx < snips.size() else ""
+		snip_idx += 1
 		if title != "" and (href.begins_with("http://") or href.begins_with("https://")):
 			out.append({"title": title, "url": href, "snippet": snippet})
 	return out
 
-func _search_wikipedia(tree: SceneTree, query: String, max_results: int) -> Array[Dictionary]:
+func _search_ddg_lite(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
+	var url: String = "https://lite.duckduckgo.com/lite/"
+	var body_p: String = "q=" + query.uri_encode()
+	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_POST, PackedStringArray(["Content-Type: application/x-www-form-urlencoded", "Referer: https://lite.duckduckgo.com/"]), body_p, 12.0)
+	if not bool(resp.get("ok", false)):
+		diag.append("DuckDuckGo Lite: " + str(resp.get("error", "ошибка")))
+		return []
+	var html: String = str(resp.get("body", ""))
+	if int(resp.get("code", 0)) == 202 or html.to_lower().contains("anomaly-modal") or html.to_lower().contains("bots use duckduckgo"):
+		diag.append("DuckDuckGo Lite: антибот-капча (HTTP 202)")
+		return []
+	return _parse_ddg_anchors(html, max_results)
+
+func _search_ddg_html(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
+	var url: String = "https://html.duckduckgo.com/html/?q=" + query.uri_encode()
+	var resp: Dictionary = await _http_get(tree, url, 12.0)
+	if not bool(resp.get("ok", false)):
+		diag.append("DuckDuckGo HTML: " + str(resp.get("error", "ошибка")))
+		return []
+	var html: String = str(resp.get("body", ""))
+	if int(resp.get("code", 0)) == 202 or html.to_lower().contains("anomaly-modal"):
+		diag.append("DuckDuckGo HTML: антибот-капча")
+		return []
+	return _parse_ddg_anchors(html, max_results)
+
+func _search_wikipedia(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	var has_cyr: bool = false
 	for i in range(query.length()):
@@ -237,23 +419,106 @@ func _search_wikipedia(tree: SceneTree, query: String, max_results: int) -> Arra
 			has_cyr = true
 			break
 	var lang: String = "ru" if has_cyr else "en"
-	var url: String = "https://%s.wikipedia.org/w/api.php?action=opensearch&search=%s&limit=%d&namespace=0&format=json" % [lang, query.uri_encode(), max_results]
+	# Полнотекстовый поиск Wikipedia (list=search вместо префиксного opensearch)
+	var url: String = "https://%s.wikipedia.org/w/api.php?action=query&list=search&srsearch=%s&srlimit=%d&utf8=1&format=json" % [lang, query.uri_encode(), max_results]
 	var resp: Dictionary = await _http_get(tree, url, 10.0)
 	if not bool(resp.get("ok", false)):
+		diag.append("Wikipedia: " + str(resp.get("error", "ошибка")))
 		return out
 	var parsed: Variant = JSON.parse_string(str(resp.get("body", "")))
-	if not (parsed is Array) or (parsed as Array).size() < 4:
+	if not (parsed is Dictionary):
 		return out
-	var arr: Array = parsed
-	var titles: Array = arr[1] if arr[1] is Array else []
-	var descs: Array = arr[2] if arr[2] is Array else []
-	var urls: Array = arr[3] if arr[3] is Array else []
-	for i in range(mini(titles.size(), urls.size())):
-		out.append({
-			"title": str(titles[i]),
-			"url": str(urls[i]),
-			"snippet": str(descs[i]) if i < descs.size() else ""
-		})
+	var q_obj: Variant = (parsed as Dictionary).get("query", {})
+	if not (q_obj is Dictionary):
+		return out
+	var arr_v: Variant = (q_obj as Dictionary).get("search", [])
+	if not (arr_v is Array):
+		return out
+	for item_v in (arr_v as Array):
+		if not (item_v is Dictionary):
+			continue
+		var item: Dictionary = item_v as Dictionary
+		var title_s: String = str(item.get("title", "")).strip_edges()
+		if title_s == "":
+			continue
+		var page_url: String = "https://%s.wikipedia.org/wiki/%s" % [lang, title_s.replace(" ", "_").uri_encode()]
+		var snip_s: String = _strip_html(str(item.get("snippet", "")))
+		out.append({"title": title_s, "url": page_url, "snippet": snip_s})
+	return out
+
+func _search_tavily(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var key: String = search_api_key.strip_edges()
+	if key == "":
+		diag.append("Tavily: не указан API-ключ")
+		return out
+	var payload: String = JSON.stringify({"api_key": key, "query": query, "max_results": max_results, "search_depth": "basic"})
+	var resp: Dictionary = await _http_request_raw(tree, "https://api.tavily.com/search", HTTPClient.METHOD_POST, PackedStringArray(["Content-Type: application/json"]), payload, 15.0)
+	if not bool(resp.get("ok", false)):
+		diag.append("Tavily: " + str(resp.get("error", "ошибка")))
+		return out
+	var parsed: Variant = JSON.parse_string(str(resp.get("body", "")))
+	if parsed is Dictionary:
+		var res_v: Variant = (parsed as Dictionary).get("results", [])
+		if res_v is Array:
+			for r_v in (res_v as Array):
+				if r_v is Dictionary:
+					var rd: Dictionary = r_v as Dictionary
+					var u: String = str(rd.get("url", "")).strip_edges()
+					if u != "":
+						out.append({"title": str(rd.get("title", u)), "url": u, "snippet": str(rd.get("content", "")).substr(0, 400)})
+	return out
+
+func _search_brave(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var key: String = search_api_key.strip_edges()
+	if key == "":
+		diag.append("Brave Search: не указан API-ключ")
+		return out
+	var url: String = "https://api.search.brave.com/res/v1/web/search?q=%s&count=%d" % [query.uri_encode(), max_results]
+	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_GET, PackedStringArray(["X-Subscription-Token: " + key, "Accept: application/json"]), "", 15.0)
+	if not bool(resp.get("ok", false)):
+		diag.append("Brave Search: " + str(resp.get("error", "ошибка")))
+		return out
+	var parsed: Variant = JSON.parse_string(str(resp.get("body", "")))
+	if parsed is Dictionary:
+		var web_v: Variant = (parsed as Dictionary).get("web", {})
+		if web_v is Dictionary:
+			var res_v: Variant = (web_v as Dictionary).get("results", [])
+			if res_v is Array:
+				for r_v in (res_v as Array):
+					if r_v is Dictionary:
+						var rd: Dictionary = r_v as Dictionary
+						var u: String = str(rd.get("url", "")).strip_edges()
+						if u != "":
+							out.append({"title": str(rd.get("title", u)), "url": u, "snippet": str(rd.get("description", "")).substr(0, 400)})
+	return out
+
+func _search_searxng(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var base_u: String = searxng_url.strip_edges()
+	while base_u.ends_with("/"):
+		base_u = base_u.substr(0, base_u.length() - 1)
+	if base_u == "":
+		diag.append("SearXNG: не указан URL сервера")
+		return out
+	var url: String = "%s/search?format=json&q=%s" % [base_u, query.uri_encode()]
+	var resp: Dictionary = await _http_get(tree, url, 15.0)
+	if not bool(resp.get("ok", false)):
+		diag.append("SearXNG: " + str(resp.get("error", "ошибка")))
+		return out
+	var parsed: Variant = JSON.parse_string(str(resp.get("body", "")))
+	if parsed is Dictionary:
+		var res_v: Variant = (parsed as Dictionary).get("results", [])
+		if res_v is Array:
+			for r_v in (res_v as Array):
+				if out.size() >= max_results:
+					break
+				if r_v is Dictionary:
+					var rd: Dictionary = r_v as Dictionary
+					var u: String = str(rd.get("url", "")).strip_edges()
+					if u != "":
+						out.append({"title": str(rd.get("title", u)), "url": u, "snippet": str(rd.get("content", "")).substr(0, 400)})
 	return out
 
 func execute_tool(tree: SceneTree, tool_name: String, arguments: Dictionary) -> Dictionary:
@@ -286,13 +551,38 @@ func execute_tool(tree: SceneTree, tool_name: String, arguments: Dictionary) -> 
 	if query == "":
 		return {"ok": false, "is_error": true, "output": "Ошибка: укажите непустой параметр \"query\" для поиска в сети."}
 	var max_res: int = clampi(int(arguments.get("max_results", arguments.get("limit", 5))), 1, 8)
-	var engine_name: String = "DuckDuckGo"
-	var results: Array[Dictionary] = await _search_ddg_html(tree, query, max_res)
+	var diag: Array[String] = []
+	var engine_name: String = ""
+	var results: Array[Dictionary] = []
+
+	# 1) Пользовательский поисковый движок (если выбран в настройках)
+	if search_provider == "tavily":
+		engine_name = "Tavily"
+		results = await _search_tavily(tree, query, max_res, diag)
+	elif search_provider == "brave":
+		engine_name = "Brave Search"
+		results = await _search_brave(tree, query, max_res, diag)
+	elif search_provider == "searxng":
+		engine_name = "SearXNG"
+		results = await _search_searxng(tree, query, max_res, diag)
+
+	# 2) Бесплатный многоступенчатый fallback: Bing RSS -> DuckDuckGo Lite -> DuckDuckGo HTML -> Wikipedia full-text
+	if results.is_empty():
+		engine_name = "Bing"
+		results = await _search_bing_rss(tree, query, max_res, diag)
+	if results.is_empty():
+		engine_name = "DuckDuckGo Lite"
+		results = await _search_ddg_lite(tree, query, max_res, diag)
+	if results.is_empty():
+		engine_name = "DuckDuckGo"
+		results = await _search_ddg_html(tree, query, max_res, diag)
 	if results.is_empty():
 		engine_name = "Wikipedia"
-		results = await _search_wikipedia(tree, query, max_res)
+		results = await _search_wikipedia(tree, query, max_res, diag)
+
 	if results.is_empty():
-		return {"ok": true, "is_error": false, "output": "По запросу \"%s\" ничего не найдено. Попробуйте переформулировать запрос (короче или на английском)." % query}
+		var diag_note: String = (" (диагностика: " + "; ".join(diag) + ")") if not diag.is_empty() else ""
+		return {"ok": true, "is_error": false, "output": "По запросу \"%s\" ничего не найдено%s. Попробуйте упростить или переформулировать запрос." % [query, diag_note]}
 	var blocks: Array[String] = []
 	for i in range(results.size()):
 		var r: Dictionary = results[i]

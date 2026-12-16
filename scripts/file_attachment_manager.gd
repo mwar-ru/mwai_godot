@@ -31,12 +31,14 @@ const TEXT_EXTS: Array[String] = [
 	"diff", "patch", "tex", "properties", "gitignore", "dockerfile", "makefile"
 ]
 
-const AI_FILE_GEN_PROMPT_HINT: String = """[ГЕНЕРАЦИЯ ФАЙЛОВ]
-Если пользователь просит создать, сгенерировать, экспортировать или сохранить файл (код, текст, Markdown, CSV, JSON, HTML, SVG, скрипт, документ), ты можешь вернуть его прямо в ответе в блоке:
+const AI_FILE_GEN_PROMPT_HINT: String = """[ГЕНЕРАЦИЯ И РЕДАКТИРОВАНИЕ ФАЙЛОВ В ЧАТЕ]
+Если пользователь просит создать, экспортировать или отредактировать файл (код, текст, Markdown, CSV, JSON, HTML, SVG, скрипт, документ), верни его прямо в ответе в блоке:
 ```file:имя_файла.расширение
 содержимое файла
 ```
-Приложение автоматически сохранит каждый такой блок в папку Загрузки/mwai_playground/generated_files и покажет пользователю карточку файла с кнопкой открытия. Используй только осмысленные имена файлов без путей (например: report.md, script.ps1, data.csv). Не используй этот формат для обычных примеров кода, если пользователь не просил создать файл."""
+- Чтобы обновить уже созданный ранее в этом чате файл (вместо создания копии _2), используй то же имя или добавь overwrite=true: ```file:script.ps1 overwrite=true``` (при необходимости укажи encoding=utf-8-bom; для .ps1 BOM ставится автоматически).
+- Если ты редактируешь файл, прикреплённый пользователем в чат, верни его с тем же именем — приложение автоматически сохранит кодировку и переносы строк оригинала, покажет diff и кнопку «Заменить исходный» для применения в 1 клик.
+Используй осмысленные имена файлов без путей (например: report.md, script.ps1, data.csv). Не используй этот формат для обычных примеров кода, если пользователь не просил создать или изменить файл."""
 
 static var _resolved_root_dir: String = ""
 static var _next_att_seq: int = 0
@@ -626,7 +628,78 @@ static func _extract_encoding_hint(header_tail: String) -> String:
 		return m.get_string(1).strip_edges().to_lower()
 	return ""
 
-static func extract_and_save_generated_files(raw_text: String, target_root_dir: String = "") -> Dictionary:
+static func _extract_overwrite_hint(header_tail: String) -> bool:
+	var rx: RegEx = RegEx.create_from_string('(?i)(?:overwrite|replace|edit)\\s*=\\s*["\']?(true|1|yes)["\']?')
+	return rx.search(header_tail) != null
+
+static func collect_context_files_from_log(chat_log: Array, current_user_atts: Array = []) -> Array:
+	var out: Array = []
+	for a_v in current_user_atts:
+		if a_v is Dictionary:
+			var ad: Dictionary = a_v as Dictionary
+			var p: String = str(ad.get("path", "")).strip_edges()
+			if p != "" and FileAccess.file_exists(p):
+				out.append({"name": str(ad.get("name", p.get_file())), "path": p, "generated": false})
+	for i in range(chat_log.size() - 1, -1, -1):
+		var ev: Variant = chat_log[i]
+		if not (ev is Dictionary):
+			continue
+		var e: Dictionary = ev as Dictionary
+		var u_atts_v: Variant = e.get("attachments", [])
+		if u_atts_v is Array:
+			for av in (u_atts_v as Array):
+				if av is Dictionary:
+					var ad2: Dictionary = av as Dictionary
+					var p2: String = str(ad2.get("path", "")).strip_edges()
+					if p2 != "" and FileAccess.file_exists(p2):
+						out.append({"name": str(ad2.get("name", p2.get_file())), "path": p2, "generated": false})
+		var g_atts_v: Variant = e.get("generated_files", [])
+		if g_atts_v is Array:
+			for gv in (g_atts_v as Array):
+				if gv is Dictionary:
+					var gd: Dictionary = gv as Dictionary
+					var p3: String = str(gd.get("path", "")).strip_edges()
+					if p3 != "" and FileAccess.file_exists(p3):
+						out.append({"name": str(gd.get("name", p3.get_file())), "path": p3, "generated": true})
+	return out
+
+static func _find_matching_context_file(safe_name: String, context_files: Array) -> Dictionary:
+	var want: String = safe_name.get_file().strip_edges().to_lower()
+	if want == "":
+		return {}
+	for cv in context_files:
+		if cv is Dictionary:
+			var cd: Dictionary = cv as Dictionary
+			if not bool(cd.get("generated", false)) and str(cd.get("name", "")).get_file().strip_edges().to_lower() == want:
+				return cd
+	for cv2 in context_files:
+		if cv2 is Dictionary:
+			var cd2: Dictionary = cv2 as Dictionary
+			if bool(cd2.get("generated", false)) and str(cd2.get("name", "")).get_file().strip_edges().to_lower() == want:
+				return cd2
+	return {}
+
+static func apply_generated_file_to_source(file_dict: Dictionary) -> Dictionary:
+	var gen_p: String = str(file_dict.get("path", "")).strip_edges()
+	var src_p: String = str(file_dict.get("source_path", "")).strip_edges()
+	if gen_p == "" or not FileAccess.file_exists(gen_p):
+		return {"ok": false, "error": "Сгенерированный файл не найден."}
+	if src_p == "":
+		return {"ok": false, "error": "Исходный путь файла не задан."}
+	var rf: FileAccess = FileAccess.open(gen_p, FileAccess.READ)
+	if rf == null:
+		return {"ok": false, "error": "Не удалось прочитать сгенерированный файл."}
+	var bytes: PackedByteArray = rf.get_buffer(rf.get_length())
+	rf.close()
+	var wf: FileAccess = FileAccess.open(src_p, FileAccess.WRITE)
+	if wf == null:
+		return {"ok": false, "error": "Нет прав на перезапись файла: " + src_p}
+	wf.store_buffer(bytes)
+	wf.close()
+	file_dict["applied_to_source"] = true
+	return {"ok": true, "path": src_p, "bytes": bytes.size()}
+
+static func extract_and_save_generated_files(raw_text: String, target_root_dir: String = "", context_files: Array = []) -> Dictionary:
 	if raw_text == "":
 		return {"cleaned_text": "", "files": []}
 	var has_marker: bool = raw_text.find("```file:") != -1 or raw_text.find("```file ") != -1 or raw_text.find("<generated_file") != -1
@@ -646,13 +719,14 @@ static func extract_and_save_generated_files(raw_text: String, target_root_dir: 
 		var m: RegExMatch = matches_f[mi]
 		var raw_hdr: String = m.get_string(1).strip_edges()
 		var enc_hint: String = _extract_encoding_hint(raw_hdr)
+		var wants_overwrite: bool = _extract_overwrite_hint(raw_hdr)
 		var safe_name: String = _sanitize_project_rel_path(raw_hdr) if is_project_target else _sanitize_generated_filename(raw_hdr)
 		var content_s: String = m.get_string(2)
-		var saved: Dictionary = _write_generated_file(gen_dir, safe_name, content_s, is_project_target, enc_hint)
+		var saved: Dictionary = _write_generated_file(gen_dir, safe_name, content_s, is_project_target, enc_hint, wants_overwrite, context_files)
 		if not saved.is_empty():
 			saved_files.push_front(saved)
 			var disp_n: String = str(saved.get("rel_path", saved.get("name", safe_name)))
-			var repl: String = "*(Файл сохранён в проект: `%s`)*" % disp_n if is_project_target else "*(Файл сохранён: `%s`)*" % disp_n
+			var repl: String = "*(Файл сохранён в проект: `%s`)*" % disp_n if is_project_target else ("*(Файл обновлён: `%s`)*" % disp_n if bool(saved.get("overwritten", false)) else "*(Файл сохранён: `%s`)*" % disp_n)
 			cleaned = cleaned.substr(0, m.get_start()) + repl + cleaned.substr(m.get_end())
 
 	var rx_name_attr: RegEx = RegEx.create_from_string('(?i)name\\s*=\\s*["\']([^"\']+)["\']')
@@ -665,35 +739,81 @@ static func extract_and_save_generated_files(raw_text: String, target_root_dir: 
 			continue
 		var raw_nx: String = nm_m.get_string(1)
 		var enc_x: String = _extract_encoding_hint(attrs_s)
+		var wants_ov_x: bool = _extract_overwrite_hint(attrs_s)
 		var safe_name_x: String = _sanitize_project_rel_path(raw_nx) if is_project_target else _sanitize_generated_filename(raw_nx)
 		var content_x: String = mx.get_string(2)
-		var saved_x: Dictionary = _write_generated_file(gen_dir, safe_name_x, content_x, is_project_target, enc_x)
+		var saved_x: Dictionary = _write_generated_file(gen_dir, safe_name_x, content_x, is_project_target, enc_x, wants_ov_x, context_files)
 		if not saved_x.is_empty():
 			saved_files.push_front(saved_x)
 			var disp_nx: String = str(saved_x.get("rel_path", saved_x.get("name", safe_name_x)))
-			var repl_x: String = "*(Файл сохранён в проект: `%s`)*" % disp_nx if is_project_target else "*(Файл сохранён: `%s`)*" % disp_nx
+			var repl_x: String = "*(Файл сохранён в проект: `%s`)*" % disp_nx if is_project_target else ("*(Файл обновлён: `%s`)*" % disp_nx if bool(saved_x.get("overwritten", false)) else "*(Файл сохранён: `%s`)*" % disp_nx)
 			cleaned = cleaned.substr(0, mx.get_start()) + repl_x + cleaned.substr(mx.get_end())
 
 	return {"cleaned_text": cleaned.strip_edges(), "files": saved_files}
 
-static func _write_generated_file(gen_dir: String, safe_name: String, content_s: String, overwrite_in_project: bool = false, requested_encoding: String = "") -> Dictionary:
-	var target_path: String = gen_dir.path_join(safe_name) if overwrite_in_project else _unique_target_path(gen_dir, safe_name)
+static func _write_generated_file(gen_dir: String, safe_name: String, content_s: String, overwrite_in_project: bool = false, requested_encoding: String = "", wants_overwrite: bool = false, context_files: Array = []) -> Dictionary:
+	var matched_ctx: Dictionary = {} if overwrite_in_project else _find_matching_context_file(safe_name, context_files)
+	var matched_is_gen: bool = bool(matched_ctx.get("generated", false))
+	var matched_path: String = str(matched_ctx.get("path", "")).strip_edges()
+	var source_path: String = ""
+	var source_name: String = ""
+	var overwritten_flag: bool = false
+	var target_path: String = ""
+
+	if overwrite_in_project:
+		target_path = gen_dir.path_join(safe_name)
+	elif not matched_ctx.is_empty() and matched_is_gen and matched_path != "":
+		target_path = matched_path
+		overwritten_flag = true
+	elif wants_overwrite and FileAccess.file_exists(gen_dir.path_join(safe_name)):
+		target_path = gen_dir.path_join(safe_name)
+		overwritten_flag = true
+	else:
+		target_path = _unique_target_path(gen_dir, safe_name)
+
+	if not overwrite_in_project and not matched_ctx.is_empty() and not matched_is_gen and matched_path != "":
+		source_path = matched_path
+		source_name = str(matched_ctx.get("name", matched_path.get_file()))
+
 	var parent_d: String = target_path.get_base_dir()
 	if parent_d != "" and not DirAccess.dir_exists_absolute(parent_d):
 		DirAccess.make_dir_recursive_absolute(parent_d)
+
+	var baseline_path: String = source_path if source_path != "" else (target_path if FileAccess.file_exists(target_path) else "")
+	var prev_text: String = ""
+	var prev_enc: String = ""
+	var had_crlf: bool = false
+	if baseline_path != "" and FileAccess.file_exists(baseline_path):
+		var r_prev: Dictionary = ProjectModeManager.read_text_with_encoding(baseline_path, 512 * 1024)
+		if bool(r_prev.get("ok", false)):
+			prev_text = str(r_prev.get("text", ""))
+			prev_enc = str(r_prev.get("encoding", ""))
+			had_crlf = prev_text.contains("\r\n")
+
+	var to_write: String = content_s
+	if had_crlf and not to_write.contains("\r\n"):
+		to_write = to_write.replace("\n", "\r\n")
+
 	var final_name: String = target_path.get_file()
 	var ext: String = final_name.get_extension().to_lower()
 	var ok_write: bool = false
 	var enc_used: String = "utf-8"
 	if ext == "docx":
-		ok_write = _save_minimal_docx(target_path, content_s)
+		ok_write = _save_minimal_docx(target_path, to_write)
 	else:
-		var prev_enc: String = ProjectModeManager.detect_file_encoding(target_path) if FileAccess.file_exists(target_path) else ""
 		enc_used = ProjectModeManager.resolve_write_encoding(safe_name, requested_encoding, prev_enc)
-		var w_res: Dictionary = ProjectModeManager.write_text_with_encoding(target_path, content_s, enc_used)
+		var w_res: Dictionary = ProjectModeManager.write_text_with_encoding(target_path, to_write, enc_used)
 		ok_write = bool(w_res.get("ok", false))
 	if not ok_write:
 		return {}
+
+	var diff_str: String = ""
+	var diff_stats: String = ""
+	if baseline_path != "" and ext != "docx":
+		var d_info: Dictionary = ProjectModeManager.build_unified_diff(prev_text.replace("\r\n", "\n"), to_write.replace("\r\n", "\n"), final_name)
+		diff_str = str(d_info.get("diff", ""))
+		diff_stats = str(d_info.get("stats", ""))
+
 	var sz: int = 0
 	var fr: FileAccess = FileAccess.open(target_path, FileAccess.READ)
 	if fr != null:
@@ -713,6 +833,12 @@ static func _write_generated_file(gen_dir: String, safe_name: String, content_s:
 		"from_clipboard": false,
 		"generated": true,
 		"in_project": overwrite_in_project,
+		"overwritten": overwritten_flag,
+		"source_path": source_path,
+		"source_name": source_name,
+		"applied_to_source": false,
+		"diff": diff_str,
+		"diff_stats": diff_stats,
 	}
 
 static func strip_heavy_fields_for_history(attachments: Array) -> Array:

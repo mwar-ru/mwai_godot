@@ -174,6 +174,8 @@ static func infer_reasoning_from_model_info(p_model: String, meta_dict: Dictiona
 		meta_sources.append(m_top)
 		if m_top.has("llamaswap") and m_top["llamaswap"] is Dictionary:
 			meta_sources.append(m_top["llamaswap"] as Dictionary)
+	if meta_dict.has("metadata") and meta_dict["metadata"] is Dictionary:
+		meta_sources.append(meta_dict["metadata"] as Dictionary)
 	for ms_d in meta_sources:
 		if ms_d.has("supports_thinking") and not bool(ms_d["supports_thinking"]):
 			return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: supports_thinking = false"}
@@ -428,11 +430,21 @@ func record_model_context_limit(p_url: String, p_model: String, limit_tokens: in
 		_save_ctx_cache()
 
 static func _extract_ctx_limit_from_dict(m: Dictionary) -> int:
-	for k in ["loaded_context_length", "context_length", "context_window", "max_model_len", "max_context_length", "inputTokenLimit", "input_token_limit", "num_ctx", "n_ctx", "max_input_tokens"]:
-		if m.has(k):
-			var v: int = int(m[k])
-			if v >= 1024:
-				return v
+	var ctx_keys: Array[String] = ["loaded_context_length", "context_length", "context_window", "max_model_len", "max_context_length", "inputTokenLimit", "input_token_limit", "num_ctx", "n_ctx", "max_input_tokens"]
+	var sources: Array[Dictionary] = [m]
+	if m.has("meta") and m["meta"] is Dictionary:
+		var m_meta: Dictionary = m["meta"] as Dictionary
+		sources.append(m_meta)
+		if m_meta.has("llamaswap") and m_meta["llamaswap"] is Dictionary:
+			sources.append(m_meta["llamaswap"] as Dictionary)
+	if m.has("metadata") and m["metadata"] is Dictionary:
+		sources.append(m["metadata"] as Dictionary)
+	for src_d in sources:
+		for k in ctx_keys:
+			if src_d.has(k):
+				var v: int = int(src_d[k])
+				if v >= 1024:
+					return v
 	var tp: Variant = m.get("top_provider", null)
 	if tp is Dictionary:
 		var v2: int = int((tp as Dictionary).get("context_length", 0))

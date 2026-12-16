@@ -135,6 +135,8 @@ var _last_auto_compress_log_size: int = -1
 var project_picker_modal: ProjectPickerModal = null
 var _regular_chat_backup: Dictionary = {}
 var _project_banner: PanelContainer = null
+var _project_banner_blur: ColorRect = null
+var _project_banner_chrome: PanelContainer = null
 var _project_banner_icon: TextureRect = null
 var _project_banner_title_btn: Button = null
 var _project_banner_badge: Label = null
@@ -142,9 +144,11 @@ var _project_banner_agents_btn: Button = null
 var _project_banner_switch_btn: Button = null
 var _project_banner_exit_btn: Button = null
 var _project_tree_wrap: PanelContainer = null
+var _project_tree_pin_btn: Button = null
 var _project_tree: Tree = null
 var _project_tree_menu: PopupMenu = null
 var _project_tree_expanded: bool = false
+var _project_tree_pinned: bool = false
 var _project_tree_menu_item: Dictionary = {}
 
 func _log_step(msg: String) -> void:
@@ -476,6 +480,8 @@ func _finish_startup_async() -> void:
 			settings_drawer.set_project_manager(project_manager)
 		if settings_drawer.has_method("set_git_manager"):
 			settings_drawer.set_git_manager(git_manager)
+		if settings_drawer.has_method("set_web_search_manager"):
+			settings_drawer.set_web_search_manager(web_search_manager)
 
 	model_switcher = ModelSwitcherPopup.new()
 	add_child(model_switcher)
@@ -520,6 +526,7 @@ func _finish_startup_async() -> void:
 	add_child(image_viewer_modal)
 	image_viewer_modal.open_external_requested.connect(_on_open_attachment_path_external)
 	NarrativeManager.set_attachment_callbacks(Callable(self, "_on_open_attachment_path"), Callable(self, "_on_open_attachment_folder"))
+	NarrativeManager.set_action_callbacks(Callable(self, "resume_interrupted_entry"), Callable(self, "_on_apply_generated_file_pressed"))
 	if get_window() != null and get_window().has_signal("files_dropped"):
 		get_window().files_dropped.connect(_on_window_files_dropped)
 	_apply_model_reasoning_mode(false)
@@ -1666,6 +1673,8 @@ func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, cus
 		ui["_restore_scroll_from_bottom"] = 0.0
 	var saved_atts_meta: Array = FileAttachmentManager.strip_heavy_fields_for_history(req_atts)
 	var has_tools: bool = (mcp_manager != null and mcp_manager.has_active_tools()) or (custom_api_manager != null and custom_api_manager.has_active_apis()) or (web_search_manager != null and web_search_manager.enabled) or (slash_manager != null and slash_manager.has_agent_commands()) or (project_manager != null and project_manager.is_active)
+	if project_manager != null and project_manager.is_active and project_manager.has_method("sync_reference_attachments_from_log"):
+		project_manager.sync_reference_attachments_from_log(story.chat_story_log, req_atts)
 	if has_tools and mcp_agent != null:
 		_pending_plain_chat = {
 			"user_text": text,
@@ -2061,12 +2070,13 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		var th_tok: int = int(stats_data.get("thinking_tokens", 0))
 		var tot_out: int = int(stats_data.get("total_tokens", c_tok + th_tok))
 		story.chat_tokens += tot_out
-		var target_proj_dir: String = project_manager.active_project_dir if (project_manager != null and project_manager.is_active) else ""
-		var gen_res: Dictionary = FileAttachmentManager.extract_and_save_generated_files(narrative, target_proj_dir)
-		var final_nar_text: String = str(gen_res.get("cleaned_text", narrative))
-		var gen_files: Array = gen_res.get("files", []) if gen_res.get("files", []) is Array else []
 		var pc_atts_var: Variant = pc.get("attachments", [])
 		var pc_atts: Array = (pc_atts_var as Array).duplicate(true) if pc_atts_var is Array else []
+		var target_proj_dir: String = project_manager.active_project_dir if (project_manager != null and project_manager.is_active) else ""
+		var ctx_files: Array = FileAttachmentManager.collect_context_files_from_log(story.chat_story_log, pc_atts)
+		var gen_res: Dictionary = FileAttachmentManager.extract_and_save_generated_files(narrative, target_proj_dir, ctx_files)
+		var final_nar_text: String = str(gen_res.get("cleaned_text", narrative))
+		var gen_files: Array = gen_res.get("files", []) if gen_res.get("files", []) is Array else []
 		var entry: Dictionary = {
 			"action": str(pc.get("user_text", "")),
 			"attachments": pc_atts,
@@ -2237,6 +2247,7 @@ func _on_stream_error(msg: String) -> void:
 			"narrative": combined_nar,
 			"thinking": partial_think,
 			"mcp_calls": interrupted_mcp_calls,
+			"interrupted_error": true,
 			"timestamp": _format_now_timestamp(),
 			"model": api.model_name if api != null else "",
 			"address": api.base_url if api != null else "",
@@ -3031,16 +3042,22 @@ func _sync_feed_spacers() -> void:
 	if ls_c != null and ls_c.size.y > 160.0:
 		bot_reserve_h = minf(bot_reserve_h, ls_c.size.y * 0.68)
 
-	# Лента ВСЕГДА остаётся на всю высоту left_stage (фоновый слой без резкой обрезки!)
+	var can_pin_now: bool = _can_pin_project_tree()
+	if _project_tree_pin_btn != null and is_instance_valid(_project_tree_pin_btn):
+		_project_tree_pin_btn.visible = can_pin_now
+	if not can_pin_now and _project_tree_pinned:
+		_project_tree_pinned = false
+	var is_tree_pinned_split: bool = can_pin_now and _project_tree_pinned and _project_tree_expanded and _project_banner != null and _project_banner.visible
+	# При закреплённом дереве проекта (Pin) сужаем ленту ровно до шапки дерева, чтобы она не заезжала под дерево!
 	if ui.has("messages_scroll") and ui["messages_scroll"] is ScrollContainer:
 		var m_sc: ScrollContainer = ui["messages_scroll"] as ScrollContainer
 		m_sc.offset_top = 0.0
-		m_sc.offset_bottom = 0.0
+		m_sc.offset_bottom = -roundf(bot_reserve_h + 6.0) if is_tree_pinned_split else 0.0
 	_last_bot_reserve_h = bot_reserve_h
 	if ui.has("feed_bottom_spacer") and ui["feed_bottom_spacer"] is Control:
 		var bot_sp_ctrl: Control = ui["feed_bottom_spacer"] as Control
 		var prev_sp_h: float = bot_sp_ctrl.custom_minimum_size.y
-		var next_sp_h: float = roundf(bot_reserve_h + 26.0)
+		var next_sp_h: float = 14.0 if is_tree_pinned_split else roundf(bot_reserve_h + 26.0)
 		bot_sp_ctrl.custom_minimum_size.y = next_sp_h
 		# Если нижний спейсер вырос (например, появились или перенеслись строки вариантов действий),
 		# доскролливаем ленту так, чтобы блок со сценой никогда не заезжал под варианты действий
@@ -3056,7 +3073,7 @@ func _sync_feed_spacers() -> void:
 	if ui.has("bottom_fade_bg") and ui["bottom_fade_bg"] is Control:
 		_update_bottom_fade_texture(ThemeManager.is_dark())
 		var bot_fade: Control = ui["bottom_fade_bg"] as Control
-		bot_fade.visible = any_bot_vis
+		bot_fade.visible = any_bot_vis and not is_tree_pinned_split
 		if any_bot_vis and ls_c != null:
 			var bot_fade_h: float = bot_reserve_h + LayoutStyle.BOTTOM_FADE_FEATHER_PX
 			var max_bf_h: float = maxf(80.0, ls_c.size.y * 0.65) if ls_c.size.y > 120.0 else 360.0
@@ -3151,6 +3168,7 @@ func _apply_viewport_resize_now(force: bool = false) -> void:
 	_on_input_text_changed()
 	call_deferred("_on_input_text_changed")
 	_update_root_margins()
+	_update_project_tree_adaptive_height()
 	update_smartbar_ui()
 	_reposition_open_overlays()
 	if settings_drawer != null:
@@ -3168,6 +3186,7 @@ func _on_ui_scale_changed() -> void:
 func _on_code_font_size_changed(_new_size: int) -> void:
 	if story != null:
 		rebuild_narrative()
+		NarrativeManager.refresh_live_stream_theme(ui, layout.current_font_size if layout != null else 16, func(_txt: String): show_toast("📋 Сообщение скопировано"))
 	var eff_c: int = ThemeManager.get_code_font_size()
 	show_toast("🔤 Шрифт кода: %s" % (("Авто (%d px)" % eff_c) if ThemeManager.code_font_size <= 0 else ("%d px" % ThemeManager.code_font_size)))
 
@@ -4921,9 +4940,18 @@ func _apply_theme_to_ui() -> void:
 		update_character_ui()
 		refresh_choices()
 	_refresh_send_stop_button()
+	if ui.has("live_thinking_box") and ui["live_thinking_box"] is RichTextLabel and is_instance_valid(ui["live_thinking_box"]):
+		var ltb: RichTextLabel = ui["live_thinking_box"] as RichTextLabel
+		var ltb_dark: bool = ThemeManager.is_dark()
+		ltb.add_theme_color_override("default_color", Color("#94a3b8") if ltb_dark else Color("#475569"))
+		var ltb_bg: Color = Color(pal["bg_subtle"].r, pal["bg_subtle"].g, pal["bg_subtle"].b, 0.94)
+		ltb.add_theme_stylebox_override("normal", CommonStyle.make_flat_stylebox(ltb_bg, pal["border"], 1, 8, 8, 6))
 	if story != null and ui.has("narrative_box"):
 		NarrativeManager.invalidate_mode_cache(ui)
 		rebuild_narrative()
+		NarrativeManager.refresh_live_stream_theme(ui, font_sz, func(_txt: String): show_toast("📋 Сообщение скопировано"))
+	_update_bottom_fade_texture(ThemeManager.is_dark())
+	call_deferred("_sync_feed_spacers")
 
 func _on_theme_button_pressed() -> void:
 	ThemeManager.cycle_mode()
@@ -5682,11 +5710,23 @@ func _setup_project_banner() -> void:
 	_project_banner = PanelContainer.new()
 	_project_banner.visible = false
 	_project_banner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_project_banner.clip_children = CanvasItem.CLIP_CHILDREN_ONLY
+
+	_project_banner_blur = ColorRect.new()
+	_project_banner_blur.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_project_banner_blur.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_project_banner_blur.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_project_banner.add_child(_project_banner_blur)
+
+	_project_banner_chrome = PanelContainer.new()
+	_project_banner_chrome.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_project_banner_chrome.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_project_banner.add_child(_project_banner_chrome)
 
 	var outer_vb: VBoxContainer = VBoxContainer.new()
 	outer_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	outer_vb.add_theme_constant_override("separation", 6)
-	_project_banner.add_child(outer_vb)
+	_project_banner_chrome.add_child(outer_vb)
 
 	var flow: HFlowContainer = HFlowContainer.new()
 	flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -5791,6 +5831,15 @@ func _setup_project_banner() -> void:
 	tree_ref_btn.pressed.connect(_rebuild_project_file_tree)
 	tree_bar.add_child(tree_ref_btn)
 
+	_project_tree_pin_btn = Button.new()
+	_project_tree_pin_btn.text = "📌 Закрепить"
+	_project_tree_pin_btn.tooltip_text = "Закрепить дерево открытым и сузить ленту чата над ним (доступно при достаточной высоте экрана)"
+	_project_tree_pin_btn.focus_mode = Control.FOCUS_NONE
+	_project_tree_pin_btn.custom_minimum_size = Vector2(0, 24)
+	_project_tree_pin_btn.name = "TreePinBtn"
+	_project_tree_pin_btn.pressed.connect(_on_toggle_project_tree_pin)
+	tree_bar.add_child(_project_tree_pin_btn)
+
 	_project_tree = Tree.new()
 	_project_tree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_project_tree.custom_minimum_size = Vector2(0, 210)
@@ -5816,15 +5865,78 @@ func _setup_project_banner() -> void:
 	left_vbox.move_child(_project_banner, insert_idx)
 	_style_project_banner()
 
+func _can_pin_project_tree() -> bool:
+	var avail_h: float = get_viewport_rect().size.y
+	if ui.has("left_stage") and ui["left_stage"] is Control and is_instance_valid(ui["left_stage"]):
+		var ls_h: float = (ui["left_stage"] as Control).size.y
+		if ls_h > 120.0:
+			avail_h = ls_h
+	var is_mob_port: bool = layout != null and layout.is_mobile_view and get_viewport_rect().size.x < get_viewport_rect().size.y
+	return (avail_h >= 620.0) and not is_mob_port
+
+func _count_visible_tree_rows(item: TreeItem) -> int:
+	if item == null:
+		return 0
+	var total: int = 0
+	var ch: TreeItem = item.get_first_child()
+	while ch != null:
+		total += 1
+		if not ch.collapsed:
+			total += _count_visible_tree_rows(ch)
+		ch = ch.get_next()
+	return total
+
+func _update_project_tree_adaptive_height() -> void:
+	if _project_tree == null or not is_instance_valid(_project_tree):
+		return
+	var fs: int = maxi(11, ThemeManager.last_font_size - 3)
+	var avail_h: float = get_viewport_rect().size.y
+	if ui.has("left_stage") and ui["left_stage"] is Control and is_instance_valid(ui["left_stage"]):
+		var ls_h: float = (ui["left_stage"] as Control).size.y
+		if ls_h > 120.0:
+			avail_h = ls_h
+	var max_ratio: float = 0.36 if _project_tree_pinned else 0.34
+	var max_h: float = clampf(floorf(avail_h * max_ratio), 140.0, 390.0)
+	var root_it: TreeItem = _project_tree.get_root()
+	var row_cnt: int = _count_visible_tree_rows(root_it) if root_it != null else 4
+	var row_h: float = maxf(24.0, float(fs) + 12.0)
+	var desired_h: float = clampf(ceilf(float(maxi(2, row_cnt)) * row_h + 16.0), 76.0, max_h)
+	if absf(_project_tree.custom_minimum_size.y - desired_h) > 1.0:
+		_project_tree.custom_minimum_size = Vector2(0.0, desired_h)
+	if _project_tree_pin_btn != null and is_instance_valid(_project_tree_pin_btn):
+		var can_pin: bool = _can_pin_project_tree()
+		_project_tree_pin_btn.visible = can_pin
+		if not can_pin and _project_tree_pinned:
+			_project_tree_pinned = false
+	call_deferred("_sync_feed_spacers")
+
+func _on_toggle_project_tree_pin() -> void:
+	if not _can_pin_project_tree():
+		_project_tree_pinned = false
+		show_toast("Недостаточно высоты экрана для закрепления дерева")
+		return
+	_project_tree_pinned = not _project_tree_pinned
+	_style_project_banner()
+	_update_project_tree_adaptive_height()
+	_sync_feed_spacers()
+	show_toast("📌 Дерево проекта закреплено" if _project_tree_pinned else "📌 Дерево проекта откреплено")
+
 func _style_project_banner() -> void:
 	if _project_banner == null:
 		return
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
 	var green_c: Color = Color("#22c55e") if dark else Color("#15803d")
-	var bg_c: Color = Color(green_c.r, green_c.g, green_c.b, 0.14 if dark else 0.10)
-	var bd_c: Color = Color(green_c.r, green_c.g, green_c.b, 0.45 if dark else 0.36)
-	_project_banner.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(bg_c, bd_c, 1, 10, 10, 6))
+	var bd_c: Color = Color(green_c.r, green_c.g, green_c.b, 0.56 if dark else 0.48)
+	# Маска со скруглёнными углами для backdrop blur
+	var mask_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(1, 1, 1, 1), Color(0, 0, 0, 0), 0, 10, 0, 0)
+	_project_banner.add_theme_stylebox_override("panel", mask_sb)
+	if _project_banner_blur != null:
+		var blur_tint: Color = Color(0.06, 0.14, 0.10, 0.80) if dark else Color(0.88, 0.96, 0.91, 0.86)
+		_project_banner_blur.material = CommonStyle.create_progressive_blur_fade_material(blur_tint, 14.0, false, true)
+	if _project_banner_chrome != null:
+		var chrome_sb: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(green_c.r, green_c.g, green_c.b, 0.08 if dark else 0.07), bd_c, 1, 10, 10, 6)
+		_project_banner_chrome.add_theme_stylebox_override("panel", chrome_sb)
 	var fs: int = maxi(11, ThemeManager.last_font_size - 3)
 	if _project_banner_icon != null:
 		_project_banner_icon.texture = IconManager.get_icon("folder_code", 17, green_c)
@@ -5843,7 +5955,8 @@ func _style_project_banner() -> void:
 	if _project_banner_switch_btn != null:
 		IconManager.apply_button_icon(_project_banner_switch_btn, "folder_open", 14, pal["text"])
 	if _project_tree_wrap != null:
-		_project_tree_wrap.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 8, 8, 6))
+		var wrap_bg: Color = Color(pal["bg_panel"].r, pal["bg_panel"].g, pal["bg_panel"].b, 0.90 if dark else 0.92)
+		_project_tree_wrap.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(wrap_bg, pal["border"], 1, 8, 8, 6))
 		var hint_n: Node = _project_tree_wrap.find_child("TreeHintLbl", true, false)
 		if hint_n is Label:
 			(hint_n as Label).add_theme_font_size_override("font_size", maxi(10, fs - 1))
@@ -5853,18 +5966,45 @@ func _style_project_banner() -> void:
 			if bn is Button:
 				(bn as Button).add_theme_font_size_override("font_size", maxi(10, fs - 1))
 				CommonStyle.apply_accent_button_style(bn as Button, false, 6, 8, 2)
+	if _project_tree_pin_btn != null:
+		_project_tree_pin_btn.visible = _can_pin_project_tree()
+		_project_tree_pin_btn.text = "📌 Закреплено" if _project_tree_pinned else "📌 Закрепить"
+		_project_tree_pin_btn.add_theme_font_size_override("font_size", maxi(10, fs - 1))
+		CommonStyle.apply_accent_button_style(_project_tree_pin_btn, _project_tree_pinned, 6, 8, 2)
 	if _project_tree != null:
+		var acc: Color = pal["accent"]
+		var txt_c: Color = pal["text"]
+		var mut_c: Color = pal["text_muted"]
+		var tree_bg: Color = Color(pal["bg_canvas"].r, pal["bg_canvas"].g, pal["bg_canvas"].b, 0.94)
+		var hov_bg: Color = Color(acc.r, acc.g, acc.b, 0.22 if dark else 0.14)
+		var sel_bg: Color = Color(acc.r, acc.g, acc.b, 0.34 if dark else 0.22)
 		_project_tree.add_theme_font_size_override("font_size", maxi(11, fs))
-		_project_tree.add_theme_color_override("font_color", pal["text"])
-		_project_tree.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_canvas"], pal["border"], 1, 6, 4, 4))
+		_project_tree.add_theme_color_override("font_color", txt_c)
+		_project_tree.add_theme_color_override("font_hovered_color", txt_c)
+		_project_tree.add_theme_color_override("font_hovered_dimmed_color", txt_c)
+		_project_tree.add_theme_color_override("font_selected_color", txt_c)
+		_project_tree.add_theme_color_override("font_hovered_selected_color", txt_c)
+		_project_tree.add_theme_color_override("font_disabled_color", mut_c)
+		_project_tree.add_theme_color_override("guide_color", Color(pal["border"].r, pal["border"].g, pal["border"].b, 0.45))
+		_project_tree.add_theme_color_override("relationship_line_color", Color(pal["border"].r, pal["border"].g, pal["border"].b, 0.55))
+		_project_tree.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(tree_bg, pal["border"], 1, 6, 4, 4))
+		_project_tree.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+		_project_tree.add_theme_stylebox_override("hovered", CommonStyle.make_flat_stylebox(hov_bg, Color(acc.r, acc.g, acc.b, 0.35), 1, 5, 4, 2))
+		_project_tree.add_theme_stylebox_override("hovered_dimmed", CommonStyle.make_flat_stylebox(hov_bg, Color(0, 0, 0, 0), 0, 5, 4, 2))
+		_project_tree.add_theme_stylebox_override("selected", CommonStyle.make_flat_stylebox(sel_bg, Color(acc.r, acc.g, acc.b, 0.55), 1, 5, 4, 2))
+		_project_tree.add_theme_stylebox_override("selected_focus", CommonStyle.make_flat_stylebox(sel_bg, acc, 1, 5, 4, 2))
 
 func _on_toggle_project_file_tree() -> void:
 	_project_tree_expanded = not _project_tree_expanded
+	if not _project_tree_expanded:
+		_project_tree_pinned = false
 	if _project_tree_wrap != null:
 		_project_tree_wrap.visible = _project_tree_expanded
 	if _project_tree_expanded:
 		_rebuild_project_file_tree()
 	_update_project_banner()
+	_update_project_tree_adaptive_height()
+	_sync_feed_spacers()
 
 func _refresh_project_tree_if_open() -> void:
 	if _project_tree_expanded and _project_tree != null:
@@ -5879,6 +6019,7 @@ func _rebuild_project_file_tree() -> void:
 		return
 	var root_item: TreeItem = _project_tree.create_item()
 	_populate_project_tree_dir(root_item, root_dir, "")
+	_update_project_tree_adaptive_height()
 
 func _populate_project_tree_dir(parent_item: TreeItem, abs_dir: String, rel_dir: String) -> void:
 	if _project_tree == null or parent_item == null:
@@ -5932,7 +6073,10 @@ func _populate_project_tree_dir(parent_item: TreeItem, abs_dir: String, rel_dir:
 		empty_it.set_metadata(0, {"empty": true})
 
 func _on_project_tree_item_collapsed(item: TreeItem) -> void:
-	if item == null or item.collapsed:
+	if item == null:
+		return
+	if item.collapsed:
+		_update_project_tree_adaptive_height()
 		return
 	var mv: Variant = item.get_metadata(0)
 	if not (mv is Dictionary):
@@ -5948,6 +6092,7 @@ func _on_project_tree_item_collapsed(item: TreeItem) -> void:
 		ch.free()
 		ch = nxt
 	_populate_project_tree_dir(item, str(md.get("abs", "")), str(md.get("rel", "")))
+	_update_project_tree_adaptive_height()
 
 func _on_project_tree_item_activated() -> void:
 	if _project_tree == null:
@@ -6038,8 +6183,10 @@ func _update_project_banner() -> void:
 	var show_b: bool = project_manager != null and project_manager.is_active and story != null and story.current_mode == "chat"
 	_project_banner.visible = show_b
 	if not show_b:
+		_project_tree_pinned = false
 		if _project_tree_wrap != null:
 			_project_tree_wrap.visible = false
+		call_deferred("_sync_feed_spacers")
 		return
 	var p_name: String = project_manager.get_active_project_name()
 	var p_dir: String = project_manager.active_project_dir
@@ -6058,6 +6205,97 @@ func _update_project_banner() -> void:
 		else:
 			_project_banner_badge.visible = false
 	_style_project_banner()
+	if _project_tree_expanded:
+		_update_project_tree_adaptive_height()
+	else:
+		call_deferred("_sync_feed_spacers")
+
+func _on_apply_generated_file_pressed(file_dict: Dictionary, btn: Button = null) -> void:
+	var res: Dictionary = FileAttachmentManager.apply_generated_file_to_source(file_dict)
+	if bool(res.get("ok", false)):
+		file_dict["applied_to_source"] = true
+		if btn != null and is_instance_valid(btn):
+			btn.text = "✓ Исходный обновлён"
+		_trigger_auto_save()
+		show_toast("💾 Исходный файл обновлён: " + str(res.get("source_path", "")).get_file())
+	else:
+		show_toast("❌ " + str(res.get("error", "Не удалось перезаписать исходный файл")))
+
+func _strip_interruption_banners(raw_nar: String) -> String:
+	var out: String = raw_nar
+	for marker in [
+		"\n\n> ⏹️ _Ответ остановлен пользователем_",
+		"> ⏹️ _Генерация ответа остановлена пользователем_",
+		"\n\n[color=#fbbf24]⚠️ Ответ прерван:[/color]"
+	]:
+		var idx: int = out.find(marker)
+		if idx >= 0:
+			out = out.substr(0, idx)
+	var err_idx: int = out.find("[color=#f87171]❌ Ошибка обращения к модели:")
+		if err_idx >= 0:
+			out = out.substr(0, err_idx)
+	return out.strip_edges()
+
+func resume_interrupted_entry(entry_idx: int) -> void:
+	if is_generating:
+		show_toast("Дождитесь завершения текущего ответа")
+		return
+	if story == null or story.current_mode != "chat":
+		return
+	if entry_idx < 0 or entry_idx >= story.chat_story_log.size():
+		return
+	var e_var: Variant = story.chat_story_log[entry_idx]
+	if not (e_var is Dictionary):
+		return
+	var e: Dictionary = e_var as Dictionary
+	var orig_action: String = str(e.get("action", "")).strip_edges()
+	var part_nar: String = _strip_interruption_banners(str(e.get("narrative", "")))
+	var part_think: String = str(e.get("thinking", "")).strip_edges()
+	var mc_arr_v: Variant = e.get("mcp_calls", [])
+	var mc_arr: Array = mc_arr_v as Array if mc_arr_v is Array else []
+
+	var blocks: Array[String] = []
+	blocks.append("Предыдущий ответ был прерван (сетевой сбой или остановка). Продолжи решение задачи точно с места обрыва, НЕ начиная всё с нуля и НЕ повторяя уже успешно выполненные действия.")
+	if orig_action != "":
+		blocks.append("### Исходный запрос пользователя\n" + orig_action)
+	if not mc_arr.is_empty():
+		var step_lines: Array[String] = []
+		var max_steps_show: int = mini(mc_arr.size(), 24)
+		for si in range(max_steps_show):
+			var mc_v: Variant = mc_arr[si]
+			if not (mc_v is Dictionary):
+				continue
+			var mc: Dictionary = mc_v as Dictionary
+			if str(mc.get("kind", "")) == "note":
+				var nt: String = str(mc.get("text", "")).strip_edges()
+				if nt.length() > 360:
+					nt = nt.substr(0, 360) + "…"
+				step_lines.append("- [Пояснение шага]: " + nt.replace("\n", " "))
+				continue
+			var tn: String = str(mc.get("tool_name", "tool"))
+			var st_s: String = "ОШИБКА" if bool(mc.get("is_error", false)) else "OK"
+			var rp: String = str(mc.get("rel_path", "")).strip_edges()
+			var out_s: String = str(mc.get("output", "")).strip_edges().replace("\n", " ")
+			if out_s.length() > 200:
+				out_s = out_s.substr(0, 200) + "…"
+			step_lines.append("- %s%s [%s]: %s" % [tn, (" (" + rp + ")") if rp != "" else "", st_s, out_s])
+		if not step_lines.is_empty():
+			blocks.append("### Уже выполненные инструменты и промежуточные шаги\n" + "\n".join(step_lines))
+	if part_think != "":
+		var sliced_th: String = part_think
+		if sliced_th.length() > 5600:
+			sliced_th = sliced_th.substr(0, 1800) + "\n... [средняя часть размышлений пропущена] ...\n" + sliced_th.substr(sliced_th.length() - 3600)
+		blocks.append("### Твои размышления перед обрывом (используй как план, не пересказывай)\n" + sliced_th)
+	if part_nar != "":
+		var sliced_nar: String = part_nar
+		if sliced_nar.length() > 6000:
+			sliced_nar = "...\n" + sliced_nar.substr(sliced_nar.length() - 6000)
+		blocks.append("### Уже написанная часть ответа (продолжи после неё)\n" + sliced_nar)
+	blocks.append("Продолжай с места обрыва.")
+
+	var resume_prompt: String = "\n\n".join(blocks)
+	show_toast("▶ Продолжаю с места обрыва...")
+	_launch_chat_request(resume_prompt, false, false, "", [])
 
 func _on_toggle_project_mode_pressed() -> void:
 	if is_generating:

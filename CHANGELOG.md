@@ -2,6 +2,29 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.7.6]
+### Fixed
+- **TLS Handshake Failures (`HTTPRequest result=5, status=0`) in Git/CI API & Web Search** (`scripts/git_github_manager.gd`, `scripts/web_search_manager.gd`):
+  - Added explicit `TLSOptions.client()`, `Connection: close`, ephemeral-config Desktop `curl` fallback for persistent Godot TLS errors, and 3-retry resilience during CI status polling.
+- **Web Search Empty Results, Tool JSON Escapes & `llama-swap` Metadata** (`scripts/web_search_manager.gd`, `scripts/mcp_manager.gd`, `scripts/api_client.gd`):
+  - Upgraded `web_search` to cascade Bing RSS → DuckDuckGo Lite → DuckDuckGo HTML → Wikipedia with optional Tavily/Brave/SearXNG providers and honest network diagnostics.
+  - Fixed invalid backslash escape sequences (e.g. `\d`, `\s`) inside JSON tool arguments and hybrid/unclosed `<tool_call>` XML blocks in `McpManager`.
+  - Extracted `context_length` and reasoning metadata immediately from `meta` / `meta.llamaswap` / `metadata` in `ApiClient`.
+- **Light Theme Project Tree Hover, Live Theme Switching Mid-Generation, MMB Thinking Scroll & Bottom Collapse Glitch** (`scripts/main.gd`, `scripts/narrative_manager.gd`, `scripts/ui/scroll_assist.gd`):
+  - Added explicit Light/Dark `Tree` hover/selection colors and StyleBoxes so hovered filenames stay crisp in Light theme.
+  - Implemented `NarrativeManager.refresh_live_stream_theme()` and live re-theming of active streaming cards, code blocks, traces, thinking box, fades, and Project Banner/Tree during generation.
+  - Extended `ScrollAssist` to support MMB drag-scrolling inside scrollable `RichTextLabel` thinking boxes, and fixed awkward collapse animation jumps when collapsing tall blocks from their bottom button.
+
+### Added
+- **Multi-Provider Git & CI Hosting (GitHub, Gitea/Forgejo, GitLab, Generic Git) & 4-Tab Settings Drawer** (`scripts/git_github_manager.gd`, `scripts/settings_drawer.gd`):
+  - Added per-provider hosting profiles with 100% seamless migration of existing v0.7.5 `github_token` configurations and provider-aware setup guides/API adapters.
+  - Reorganized `SettingsDrawer` into 4 fixed segmented tabs (**AI**, **Appearance**, **Git**, **System**) and added Web Search provider configuration under **AI**.
+- **AI App Icon Generation & User PNG Reference Compositing** (`scripts/project_mode_manager.gd`, `scripts/main.gd`, `scripts/mcp_agent_controller.gd`):
+  - Added `project_inspect_image` and `project_generate_icon` with ThorVG SVG rasterization, pure-GDScript RGBA8 compositing over user-attached PNG/JPG/WebP references (crop, corner background removal, auto-trim, silhouette glow, squircle/circle masks, SVG overlays), and multi-size PNG/WebP/JPG/Windows `.ico` export.
+- **Frosted Pinnable Project Tree, Full-Row Diff Highlights, Collapsed Tools, Chronological Agent Notes, Chat File Overwrite & Resume** (`scripts/main.gd`, `scripts/narrative_manager.gd`, `scripts/mcp_agent_controller.gd`, `scripts/file_attachment_manager.gd`):
+  - Added GPU frosted backdrop blur on the Project Banner & expanded Tree, adaptive tree height, and a conditional `📌` Pin button (shrinking the chat feed cleanly above the tree when vertical space permits).
+  - Added full-width GitHub/VS Code-style diff background highlights, collapsed-by-default completed tool traces, preserved intermediate agent notes, chat-mode diff + **«💾 Заменить исходный»**, and **«▶ Продолжить с места обрыва»** on interrupted/errored replies.
+
 ## [0.7.5]
 ### Added
 - **Global External `.git` Root & Dynamic Per-Project Resolution** (`scripts/git_github_manager.gd`, `scripts/settings_drawer.gd`):

@@ -2,14 +2,19 @@ class_name GitGithubManager
 extends RefCounted
 
 ## Native Desktop Git CLI (supporting both in-project .git and automatic external
-## <external_git_root>/<reponame>.git) + GitHub REST API / Actions polling engine
-## for zero-touch autonomous coding agents in Project Mode.
+## <external_git_root>/<reponame>.git) + Multi-Provider Hosting / CI REST API
+## (GitHub, Gitea/Forgejo, GitLab, Generic Git) with automatic Desktop curl TLS fallback.
 
-const CONFIG_PATH := "user://git_github_config.json"
-const DEFAULT_TIMEOUT_SEC := 45.0
-const MAX_OUTPUT_CHARS := 16000
+const CONFIG_PATH: String = "user://git_github_config.json"
+const DEFAULT_TIMEOUT_SEC: float = 45.0
+const MAX_OUTPUT_CHARS: int = 16000
 
-const GIT_GITHUB_TOOLS := [
+const PROVIDER_GITHUB: String = "github"
+const PROVIDER_GITEA: String = "gitea"
+const PROVIDER_GITLAB: String = "gitlab"
+const PROVIDER_GENERIC: String = "generic"
+
+const GIT_GITHUB_TOOLS: Array = [
 	"git_status",
 	"git_diff",
 	"git_log",
@@ -32,16 +37,39 @@ var allow_push: bool = false
 var allow_local_commands: bool = false
 var user_name: String = ""
 var user_email: String = ""
+var provider: String = PROVIDER_GITHUB
+var provider_profiles: Dictionary = {}
+## Kept in sync with provider_profiles["github"]["token"] for seamless v0.7.5 backward compatibility
 var github_token: String = ""
 var external_git_root: String = ""
 var default_github_repo: String = ""
 ## Per-project overrides keyed by normalized project directory path:
 ## { "<norm_dir>": { "git_dir": String, "remote_url": String, "github_repo": String, "default_branch": String } }
 var projects: Dictionary = {}
+var _temp_seq: int = 0
 
 
 func _init() -> void:
+	_ensure_default_profiles()
 	load_config()
+
+
+func _ensure_default_profiles() -> void:
+	var defaults: Dictionary = {
+		PROVIDER_GITHUB: {"base_url": "https://github.com", "token": ""},
+		PROVIDER_GITEA: {"base_url": "", "token": ""},
+		PROVIDER_GITLAB: {"base_url": "https://gitlab.com", "token": ""},
+		PROVIDER_GENERIC: {"base_url": "", "token": ""},
+	}
+	for k in defaults.keys():
+		if not provider_profiles.has(k) or not (provider_profiles[k] is Dictionary):
+			provider_profiles[k] = (defaults[k] as Dictionary).duplicate(true)
+		else:
+			var prof: Dictionary = provider_profiles[k] as Dictionary
+			if not prof.has("base_url"):
+				prof["base_url"] = str((defaults[k] as Dictionary)["base_url"])
+			if not prof.has("token"):
+				prof["token"] = ""
 
 
 static func is_desktop_supported() -> bool:
@@ -72,13 +100,13 @@ static func normalize_git_tool_name(tool_name: String) -> String:
 			return "git_tag"
 		"init", "git_init", "sync_remote":
 			return "git_init_or_sync_remote"
-		"create_repo", "create_repository", "github_create_repository":
+		"create_repo", "create_repository", "github_create_repository", "git_host_create_repo", "host_create_repo":
 			return "github_create_repo"
-		"actions_status", "ci_status", "workflow_status", "github_actions":
+		"actions_status", "ci_status", "workflow_status", "github_actions", "pipeline_status":
 			return "github_actions_status"
-		"actions_wait", "wait_actions", "wait_ci", "github_wait_actions", "ci_wait":
+		"actions_wait", "wait_actions", "wait_ci", "github_wait_actions", "ci_wait", "pipeline_wait":
 			return "github_actions_wait"
-		"actions_logs", "ci_logs", "job_logs", "workflow_logs":
+		"actions_logs", "ci_logs", "job_logs", "workflow_logs", "pipeline_logs":
 			return "github_actions_logs"
 		"run_command", "run_cmd", "exec_command":
 			return "project_run_command"
@@ -96,6 +124,13 @@ static func normalize_path(raw_path: String) -> String:
 	while p.ends_with("/") and p.length() > 1 and not (p.length() == 3 and p[1] == ":"):
 		p = p.substr(0, p.length() - 1)
 	return p
+
+
+static func normalize_base_url(raw_url: String) -> String:
+	var u: String = raw_url.strip_edges()
+	while u.ends_with("/"):
+		u = u.substr(0, u.length() - 1)
+	return u
 
 
 static func sanitize_repo_name(raw_name: String) -> String:
@@ -121,7 +156,112 @@ static func sanitize_repo_name(raw_name: String) -> String:
 	return out if not out.is_empty() else "project"
 
 
+func get_active_provider() -> String:
+	var p: String = provider.strip_edges().to_lower()
+	if p in [PROVIDER_GITHUB, PROVIDER_GITEA, PROVIDER_GITLAB, PROVIDER_GENERIC]:
+		return p
+	return PROVIDER_GITHUB
+
+
+func get_provider_label(p_id: String = "") -> String:
+	var p: String = p_id.strip_edges().to_lower() if not p_id.strip_edges().is_empty() else get_active_provider()
+	match p:
+		PROVIDER_GITHUB:
+			return "GitHub"
+		PROVIDER_GITEA:
+			return "Gitea / Forgejo"
+		PROVIDER_GITLAB:
+			return "GitLab"
+		PROVIDER_GENERIC:
+			return "Только Git (свой сервер / SSH)"
+		_:
+			return "GitHub"
+
+
+func get_provider_token(p_id: String = "") -> String:
+	_ensure_default_profiles()
+	var p: String = p_id.strip_edges().to_lower() if not p_id.strip_edges().is_empty() else get_active_provider()
+	if not provider_profiles.has(p):
+		return github_token.strip_edges() if p == PROVIDER_GITHUB else ""
+	var prof: Dictionary = provider_profiles[p] as Dictionary
+	var tok: String = str(prof.get("token", "")).strip_edges()
+	if tok.is_empty() and p == PROVIDER_GITHUB and not github_token.strip_edges().is_empty():
+		return github_token.strip_edges()
+	return tok
+
+
+func set_provider_token(p_id: String, tok: String) -> void:
+	_ensure_default_profiles()
+	var p: String = p_id.strip_edges().to_lower() if not p_id.strip_edges().is_empty() else get_active_provider()
+	if not (p in [PROVIDER_GITHUB, PROVIDER_GITEA, PROVIDER_GITLAB, PROVIDER_GENERIC]):
+		p = PROVIDER_GITHUB
+	var prof: Dictionary = provider_profiles[p] as Dictionary
+	prof["token"] = tok.strip_edges()
+	provider_profiles[p] = prof
+	if p == PROVIDER_GITHUB:
+		github_token = tok.strip_edges()
+
+
+func get_provider_base_url(p_id: String = "") -> String:
+	_ensure_default_profiles()
+	var p: String = p_id.strip_edges().to_lower() if not p_id.strip_edges().is_empty() else get_active_provider()
+	var prof: Dictionary = provider_profiles.get(p, {}) as Dictionary
+	var u: String = normalize_base_url(str(prof.get("base_url", "")))
+	if u.is_empty():
+		if p == PROVIDER_GITHUB:
+			return "https://github.com"
+		if p == PROVIDER_GITLAB:
+			return "https://gitlab.com"
+	return u
+
+
+func set_provider_base_url(p_id: String, url: String) -> void:
+	_ensure_default_profiles()
+	var p: String = p_id.strip_edges().to_lower() if not p_id.strip_edges().is_empty() else get_active_provider()
+	if not (p in [PROVIDER_GITHUB, PROVIDER_GITEA, PROVIDER_GITLAB, PROVIDER_GENERIC]):
+		return
+	var prof: Dictionary = provider_profiles[p] as Dictionary
+	prof["base_url"] = normalize_base_url(url)
+	provider_profiles[p] = prof
+
+
+func get_active_token() -> String:
+	return get_provider_token(get_active_provider())
+
+
+func get_active_base_url() -> String:
+	return get_provider_base_url(get_active_provider())
+
+
+func get_token_settings_url(p_id: String = "") -> String:
+	var p: String = p_id.strip_edges().to_lower() if not p_id.strip_edges().is_empty() else get_active_provider()
+	var base: String = get_provider_base_url(p)
+	match p:
+		PROVIDER_GITHUB:
+			return "https://github.com/settings/tokens"
+		PROVIDER_GITEA:
+			return (base + "/user/settings/applications") if not base.is_empty() else "https://docs.gitea.com/development/api-usage"
+		PROVIDER_GITLAB:
+			return (base + "/-/user_settings/personal_access_tokens") if not base.is_empty() else "https://gitlab.com/-/user_settings/personal_access_tokens"
+		_:
+			return ""
+
+
+func get_workflow_hint(p_id: String = "") -> String:
+	var p: String = p_id.strip_edges().to_lower() if not p_id.strip_edges().is_empty() else get_active_provider()
+	match p:
+		PROVIDER_GITHUB:
+			return ".github/workflows/*.yml (GitHub Actions)"
+		PROVIDER_GITEA:
+			return ".gitea/workflows/*.yml или .github/workflows/*.yml (Gitea Actions)"
+		PROVIDER_GITLAB:
+			return ".gitlab-ci.yml (GitLab CI)"
+		_:
+			return "локальный Git / произвольный remote"
+
+
 func load_config() -> void:
+	_ensure_default_profiles()
 	if not FileAccess.file_exists(CONFIG_PATH):
 		return
 	var f: FileAccess = FileAccess.open(CONFIG_PATH, FileAccess.READ)
@@ -138,9 +278,29 @@ func load_config() -> void:
 	allow_local_commands = bool(d.get("allow_local_commands", false))
 	user_name = str(d.get("user_name", "")).strip_edges()
 	user_email = str(d.get("user_email", "")).strip_edges()
+	var saved_prov: String = str(d.get("provider", PROVIDER_GITHUB)).strip_edges().to_lower()
+	provider = saved_prov if saved_prov in [PROVIDER_GITHUB, PROVIDER_GITEA, PROVIDER_GITLAB, PROVIDER_GENERIC] else PROVIDER_GITHUB
 	github_token = str(d.get("github_token", "")).strip_edges()
 	external_git_root = normalize_path(str(d.get("external_git_root", "")))
 	default_github_repo = str(d.get("default_github_repo", "")).strip_edges()
+
+	var raw_profs: Variant = d.get("provider_profiles", null)
+	if raw_profs is Dictionary:
+		for pk in (raw_profs as Dictionary).keys():
+			var pv: Variant = (raw_profs as Dictionary)[pk]
+			if pv is Dictionary:
+				provider_profiles[str(pk)] = (pv as Dictionary).duplicate(true)
+	_ensure_default_profiles()
+
+	# Seamless migration from v0.7.4 / v0.7.5 config where only github_token existed
+	var gh_prof: Dictionary = provider_profiles[PROVIDER_GITHUB] as Dictionary
+	var gh_prof_tok: String = str(gh_prof.get("token", "")).strip_edges()
+	if gh_prof_tok.is_empty() and not github_token.is_empty():
+		gh_prof["token"] = github_token
+		provider_profiles[PROVIDER_GITHUB] = gh_prof
+	elif not gh_prof_tok.is_empty():
+		github_token = gh_prof_tok
+
 	var raw_projects: Variant = d.get("projects", {})
 	if raw_projects is Dictionary:
 		projects = (raw_projects as Dictionary).duplicate(true)
@@ -149,13 +309,18 @@ func load_config() -> void:
 
 
 func save_config() -> void:
+	_ensure_default_profiles()
+	var gh_tok: String = get_provider_token(PROVIDER_GITHUB)
+	github_token = gh_tok
 	var data: Dictionary = {
 		"enabled": enabled,
 		"allow_push": allow_push,
 		"allow_local_commands": allow_local_commands,
 		"user_name": user_name.strip_edges(),
 		"user_email": user_email.strip_edges(),
-		"github_token": github_token.strip_edges(),
+		"provider": get_active_provider(),
+		"provider_profiles": provider_profiles,
+		"github_token": gh_tok,
 		"external_git_root": normalize_path(external_git_root),
 		"default_github_repo": default_github_repo.strip_edges(),
 		"projects": projects,
@@ -222,6 +387,17 @@ func derive_repo_name_for_project(project_dir: String, explicit_repo_name: Strin
 	return "project"
 
 
+func resolve_github_repo(project_dir: String) -> String:
+	var pcfg: Dictionary = get_project_config(project_dir)
+	var prepo: String = str(pcfg.get("github_repo", "")).strip_edges()
+	if not prepo.is_empty():
+		return prepo
+	var from_rem: String = _extract_owner_repo_from_url(str(pcfg.get("remote_url", "")))
+	if not from_rem.is_empty():
+		return from_rem
+	return ""
+
+
 func resolve_effective_git_dir(project_dir: String, repo_name_override: String = "") -> String:
 	var pcfg: Dictionary = get_project_config(project_dir)
 	var ext_dir: String = normalize_path(str(pcfg.get("git_dir", "")))
@@ -246,23 +422,38 @@ func resolve_effective_git_dir(project_dir: String, repo_name_override: String =
 
 func get_agents_template_context(project_dir: String = "") -> Dictionary:
 	var eff_git: String = resolve_effective_git_dir(project_dir)
+	var prov: String = get_active_provider()
 	return {
 		"git_enabled": enabled,
 		"allow_push": allow_push,
 		"allow_local_commands": allow_local_commands,
-		"has_token": not github_token.strip_edges().is_empty(),
+		"provider": prov,
+		"provider_label": get_provider_label(prov),
+		"workflow_hint": get_workflow_hint(prov),
+		"has_token": not get_active_token().is_empty(),
 		"uses_external_git": (not normalize_path(external_git_root).is_empty()) or (not eff_git.is_empty()),
 	}
 
 
 func _redact_secrets(text: String) -> String:
 	var out: String = text
-	var tok: String = github_token.strip_edges()
-	if not tok.is_empty():
+	var tokens: Array[String] = []
+	if not github_token.strip_edges().is_empty():
+		tokens.append(github_token.strip_edges())
+	for pk in provider_profiles.keys():
+		var pv: Variant = provider_profiles[pk]
+		if pv is Dictionary:
+			var t: String = str((pv as Dictionary).get("token", "")).strip_edges()
+			if not t.is_empty() and not (t in tokens):
+				tokens.append(t)
+	for tok in tokens:
 		out = out.replace(tok, "***REDACTED***")
-		var b64: String = Marshalls.utf8_to_base64("x-access-token:" + tok)
-		if not b64.is_empty():
-			out = out.replace(b64, "***REDACTED***")
+		var b64_gh: String = Marshalls.utf8_to_base64("x-access-token:" + tok)
+		if not b64_gh.is_empty():
+			out = out.replace(b64_gh, "***REDACTED***")
+		var b64_oa: String = Marshalls.utf8_to_base64("oauth2:" + tok)
+		if not b64_oa.is_empty():
+			out = out.replace(b64_oa, "***REDACTED***")
 	return out
 
 
@@ -270,11 +461,21 @@ func _extract_owner_repo_from_url(url: String) -> String:
 	var u: String = url.strip_edges()
 	if u.is_empty():
 		return ""
-	var rx := RegEx.new()
-	rx.compile("github\\.com[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\\.git)?/?$")
-	var m: RegExMatch = rx.search(u)
-	if m != null:
-		return m.get_string(1)
+	# Handles https://host[:port]/owner/repo(.git), git@host:owner/repo(.git), ssh://git@host/owner/repo(.git), and GitLab nested groups
+	var rx_http: RegEx = RegEx.new()
+	rx_http.compile("^https?://[^/]+/(.+?)(?:\\.git)?/?$")
+	var m1: RegExMatch = rx_http.search(u)
+	if m1 != null:
+		var path1: String = m1.get_string(1).strip_edges()
+		if path1.contains("/"):
+			return path1
+	var rx_ssh: RegEx = RegEx.new()
+	rx_ssh.compile("^(?:ssh://)?[^@]+@[^:/]+[:/](.+?)(?:\\.git)?/?$")
+	var m2: RegExMatch = rx_ssh.search(u)
+	if m2 != null:
+		var path2: String = m2.get_string(1).strip_edges()
+		if path2.contains("/"):
+			return path2
 	return ""
 
 
@@ -302,8 +503,10 @@ func _build_git_command_args(project_dir: String, git_args: Array, use_auth: boo
 		final_args.append("-c")
 		final_args.append("user.email=" + user_email.strip_edges())
 
-	if use_auth and not github_token.strip_edges().is_empty():
-		var b64: String = Marshalls.utf8_to_base64("x-access-token:" + github_token.strip_edges())
+	var active_tok: String = get_active_token()
+	if use_auth and not active_tok.is_empty():
+		var auth_user: String = "x-access-token" if get_active_provider() == PROVIDER_GITHUB else "oauth2"
+		var b64: String = Marshalls.utf8_to_base64(auth_user + ":" + active_tok)
 		final_args.append("-c")
 		final_args.append("http.extraHeader=AUTHORIZATION: basic " + b64)
 
@@ -385,28 +588,216 @@ func _resolve_owner_repo_async(tree: SceneTree, project_dir: String, override_re
 	return default_github_repo.strip_edges()
 
 
-func _github_http_request_async(tree: SceneTree, url: String, method: int = HTTPClient.METHOD_GET, body_text: String = "", send_auth: bool = true, max_redirects: int = 5) -> Dictionary:
+func _method_to_string(method: int) -> String:
+	match method:
+		HTTPClient.METHOD_POST:
+			return "POST"
+		HTTPClient.METHOD_PUT:
+			return "PUT"
+		HTTPClient.METHOD_PATCH:
+			return "PATCH"
+		HTTPClient.METHOD_DELETE:
+			return "DELETE"
+		HTTPClient.METHOD_HEAD:
+			return "HEAD"
+		_:
+			return "GET"
+
+
+func _curl_escape_cfg_val(s: String) -> String:
+	return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "").replace("\n", "")
+
+
+func _curl_http_request_async(tree: SceneTree, url: String, method: int, body_text: String, headers: PackedStringArray, max_redirects: int = 5, timeout_sec: float = 30.0) -> Dictionary:
+	if not is_desktop_supported() or tree == null:
+		return {"ok": false, "status": 0, "headers": PackedStringArray(), "body": "", "error": "curl fallback недоступен."}
+
+	_temp_seq += 1
+	var uid: String = "%d_%d_%d" % [OS.get_process_id(), Time.get_ticks_msec(), _temp_seq]
+	var tmp_dir: String = OS.get_user_data_dir()
+	var cfg_path: String = tmp_dir.path_join("_mwai_curl_cfg_%s.txt" % uid)
+	var body_in_path: String = tmp_dir.path_join("_mwai_curl_in_%s.bin" % uid)
+	var resp_h_path: String = tmp_dir.path_join("_mwai_curl_rh_%s.txt" % uid)
+	var resp_b_path: String = tmp_dir.path_join("_mwai_curl_rb_%s.bin" % uid)
+
+	var cfg_lines: PackedStringArray = PackedStringArray()
+	cfg_lines.append("url = \"%s\"" % _curl_escape_cfg_val(url))
+	cfg_lines.append("request = \"%s\"" % _method_to_string(method))
+	for h in headers:
+		var hs: String = str(h).strip_edges()
+		if not hs.is_empty():
+			cfg_lines.append("header = \"%s\"" % _curl_escape_cfg_val(hs))
+
+	var wrote_body_in: bool = false
+	if not body_text.is_empty():
+		var bf: FileAccess = FileAccess.open(body_in_path, FileAccess.WRITE)
+		if bf != null:
+			bf.store_buffer(body_text.to_utf8_buffer())
+			bf.close()
+			wrote_body_in = true
+			cfg_lines.append("data-binary = \"@%s\"" % _curl_escape_cfg_val(body_in_path))
+
+	var cf: FileAccess = FileAccess.open(cfg_path, FileAccess.WRITE)
+	if cf == null:
+		return {"ok": false, "status": 0, "headers": PackedStringArray(), "body": "", "error": "Не удалось создать временный конфиг curl."}
+	cf.store_string("\n".join(cfg_lines) + "\n")
+	cf.close()
+
+	var curl_exe: String = "curl.exe" if OS.get_name() == "Windows" else "curl"
+	var curl_args: PackedStringArray = PackedStringArray([
+		"-sS",
+		"--max-time", str(int(timeout_sec)),
+		"-D", resp_h_path,
+		"-o", resp_b_path,
+		"-K", cfg_path,
+	])
+	if max_redirects > 0:
+		curl_args.append("-L")
+		curl_args.append("--max-redirs")
+		curl_args.append(str(max_redirects))
+
+	var state: Dictionary = {"done": false, "exit_code": -1, "stderr": ""}
+	var thread: Thread = Thread.new()
+	var terr: int = thread.start(func() -> void:
+		var out_arr: Array = []
+		var ec: int = OS.execute(curl_exe, curl_args, out_arr, true, false)
+		var err_txt: String = ""
+		for item in out_arr:
+			err_txt += str(item)
+		state["exit_code"] = ec
+		state["stderr"] = err_txt
+		state["done"] = true
+	)
+	if terr != OK:
+		DirAccess.remove_absolute(cfg_path)
+		if wrote_body_in:
+			DirAccess.remove_absolute(body_in_path)
+		return {"ok": false, "status": 0, "headers": PackedStringArray(), "body": "", "error": "Не удалось запустить поток curl."}
+
+	var start_ms: int = Time.get_ticks_msec()
+	var timed_out: bool = false
+	while not bool(state["done"]):
+		await tree.process_frame
+		if float(Time.get_ticks_msec() - start_ms) / 1000.0 >= (timeout_sec + 4.0):
+			timed_out = true
+			break
+
+	if not timed_out:
+		thread.wait_to_finish()
+	elif bool(state["done"]):
+		thread.wait_to_finish()
+
+	var raw_h_txt: String = ""
+	if FileAccess.file_exists(resp_h_path):
+		var hf: FileAccess = FileAccess.open(resp_h_path, FileAccess.READ)
+		if hf != null:
+			raw_h_txt = hf.get_as_text()
+			hf.close()
+
+	var body_str: String = ""
+	if FileAccess.file_exists(resp_b_path):
+		var rf: FileAccess = FileAccess.open(resp_b_path, FileAccess.READ)
+		if rf != null:
+			var bbytes: PackedByteArray = rf.get_buffer(rf.get_length())
+			rf.close()
+			body_str = _redact_secrets(bbytes.get_string_from_utf8())
+
+	# Always delete ephemeral files immediately (contains Authorization header)
+	DirAccess.remove_absolute(cfg_path)
+	if wrote_body_in:
+		DirAccess.remove_absolute(body_in_path)
+	if FileAccess.file_exists(resp_h_path):
+		DirAccess.remove_absolute(resp_h_path)
+	if FileAccess.file_exists(resp_b_path):
+		DirAccess.remove_absolute(resp_b_path)
+
+	if timed_out:
+		return {"ok": false, "status": 0, "headers": PackedStringArray(), "body": "", "error": "Таймаут curl-запроса."}
+
+	var ec_val: int = int(state["exit_code"])
+	var resp_status: int = 0
+	var parsed_headers: PackedStringArray = PackedStringArray()
+	var norm_h: String = raw_h_txt.replace("\r\n", "\n")
+	var blocks: PackedStringArray = norm_h.split("\n\n", false)
+	if blocks.size() > 0:
+		var last_block: String = blocks[blocks.size() - 1]
+		var hlines: PackedStringArray = last_block.split("\n", false)
+		for hi in range(hlines.size()):
+			var hl: String = hlines[hi].strip_edges()
+			if hi == 0 and hl.to_upper().begins_with("HTTP/"):
+				var parts: PackedStringArray = hl.split(" ", false)
+				if parts.size() >= 2:
+					resp_status = int(parts[1])
+			elif hl.contains(":"):
+				parsed_headers.append(hl)
+
+	if ec_val != 0 and resp_status == 0:
+		var err_clean: String = _redact_secrets(str(state["stderr"])).strip_edges()
+		return {
+			"ok": false,
+			"status": 0,
+			"headers": parsed_headers,
+			"body": body_str,
+			"error": "Сетевая ошибка curl (exit=%d): %s" % [ec_val, err_clean.substr(0, 260)],
+		}
+
+	var is_ok: bool = resp_status >= 200 and resp_status < 300
+	return {
+		"ok": is_ok,
+		"status": resp_status,
+		"headers": parsed_headers,
+		"body": body_str,
+		"error": "" if is_ok else ("HTTP %d: %s" % [resp_status, body_str.substr(0, 400)]),
+	}
+
+
+func _provider_api_headers(prov: String, send_auth: bool, has_body: bool) -> PackedStringArray:
+	var headers: PackedStringArray = PackedStringArray([
+		"User-Agent: mwai-godot",
+		"Connection: close",
+	])
+	var tok: String = get_provider_token(prov)
+	match prov:
+		PROVIDER_GITHUB:
+			headers.append("Accept: application/vnd.github+json")
+			headers.append("X-GitHub-Api-Version: 2022-11-28")
+			if send_auth and not tok.is_empty():
+				headers.append("Authorization: Bearer " + tok)
+		PROVIDER_GITEA:
+			headers.append("Accept: application/json")
+			if send_auth and not tok.is_empty():
+				headers.append("Authorization: token " + tok)
+		PROVIDER_GITLAB:
+			headers.append("Accept: application/json")
+			if send_auth and not tok.is_empty():
+				headers.append("PRIVATE-TOKEN: " + tok)
+		_:
+			headers.append("Accept: application/json")
+			if send_auth and not tok.is_empty():
+				headers.append("Authorization: Bearer " + tok)
+	if has_body:
+		headers.append("Content-Type: application/json")
+	return headers
+
+
+func _http_request_async(tree: SceneTree, url: String, method: int = HTTPClient.METHOD_GET, body_text: String = "", send_auth: bool = true, max_redirects: int = 5, prov_override: String = "") -> Dictionary:
 	if tree == null or tree.root == null:
 		return {"ok": false, "status": 0, "headers": PackedStringArray(), "body": "", "error": "SceneTree недоступен."}
 
-	var http := HTTPRequest.new()
+	var prov: String = prov_override if not prov_override.is_empty() else get_active_provider()
+	var headers: PackedStringArray = _provider_api_headers(prov, send_auth, not body_text.is_empty())
+
+	var http: HTTPRequest = HTTPRequest.new()
 	http.timeout = 30.0
 	http.max_redirects = max_redirects
+	http.set_tls_options(TLSOptions.client())
 	tree.root.add_child(http)
-
-	var headers: PackedStringArray = PackedStringArray([
-		"Accept: application/vnd.github+json",
-		"X-GitHub-Api-Version: 2022-11-28",
-		"User-Agent: mwai-godot",
-	])
-	if send_auth and not github_token.strip_edges().is_empty():
-		headers.append("Authorization: Bearer " + github_token.strip_edges())
-	if not body_text.is_empty():
-		headers.append("Content-Type: application/json")
 
 	var req_err: int = http.request(url, headers, method, body_text)
 	if req_err != OK:
 		http.queue_free()
+		if is_desktop_supported():
+			return await _curl_http_request_async(tree, url, method, body_text, headers, max_redirects, 30.0)
 		return {"ok": false, "status": 0, "headers": PackedStringArray(), "body": "", "error": "Ошибка запуска HTTPRequest (код %d)." % req_err}
 
 	var completed: Array = await http.request_completed
@@ -419,6 +810,11 @@ func _github_http_request_async(tree: SceneTree, url: String, method: int = HTTP
 	var body_str: String = _redact_secrets(body_bytes.get_string_from_utf8())
 
 	if result_code != HTTPRequest.RESULT_SUCCESS:
+		# Desktop fallback via system curl (uses OS TLS / SChannel / system proxy; permanently fixes Godot mbedTLS result=5)
+		if is_desktop_supported():
+			var curl_res: Dictionary = await _curl_http_request_async(tree, url, method, body_text, headers, max_redirects, 30.0)
+			if bool(curl_res.get("ok", false)) or int(curl_res.get("status", 0)) > 0:
+				return curl_res
 		return {
 			"ok": false,
 			"status": response_code,
@@ -448,6 +844,10 @@ func _find_header_value(headers: PackedStringArray, header_name: String) -> Stri
 func test_connection_async(tree: SceneTree, project_dir: String = "") -> Dictionary:
 	var lines: Array[String] = []
 	var all_ok: bool = true
+	var prov: String = get_active_provider()
+	var prov_lbl: String = get_provider_label(prov)
+	var tok: String = get_active_token()
+	var base: String = get_active_base_url()
 
 	if is_desktop_supported():
 		var gv: Dictionary = await _run_git_async(tree, "", ["--version"], false, 10.0, true)
@@ -475,39 +875,67 @@ func test_connection_async(tree: SceneTree, project_dir: String = "") -> Diction
 				var plan_lbl: String = ("создастся в " + ext_git) if not ext_git.is_empty() else "создастся внутри проекта"
 				lines.append("ℹ Проект ещё не инициализирован в Git (%s — агент сделает это сам)." % plan_lbl)
 	else:
-		lines.append("ℹ Git CLI доступен только на Desktop (GitHub API работает везде).")
+		lines.append("ℹ Git CLI доступен только на Desktop (REST API хостинга работает везде).")
 
-	if not github_token.strip_edges().is_empty():
-		var me: Dictionary = await _github_http_request_async(tree, "https://api.github.com/user", HTTPClient.METHOD_GET, "", true)
+	if prov == PROVIDER_GENERIC:
+		lines.append("ℹ Хостинг: %s (проверка REST API не требуется)." % prov_lbl)
+		return {"ok": all_ok, "summary": "\n".join(lines)}
+
+	if prov == PROVIDER_GITEA and base.is_empty():
+		all_ok = false
+		lines.append("✗ Gitea / Forgejo: укажите URL сервера (например https://git.example.com).")
+		return {"ok": all_ok, "summary": "\n".join(lines)}
+
+	if not tok.is_empty():
+		var user_url: String = ""
+		if prov == PROVIDER_GITHUB:
+			user_url = "https://api.github.com/user"
+		elif prov == PROVIDER_GITEA:
+			user_url = base + "/api/v1/user"
+		elif prov == PROVIDER_GITLAB:
+			user_url = base + "/api/v4/user"
+		var me: Dictionary = await _http_request_async(tree, user_url, HTTPClient.METHOD_GET, "", true)
 		if bool(me.get("ok", false)):
 			var parsed_me: Variant = JSON.parse_string(str(me.get("body", "")))
-			var login: String = str((parsed_me as Dictionary).get("login", "?")) if parsed_me is Dictionary else "?"
-			var hdrs_var: Variant = me.get("headers", PackedStringArray())
-			var hdrs_arr: PackedStringArray = hdrs_var if hdrs_var is PackedStringArray else PackedStringArray()
-			var scopes_hdr: String = _find_header_value(hdrs_arr, "x-oauth-scopes")
-			lines.append("✓ GitHub API: авторизован как @" + login)
-			if not scopes_hdr.is_empty():
-				var sc_low: String = scopes_hdr.to_lower()
-				var has_repo: bool = sc_low.contains("repo")
-				var has_wf: bool = sc_low.contains("workflow")
-				lines.append("  Права токена: %s%s" % [scopes_hdr, "" if (has_repo and has_wf) else " (⚠ для полного CI нужны repo и workflow)"])
-			else:
-				lines.append("  Тип токена: Fine-grained PAT (нужны права Administration, Contents, Actions, Workflows: Read & write).")
+			var login: String = "?"
+			if parsed_me is Dictionary:
+				var pm_d: Dictionary = parsed_me as Dictionary
+				login = str(pm_d.get("login", pm_d.get("username", "?")))
+			lines.append("✓ %s API: авторизован как @%s" % [prov_lbl, login])
+			if prov == PROVIDER_GITHUB:
+				var hdrs_var: Variant = me.get("headers", PackedStringArray())
+				var hdrs_arr: PackedStringArray = hdrs_var if hdrs_var is PackedStringArray else PackedStringArray()
+				var scopes_hdr: String = _find_header_value(hdrs_arr, "x-oauth-scopes")
+				if not scopes_hdr.is_empty():
+					var sc_low: String = scopes_hdr.to_lower()
+					var has_repo: bool = sc_low.contains("repo")
+					var has_wf: bool = sc_low.contains("workflow")
+					lines.append("  Права токена: %s%s" % [scopes_hdr, "" if (has_repo and has_wf) else " (⚠ для полного CI нужны repo и workflow)"])
+				else:
+					lines.append("  Тип токена: Fine-grained PAT (нужны права Administration, Contents, Actions, Workflows: Read & write).")
 		else:
 			all_ok = false
-			lines.append("✗ GitHub API (токен): " + str(me.get("error", "")))
+			lines.append("✗ %s API (токен): %s" % [prov_lbl, str(me.get("error", ""))])
 	else:
-		lines.append("ℹ GitHub PAT не задан (создание репо и push недоступны).")
+		lines.append("ℹ Токен %s не задан (создание репо и push по HTTPS недоступны)." % prov_lbl)
 
 	var owner_repo: String = await _resolve_owner_repo_async(tree, project_dir, "")
 	if not owner_repo.is_empty():
-		var rr: Dictionary = await _github_http_request_async(tree, "https://api.github.com/repos/" + owner_repo, HTTPClient.METHOD_GET, "", not github_token.strip_edges().is_empty())
-		if bool(rr.get("ok", false)):
-			var parsed_rr: Variant = JSON.parse_string(str(rr.get("body", "")))
-			var def_br: String = str((parsed_rr as Dictionary).get("default_branch", "main")) if parsed_rr is Dictionary else "main"
-			lines.append("✓ Репозиторий GitHub: %s (ветка %s)" % [owner_repo, def_br])
-		else:
-			lines.append("⚠ Репозиторий GitHub (%s): %s" % [owner_repo, str(rr.get("error", ""))])
+		var repo_url: String = ""
+		if prov == PROVIDER_GITHUB:
+			repo_url = "https://api.github.com/repos/" + owner_repo
+		elif prov == PROVIDER_GITEA:
+			repo_url = base + "/api/v1/repos/" + owner_repo
+		elif prov == PROVIDER_GITLAB:
+			repo_url = base + "/api/v4/projects/" + owner_repo.uri_encode()
+		if not repo_url.is_empty():
+			var rr: Dictionary = await _http_request_async(tree, repo_url, HTTPClient.METHOD_GET, "", not tok.is_empty())
+			if bool(rr.get("ok", false)):
+				var parsed_rr: Variant = JSON.parse_string(str(rr.get("body", "")))
+				var def_br: String = str((parsed_rr as Dictionary).get("default_branch", "main")) if parsed_rr is Dictionary else "main"
+				lines.append("✓ Репозиторий %s: %s (ветка %s)" % [prov_lbl, owner_repo, def_br])
+			else:
+				lines.append("⚠ Репозиторий %s (%s): %s" % [prov_lbl, owner_repo, str(rr.get("error", ""))])
 
 	return {"ok": all_ok, "summary": "\n".join(lines)}
 
@@ -515,6 +943,9 @@ func test_connection_async(tree: SceneTree, project_dir: String = "") -> Diction
 func build_agent_system_prompt(project_dir: String, compact: bool = false) -> String:
 	if not enabled:
 		return ""
+	var prov: String = get_active_provider()
+	var prov_lbl: String = get_provider_label(prov)
+	var wf_hint: String = get_workflow_hint(prov)
 	var pcfg: Dictionary = get_project_config(project_dir)
 	var eff_git: String = resolve_effective_git_dir(project_dir)
 	var root_ext: String = normalize_path(external_git_root)
@@ -528,54 +959,55 @@ func build_agent_system_prompt(project_dir: String, compact: bool = false) -> St
 	else:
 		git_loc_note = "стандартный .git внутри папки проекта"
 
-	var local_cmd_note: String = "project_run_command (опционально включён)" if allow_local_commands else "отключены — проверка сборки ведётся через GitHub Actions CI"
+	var local_cmd_note: String = "project_run_command (опционально включён)" if allow_local_commands else ("отключены — проверка сборки ведётся через CI (" + prov_lbl + ")")
 
 	if compact:
 		var t_list: String = "git_status, git_diff, git_log, git_commit, git_push, git_pull, git_restore, git_branch, git_tag, git_init_or_sync_remote, github_create_repo, github_actions_status, github_actions_wait, github_actions_logs"
 		if allow_local_commands:
 			t_list += ", project_run_command"
-		return "\n\n[GIT_GITHUB_TOOLS] Инструменты Git/GitHub (server=\"git\"): %s. Push/Create: %s. Git-хранилище: %s. Основная проверка сборки — GitHub Actions (после git_push вызывай github_actions_wait)." % [t_list, push_note, git_loc_note]
+		return "\n\n[GIT_HOST_TOOLS] Провайдер: %s (CI: %s). Инструменты (server=\"git\"): %s. Push/Create: %s. Git-хранилище: %s." % [prov_lbl, wf_hint, t_list, push_note, git_loc_note]
 
 	var lines: Array[String] = [
 		"",
-		"=== ВСТРОЕННАЯ ИНТЕГРАЦИЯ GIT И GITHUB ACTIONS (server=\"git\") ===",
-		"Тебе доступны встроенные инструменты для полностью автономной работы с Git и GitHub БЕЗ внешних скриптов:",
+		"=== ВСТРОЕННАЯ ИНТЕГРАЦИЯ GIT И %s CI (server=\"git\") ===" % prov_lbl.to_upper(),
+		"Тебе доступны встроенные инструменты для полностью автономной работы с Git и %s БЕЗ внешних скриптов:" % prov_lbl,
+		"- Активный хостинг: %s (CI-файл: %s)" % [prov_lbl, wf_hint],
 		"- Хранение Git: %s" % git_loc_note,
 		"- Git push / теги / создание репо: %s" % push_note,
 		"- Репозиторий проекта: %s" % (repo_hint if not repo_hint.is_empty() else "определяется автоматически из origin или задаётся при github_create_repo"),
 		"- Локальные команды сборки: %s" % local_cmd_note,
 		"",
 		"Доступные инструменты (вызывай через <mcp_call>{\"server\":\"git\",\"tool\":\"...\",\"arguments\":{...}}</mcp_call>):",
-		"1. github_create_repo {\"name\": \"my-app\", \"private\": true, \"description\": \"\", \"branch\": \"main\"} — создать новый репозиторий на GitHub, автоматически инициализировать Git (во внешней папке, если настроена) и привязать origin.",
+		"1. github_create_repo (алиас: create_repo) {\"name\": \"my-app\", \"private\": true, \"description\": \"\", \"branch\": \"main\"} — создать новый репозиторий на %s, автоматически инициализировать Git (во внешней папке, если настроена) и привязать origin." % prov_lbl,
 		"2. git_init_or_sync_remote {\"remote_url\": \"\", \"repo_name\": \"\", \"branch\": \"main\"} — инициализировать Git для проекта и настроить origin.",
 		"3. git_status {} — статус ветки и изменённых файлов.",
 		"4. git_diff {\"staged\": false, \"path\": \"\"} — просмотр диффа.",
 		"5. git_log {\"limit\": 10} — история последних коммитов.",
-		"6. git_commit {\"message\": \"...\", \"files\": [], \"stage_all\": true} — индексация и коммит (если Git ещё не инициализирован, сначала вызови git_init_or_sync_remote или github_create_repo).",
-		"7. git_push {\"remote\": \"origin\", \"ref\": \"\", \"tags\": false} — отправка коммитов/тегов на GitHub (первый push автоматически настраивает upstream -u).",
+		"6. git_commit {\"message\": \"...\", \"files\": [], \"stage_all\": true} — индексация и коммит.",
+		"7. git_push {\"remote\": \"origin\", \"ref\": \"\", \"tags\": false} — отправка коммитов/тегов на %s (первый push автоматически настраивает upstream -u)." % prov_lbl,
 		"8. git_pull {\"remote\": \"origin\", \"branch\": \"\", \"rebase\": false} — подтянуть изменения с удалённого репозитория.",
 		"9. git_restore {\"path\": \"file.ext\", \"staged\": false} — откатить локальные изменения файла.",
 		"10. git_branch {\"action\": \"list|create|checkout\", \"name\": \"\"} — работа с ветками.",
 		"11. git_tag {\"action\": \"list|create\", \"name\": \"v0.1.0\", \"message\": \"\"} — просмотр и создание тегов.",
-		"12. github_actions_status {\"repo\": \"\", \"limit\": 5, \"run_id\": 0} — мгновенный статус последних сборок GitHub Actions.",
-		"13. github_actions_wait {\"repo\": \"\", \"run_id\": 0, \"branch\": \"\", \"timeout_sec\": 300} — ДОЖДАТЬСЯ завершения сборки GitHub Actions после push! Если сборка упадёт — инструмент сам вернёт хвост лога упавшего job'а.",
-		"14. github_actions_logs {\"repo\": \"\", \"job_id\": 123456, \"tail_lines\": 180} — прочитать лог конкретного job'а GitHub Actions.",
+		"12. github_actions_status (алиас: ci_status) {\"repo\": \"\", \"limit\": 5, \"run_id\": 0} — мгновенный статус последних сборок CI (%s)." % prov_lbl,
+		"13. github_actions_wait (алиас: ci_wait) {\"repo\": \"\", \"run_id\": 0, \"branch\": \"\", \"timeout_sec\": 300} — ДОЖДАТЬСЯ завершения сборки CI после push! Если сборка упадёт — инструмент сам вернёт хвост лога упавшего job'а.",
+		"14. github_actions_logs (алиас: ci_logs) {\"repo\": \"\", \"job_id\": 123456, \"tail_lines\": 180} — прочитать лог конкретного job'а CI.",
 	]
 	if allow_local_commands:
 		lines.append("15. project_run_command {\"command\": \"...\", \"timeout_sec\": 60} — (опционально) выполнить команду сборки/теста внутри папки проекта.")
 	lines.append("")
-	lines.append("СТАНДАРТНЫЙ АВТОНОМНЫЙ ЦИКЛ РАЗРАБОТКИ (GitHub Actions по умолчанию):")
+	lines.append("СТАНДАРТНЫЙ АВТОНОМНЫЙ ЦИКЛ РАЗРАБОТКИ (CI по умолчанию):")
 	lines.append("- Если проект новый и пользователь назвал имя репозитория — вызови github_create_repo, сразу получишь готовый Git и origin.")
-	lines.append("- Создай/отредактируй файлы проекта (включая .github/workflows/*.yml при необходимости CI).")
+	lines.append("- Создай/отредактируй файлы проекта (включая %s при необходимости CI)." % wf_hint)
 	lines.append("- Сделай git_commit → git_push → github_actions_wait.")
-	lines.append("- Если сборка на GitHub Actions упала, проанализируй возвращённый лог ошибки, исправь код, снова сделай git_commit → git_push → github_actions_wait и доведи сборку до зелёного статуса!")
+	lines.append("- Если сборка CI упала, проанализируй возвращённый лог ошибки, исправь код, снова сделай git_commit → git_push → github_actions_wait и доведи сборку до зелёного статуса!")
 	lines.append("- НИКОГДА не записывай токены/пароли в файлы проекта, workflow или URL remote — авторизация происходит автоматически.")
 	return "\n".join(lines)
 
 
 func execute_tool_async(tree: SceneTree, project_dir: String, tool_name: String, args: Dictionary, status_cb: Callable = Callable(), is_canceled_cb: Callable = Callable()) -> Dictionary:
 	if not enabled:
-		return {"ok": false, "error": "Интеграция Git и GitHub выключена в настройках."}
+		return {"ok": false, "error": "Интеграция Git / хостинга выключена в настройках."}
 	var clean_tool: String = normalize_git_tool_name(tool_name)
 	var norm_proj: String = normalize_path(project_dir)
 
@@ -601,17 +1033,17 @@ func execute_tool_async(tree: SceneTree, project_dir: String, tool_name: String,
 		"git_init_or_sync_remote":
 			return await _tool_git_init_or_sync_remote(tree, norm_proj, args)
 		"github_create_repo":
-			return await _tool_github_create_repo(tree, norm_proj, args)
+			return await _tool_create_repo(tree, norm_proj, args)
 		"github_actions_status":
-			return await _tool_github_actions_status(tree, norm_proj, args)
+			return await _tool_ci_status(tree, norm_proj, args)
 		"github_actions_wait":
-			return await _tool_github_actions_wait(tree, norm_proj, args, status_cb, is_canceled_cb)
+			return await _tool_ci_wait(tree, norm_proj, args, status_cb, is_canceled_cb)
 		"github_actions_logs":
-			return await _tool_github_actions_logs(tree, norm_proj, args)
+			return await _tool_ci_logs(tree, norm_proj, args)
 		"project_run_command":
 			return await _tool_project_run_command(tree, norm_proj, args)
 		_:
-			return {"ok": false, "error": "Неизвестный Git/GitHub инструмент: " + tool_name}
+			return {"ok": false, "error": "Неизвестный Git/CI инструмент: " + tool_name}
 
 
 func _tool_git_status(tree: SceneTree, project_dir: String) -> Dictionary:
@@ -688,7 +1120,7 @@ func _tool_git_push(tree: SceneTree, project_dir: String, args: Dictionary) -> D
 	if project_dir.is_empty():
 		return {"ok": false, "error": "Не открыта папка проекта."}
 	if not allow_push:
-		return {"ok": false, "error": "Отправка на сервер (git push) отключена в настройках безопасности. Включите опцию «Разрешить агенту git push, теги и создание репо» в настройках Git и GitHub."}
+		return {"ok": false, "error": "Отправка на сервер (git push) отключена в настройках безопасности. Включите опцию «Разрешить агенту git push, теги и создание репо» в настройках Проектов и Git."}
 
 	var remote: String = str(args.get("remote", "origin")).strip_edges()
 	if remote.is_empty():
@@ -697,7 +1129,6 @@ func _tool_git_push(tree: SceneTree, project_dir: String, args: Dictionary) -> D
 	var push_tags: bool = bool(args.get("tags", false))
 	var set_up: bool = bool(args.get("set_upstream", false))
 
-	# Auto-detect current branch & set upstream on first push so git never fails with "has no upstream branch"
 	if ref_name.is_empty() and not push_tags:
 		var br_chk: Dictionary = await _run_git_async(tree, project_dir, ["rev-parse", "--abbrev-ref", "HEAD"], false, 10.0)
 		if bool(br_chk.get("ok", false)):
@@ -853,7 +1284,6 @@ func _tool_git_init_or_sync_remote(tree: SceneTree, project_dir: String, args: D
 			if bool(ar.get("ok", false)):
 				notes.append("Remote origin добавлен: " + remote_url)
 
-	# Persist resolved linkage for this project automatically
 	var next_cfg: Dictionary = pcfg.duplicate(true)
 	if not actual_git_dir.is_empty() and str(next_cfg.get("git_dir", "")).is_empty():
 		next_cfg["git_dir"] = actual_git_dir
@@ -867,11 +1297,16 @@ func _tool_git_init_or_sync_remote(tree: SceneTree, project_dir: String, args: D
 	return {"ok": true, "text": "\n".join(notes) if not notes.is_empty() else "Репозиторий уже инициализирован и готов."}
 
 
-func _tool_github_create_repo(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
+func _tool_create_repo(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
+	var prov: String = get_active_provider()
+	var prov_lbl: String = get_provider_label(prov)
+	if prov == PROVIDER_GENERIC:
+		return {"ok": false, "error": "Создание репозитория через API недоступно в режиме «Только Git». Используйте git_init_or_sync_remote с готовым URL."}
 	if not allow_push:
-		return {"ok": false, "error": "Создание репозитория на GitHub отключено. Включите опцию «Разрешить агенту git push, теги и создание репо» в настройках Git и GitHub."}
-	if github_token.strip_edges().is_empty():
-		return {"ok": false, "error": "Для создания репозитория на GitHub необходимо указать GitHub Token (PAT) в настройках."}
+		return {"ok": false, "error": "Создание репозитория отключено. Включите опцию «Разрешить агенту git push, теги и создание репо» в настройках."}
+	var tok: String = get_active_token()
+	if tok.is_empty():
+		return {"ok": false, "error": "Для создания репозитория на %s укажите токен доступа в настройках." % prov_lbl}
 
 	var raw_name: String = str(args.get("name", args.get("repo", args.get("repo_name", "")))).strip_edges()
 	var repo_name: String = sanitize_repo_name(raw_name) if not raw_name.is_empty() else derive_repo_name_for_project(project_dir)
@@ -882,29 +1317,48 @@ func _tool_github_create_repo(tree: SceneTree, project_dir: String, args: Dictio
 		branch = "main"
 	var auto_init_git: bool = bool(args.get("auto_init_git", true))
 
-	var payload: Dictionary = {
-		"name": repo_name,
-		"description": description,
-		"private": is_private,
-		"auto_init": false,
-	}
-	var res: Dictionary = await _github_http_request_async(tree, "https://api.github.com/user/repos", HTTPClient.METHOD_POST, JSON.stringify(payload), true)
+	var api_url: String = ""
+	var payload: Dictionary = {}
+	var base: String = get_active_base_url()
+
+	if prov == PROVIDER_GITHUB:
+		api_url = "https://api.github.com/user/repos"
+		payload = {"name": repo_name, "description": description, "private": is_private, "auto_init": false}
+	elif prov == PROVIDER_GITEA:
+		if base.is_empty():
+			return {"ok": false, "error": "Укажите URL сервера Gitea / Forgejo в настройках."}
+		api_url = base + "/api/v1/user/repos"
+		payload = {"name": repo_name, "description": description, "private": is_private, "auto_init": false, "default_branch": branch}
+	elif prov == PROVIDER_GITLAB:
+		api_url = base + "/api/v4/projects"
+		payload = {
+			"name": repo_name,
+			"path": repo_name,
+			"description": description,
+			"visibility": "private" if is_private else "public",
+			"default_branch": branch,
+			"initialize_with_readme": false,
+		}
+
+	var res: Dictionary = await _http_request_async(tree, api_url, HTTPClient.METHOD_POST, JSON.stringify(payload), true)
 	if not bool(res.get("ok", false)):
 		var st_code: int = int(res.get("status", 0))
-		if st_code == 422:
-			return {"ok": false, "error": "Репозиторий «%s» уже существует на вашем аккаунте GitHub (HTTP 422). Используйте git_init_or_sync_remote с его URL." % repo_name}
-		return {"ok": false, "error": "Не удалось создать репозиторий на GitHub: " + str(res.get("error", ""))}
+		if st_code == 422 or st_code == 409 or st_code == 400:
+			var err_b: String = str(res.get("body", "")).to_lower()
+			if err_b.contains("already") or err_b.contains("taken") or err_b.contains("exists"):
+				return {"ok": false, "error": "Репозиторий «%s» уже существует на %s. Используйте git_init_or_sync_remote с его URL." % [repo_name, prov_lbl]}
+		return {"ok": false, "error": "Не удалось создать репозиторий на %s: %s" % [prov_lbl, str(res.get("error", ""))]}
 
 	var parsed: Variant = JSON.parse_string(str(res.get("body", "")))
 	if not (parsed is Dictionary):
-		return {"ok": false, "error": "GitHub вернул некорректный JSON при создании репозитория."}
+		return {"ok": false, "error": "%s вернул некорректный JSON при создании репозитория." % prov_lbl}
 	var pd: Dictionary = parsed as Dictionary
-	var full_name: String = str(pd.get("full_name", repo_name))
-	var clone_url: String = str(pd.get("clone_url", "https://github.com/%s.git" % full_name))
-	var html_url: String = str(pd.get("html_url", "https://github.com/" + full_name))
+	var full_name: String = str(pd.get("full_name", pd.get("path_with_namespace", repo_name)))
+	var clone_url: String = str(pd.get("clone_url", pd.get("http_url_to_repo", "%s/%s.git" % [base, full_name])))
+	var html_url: String = str(pd.get("html_url", pd.get("web_url", "%s/%s" % [base, full_name])))
 
 	var msg_lines: Array[String] = [
-		"✓ Создан %s репозиторий GitHub: %s (%s)" % ["приватный" if is_private else "публичный", full_name, html_url],
+		"✓ Создан %s репозиторий %s: %s (%s)" % ["приватный" if is_private else "публичный", prov_lbl, full_name, html_url],
 	]
 
 	if not project_dir.is_empty():
@@ -930,19 +1384,30 @@ func _tool_github_create_repo(tree: SceneTree, project_dir: String, args: Dictio
 	return {"ok": true, "text": "\n".join(msg_lines)}
 
 
-func _tool_github_actions_status(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
+func _tool_ci_status(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
+	var prov: String = get_active_provider()
+	if prov == PROVIDER_GENERIC:
+		return {"ok": false, "error": "Статус CI недоступен в режиме «Только Git»."}
 	var owner_repo: String = await _resolve_owner_repo_async(tree, project_dir, str(args.get("repo", "")))
 	if owner_repo.is_empty():
-		return {"ok": false, "error": "Не удалось определить GitHub репозиторий (owner/repo). Создайте/привяжите репозиторий или передайте параметр repo."}
+		return {"ok": false, "error": "Не удалось определить репозиторий (owner/repo). Создайте/привяжите репозиторий или передайте параметр repo."}
 
+	if prov == PROVIDER_GITLAB:
+		return await _tool_gitlab_ci_status(tree, owner_repo, args)
+	if prov == PROVIDER_GITEA:
+		return await _tool_gitea_ci_status(tree, owner_repo, args)
+	return await _tool_github_actions_status(tree, owner_repo, args)
+
+
+func _tool_github_actions_status(tree: SceneTree, owner_repo: String, args: Dictionary) -> Dictionary:
 	var specific_run_id: int = int(args.get("run_id", 0))
 	var limit: int = clampi(int(args.get("limit", 5)), 1, 15)
-	var send_auth: bool = not github_token.strip_edges().is_empty()
+	var send_auth: bool = not get_provider_token(PROVIDER_GITHUB).is_empty()
 	var lines: Array[String] = ["GitHub Actions (%s):" % owner_repo]
 
 	if specific_run_id <= 0:
 		var url_runs: String = "https://api.github.com/repos/%s/actions/runs?per_page=%d" % [owner_repo, limit]
-		var res: Dictionary = await _github_http_request_async(tree, url_runs, HTTPClient.METHOD_GET, "", send_auth)
+		var res: Dictionary = await _http_request_async(tree, url_runs, HTTPClient.METHOD_GET, "", send_auth)
 		if not bool(res.get("ok", false)):
 			return {"ok": false, "error": "Ошибка получения workflow runs: " + str(res.get("error", ""))}
 		var parsed: Variant = JSON.parse_string(str(res.get("body", "")))
@@ -956,7 +1421,7 @@ func _tool_github_actions_status(tree: SceneTree, project_dir: String, args: Dic
 		for run_v in runs:
 			if not (run_v is Dictionary):
 				continue
-			var run: Dictionary = run_v
+			var run: Dictionary = run_v as Dictionary
 			var rid: int = int(run.get("id", 0))
 			var name: String = str(run.get("name", "workflow"))
 			var st: String = str(run.get("status", "?"))
@@ -970,12 +1435,11 @@ func _tool_github_actions_status(tree: SceneTree, project_dir: String, args: Dic
 
 	if specific_run_id > 0:
 		var url_jobs: String = "https://api.github.com/repos/%s/actions/runs/%d/jobs" % [owner_repo, specific_run_id]
-		var jres: Dictionary = await _github_http_request_async(tree, url_jobs, HTTPClient.METHOD_GET, "", send_auth)
+		var jres: Dictionary = await _http_request_async(tree, url_jobs, HTTPClient.METHOD_GET, "", send_auth)
 		if bool(jres.get("ok", false)):
 			var jparsed: Variant = JSON.parse_string(str(jres.get("body", "")))
 			if jparsed is Dictionary:
-				var jparsed_d: Dictionary = jparsed as Dictionary
-				var jobs_var: Variant = jparsed_d.get("jobs", [])
+				var jobs_var: Variant = (jparsed as Dictionary).get("jobs", [])
 				var jobs: Array = jobs_var if jobs_var is Array else []
 				if not jobs.is_empty():
 					lines.append("")
@@ -983,7 +1447,7 @@ func _tool_github_actions_status(tree: SceneTree, project_dir: String, args: Dic
 					for jv in jobs:
 						if not (jv is Dictionary):
 							continue
-						var job: Dictionary = jv
+						var job: Dictionary = jv as Dictionary
 						var jid: int = int(job.get("id", 0))
 						var jname: String = str(job.get("name", "job"))
 						var jst: String = str(job.get("status", "?"))
@@ -991,29 +1455,122 @@ func _tool_github_actions_status(tree: SceneTree, project_dir: String, args: Dic
 						lines.append("  • job_id=%d | %s | status=%s | conclusion=%s" % [jid, jname, jst, jconcl if not jconcl.is_empty() else "-"])
 						var steps_var: Variant = job.get("steps", [])
 						if steps_var is Array:
-							for sv in steps_var:
+							for sv in (steps_var as Array):
 								if sv is Dictionary and str((sv as Dictionary).get("conclusion", "")) == "failure":
 									lines.append("      ✗ упавший шаг: %s" % str((sv as Dictionary).get("name", "")))
 
 	return {"ok": true, "text": "\n".join(lines)}
 
 
-func _tool_github_actions_wait(tree: SceneTree, project_dir: String, args: Dictionary, status_cb: Callable = Callable(), is_canceled_cb: Callable = Callable()) -> Dictionary:
+func _tool_gitlab_ci_status(tree: SceneTree, owner_repo: String, args: Dictionary) -> Dictionary:
+	var base: String = get_provider_base_url(PROVIDER_GITLAB)
+	var enc_repo: String = owner_repo.uri_encode()
+	var pid: int = int(args.get("run_id", 0))
+	var limit: int = clampi(int(args.get("limit", 5)), 1, 15)
+	var send_auth: bool = not get_provider_token(PROVIDER_GITLAB).is_empty()
+	var lines: Array[String] = ["GitLab CI (%s):" % owner_repo]
+
+	if pid <= 0:
+		var purl: String = "%s/api/v4/projects/%s/pipelines?per_page=%d" % [base, enc_repo, limit]
+		var res: Dictionary = await _http_request_async(tree, purl, HTTPClient.METHOD_GET, "", send_auth)
+		if not bool(res.get("ok", false)):
+			return {"ok": false, "error": "Ошибка получения GitLab pipelines: " + str(res.get("error", ""))}
+		var parsed: Variant = JSON.parse_string(str(res.get("body", "")))
+		if not (parsed is Array):
+			return {"ok": false, "error": "Некорректный JSON-ответ от GitLab CI."}
+		var pipes: Array = parsed as Array
+		if pipes.is_empty():
+			return {"ok": true, "text": "В проекте %s пока нет пайплайнов GitLab CI." % owner_repo}
+		for pv in pipes:
+			if not (pv is Dictionary):
+				continue
+			var p: Dictionary = pv as Dictionary
+			lines.append("- run_id=%d | status=%s | ref=%s | sha=%s" % [int(p.get("id", 0)), str(p.get("status", "?")), str(p.get("ref", "")), str(p.get("sha", "")).substr(0, 7)])
+		if pipes.size() > 0 and pipes[0] is Dictionary:
+			pid = int((pipes[0] as Dictionary).get("id", 0))
+
+	if pid > 0:
+		var jurl: String = "%s/api/v4/projects/%s/pipelines/%d/jobs" % [base, enc_repo, pid]
+		var jres: Dictionary = await _http_request_async(tree, jurl, HTTPClient.METHOD_GET, "", send_auth)
+		if bool(jres.get("ok", false)):
+			var jp: Variant = JSON.parse_string(str(jres.get("body", "")))
+			if jp is Array and not (jp as Array).is_empty():
+				lines.append("")
+				lines.append("Jobs для pipeline_id=%d:" % pid)
+				for jv in (jp as Array):
+					if jv is Dictionary:
+						var jd: Dictionary = jv as Dictionary
+						lines.append("  • job_id=%d | %s (%s) | status=%s" % [int(jd.get("id", 0)), str(jd.get("name", "job")), str(jd.get("stage", "")), str(jd.get("status", "?"))])
+
+	return {"ok": true, "text": "\n".join(lines)}
+
+
+func _tool_gitea_ci_status(tree: SceneTree, owner_repo: String, args: Dictionary) -> Dictionary:
+	var base: String = get_provider_base_url(PROVIDER_GITEA)
+	if base.is_empty():
+		return {"ok": false, "error": "Укажите URL сервера Gitea / Forgejo в настройках."}
+	var limit: int = clampi(int(args.get("limit", 5)), 1, 15)
+	var send_auth: bool = not get_provider_token(PROVIDER_GITEA).is_empty()
+	var url_tasks: String = "%s/api/v1/repos/%s/actions/tasks?limit=%d" % [base, owner_repo, limit]
+	var res: Dictionary = await _http_request_async(tree, url_tasks, HTTPClient.METHOD_GET, "", send_auth)
+	if bool(res.get("ok", false)):
+		var parsed: Variant = JSON.parse_string(str(res.get("body", "")))
+		if parsed is Dictionary:
+			var runs_v: Variant = (parsed as Dictionary).get("workflow_runs", [])
+			if runs_v is Array and not (runs_v as Array).is_empty():
+				var lines: Array[String] = ["Gitea Actions (%s):" % owner_repo]
+				for rv in (runs_v as Array):
+					if rv is Dictionary:
+						var rd: Dictionary = rv as Dictionary
+						lines.append("- run_id=%d | %s | status=%s | branch=%s | %s" % [int(rd.get("id", 0)), str(rd.get("name", "workflow")), str(rd.get("status", "?")), str(rd.get("head_branch", "")), str(rd.get("display_title", ""))])
+				return {"ok": true, "text": "\n".join(lines)}
+	# Fallback to commit combined status on default branch
+	var branch: String = str(args.get("branch", "main")).strip_edges()
+	var st_url: String = "%s/api/v1/repos/%s/commits/%s/status" % [base, owner_repo, branch.uri_encode()]
+	var sres: Dictionary = await _http_request_async(tree, st_url, HTTPClient.METHOD_GET, "", send_auth)
+	if not bool(sres.get("ok", false)):
+		return {"ok": false, "error": "Ошибка получения статуса Gitea CI: " + str(sres.get("error", ""))}
+	var sp: Variant = JSON.parse_string(str(sres.get("body", "")))
+	if not (sp is Dictionary):
+		return {"ok": true, "text": "Нет данных CI в Gitea для %s (%s)." % [owner_repo, branch]}
+	var sd: Dictionary = sp as Dictionary
+	var slines: Array[String] = ["Gitea Commit Status (%s @ %s): state=%s" % [owner_repo, branch, str(sd.get("state", "pending"))]]
+	var statuses_v: Variant = sd.get("statuses", [])
+	if statuses_v is Array:
+		for stv in (statuses_v as Array):
+			if stv is Dictionary:
+				var std: Dictionary = stv as Dictionary
+				slines.append("  • %s: %s — %s" % [str(std.get("context", "ci")), str(std.get("status", "?")), str(std.get("description", ""))])
+	return {"ok": true, "text": "\n".join(slines)}
+
+
+func _tool_ci_wait(tree: SceneTree, project_dir: String, args: Dictionary, status_cb: Callable = Callable(), is_canceled_cb: Callable = Callable()) -> Dictionary:
+	var prov: String = get_active_provider()
+	if prov == PROVIDER_GENERIC:
+		return {"ok": false, "error": "Ожидание CI недоступно в режиме «Только Git»."}
 	var owner_repo: String = await _resolve_owner_repo_async(tree, project_dir, str(args.get("repo", "")))
 	if owner_repo.is_empty():
-		return {"ok": false, "error": "Не удалось определить GitHub репозиторий (owner/repo)."}
+		return {"ok": false, "error": "Не удалось определить репозиторий (owner/repo)."}
+	if prov == PROVIDER_GITLAB:
+		return await _tool_gitlab_ci_wait(tree, project_dir, owner_repo, args, status_cb, is_canceled_cb)
+	if prov == PROVIDER_GITEA:
+		return await _tool_gitea_ci_wait(tree, owner_repo, args, status_cb, is_canceled_cb)
+	return await _tool_github_actions_wait(tree, project_dir, owner_repo, args, status_cb, is_canceled_cb)
+
+
+func _tool_github_actions_wait(tree: SceneTree, project_dir: String, owner_repo: String, args: Dictionary, status_cb: Callable = Callable(), is_canceled_cb: Callable = Callable()) -> Dictionary:
 	var target_run_id: int = int(args.get("run_id", 0))
 	var branch_filter: String = str(args.get("branch", "")).strip_edges()
 	var timeout_sec: float = clampf(float(args.get("timeout_sec", 300)), 15.0, 900.0)
 	var poll_sec: float = clampf(float(args.get("poll_interval_sec", 12)), 5.0, 30.0)
 	var tail_lines: int = clampi(int(args.get("tail_lines", 160)), 30, 400)
-	var send_auth: bool = not github_token.strip_edges().is_empty()
+	var send_auth: bool = not get_provider_token(PROVIDER_GITHUB).is_empty()
 
 	var start_ms: int = Time.get_ticks_msec()
 	var last_run: Dictionary = {}
 	var initial_wait_done: bool = false
+	var consecutive_errors: int = 0
 
-	# If waiting immediately after git push without a run_id, give GitHub 4s to register the workflow run
 	if target_run_id <= 0:
 		var t_init: SceneTreeTimer = tree.create_timer(4.0)
 		await t_init.timeout
@@ -1031,9 +1588,16 @@ func _tool_github_actions_wait(tree: SceneTree, project_dir: String, args: Dicti
 			if not branch_filter.is_empty():
 				url += "&branch=" + branch_filter.uri_encode()
 
-		var res: Dictionary = await _github_http_request_async(tree, url, HTTPClient.METHOD_GET, "", send_auth)
+		var res: Dictionary = await _http_request_async(tree, url, HTTPClient.METHOD_GET, "", send_auth)
 		if not bool(res.get("ok", false)):
+			consecutive_errors += 1
+			if consecutive_errors < 4 and elapsed_s < timeout_sec:
+				if status_cb.is_valid():
+					status_cb.call("⚠ Сетевой сбой опроса GitHub Actions (попытка %d/3), повторяю..." % consecutive_errors)
+				await tree.create_timer(4.0).timeout
+				continue
 			return {"ok": false, "error": "Ошибка опроса GitHub Actions: " + str(res.get("error", ""))}
+		consecutive_errors = 0
 
 		var parsed: Variant = JSON.parse_string(str(res.get("body", "")))
 		if not (parsed is Dictionary):
@@ -1070,7 +1634,7 @@ func _tool_github_actions_wait(tree: SceneTree, project_dir: String, args: Dicti
 				"GitHub Actions завершён (%s): %s | run_id=%d | conclusion=%s (за %d сек)" % [owner_repo, r_name, r_id, r_concl, int(elapsed_s)],
 			]
 			var jurl: String = "https://api.github.com/repos/%s/actions/runs/%d/jobs" % [owner_repo, r_id]
-			var jres: Dictionary = await _github_http_request_async(tree, jurl, HTTPClient.METHOD_GET, "", send_auth)
+			var jres: Dictionary = await _http_request_async(tree, jurl, HTTPClient.METHOD_GET, "", send_auth)
 			var failed_job_ids: Array[int] = []
 			if bool(jres.get("ok", false)):
 				var jp: Variant = JSON.parse_string(str(jres.get("body", "")))
@@ -1088,7 +1652,7 @@ func _tool_github_actions_wait(tree: SceneTree, project_dir: String, args: Dicti
 							if jconcl == "failure" and jid > 0:
 								failed_job_ids.append(jid)
 			if r_concl != "success" and not failed_job_ids.is_empty():
-				var log_res: Dictionary = await _tool_github_actions_logs(tree, project_dir, {
+				var log_res: Dictionary = await _tool_ci_logs(tree, project_dir, {
 					"repo": owner_repo,
 					"job_id": failed_job_ids[0],
 					"tail_lines": tail_lines,
@@ -1107,7 +1671,6 @@ func _tool_github_actions_wait(tree: SceneTree, project_dir: String, args: Dicti
 		if status_cb.is_valid():
 			status_cb.call("⏳ Жду GitHub Actions (%s · %s · %d/%ds)..." % [r_name, r_status, int(elapsed_s), int(timeout_sec)])
 
-		# Sleep in 1-second slices so cancellation responds promptly
 		var sleep_left: float = poll_sec
 		while sleep_left > 0.0:
 			if is_canceled_cb.is_valid() and bool(is_canceled_cb.call()):
@@ -1119,35 +1682,159 @@ func _tool_github_actions_wait(tree: SceneTree, project_dir: String, args: Dicti
 	return {"ok": true, "text": "Ожидание завершено: " + str(last_run.get("status", "unknown"))}
 
 
-func _tool_github_actions_logs(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
+func _tool_gitlab_ci_wait(tree: SceneTree, project_dir: String, owner_repo: String, args: Dictionary, status_cb: Callable = Callable(), is_canceled_cb: Callable = Callable()) -> Dictionary:
+	var base: String = get_provider_base_url(PROVIDER_GITLAB)
+	var enc_repo: String = owner_repo.uri_encode()
+	var pid: int = int(args.get("run_id", 0))
+	var timeout_sec: float = clampf(float(args.get("timeout_sec", 300)), 15.0, 900.0)
+	var poll_sec: float = clampf(float(args.get("poll_interval_sec", 12)), 5.0, 30.0)
+	var tail_lines: int = clampi(int(args.get("tail_lines", 160)), 30, 400)
+	var send_auth: bool = not get_provider_token(PROVIDER_GITLAB).is_empty()
+	var start_ms: int = Time.get_ticks_msec()
+	var consecutive_errors: int = 0
+
+	if pid <= 0:
+		await tree.create_timer(4.0).timeout
+
+	while true:
+		if is_canceled_cb.is_valid() and bool(is_canceled_cb.call()):
+			return {"ok": false, "error": "Ожидание GitLab CI отменено пользователем."}
+		var elapsed_s: float = float(Time.get_ticks_msec() - start_ms) / 1000.0
+		var url: String = ("%s/api/v4/projects/%s/pipelines/%d" % [base, enc_repo, pid]) if pid > 0 else ("%s/api/v4/projects/%s/pipelines?per_page=3" % [base, enc_repo])
+		var res: Dictionary = await _http_request_async(tree, url, HTTPClient.METHOD_GET, "", send_auth)
+		if not bool(res.get("ok", false)):
+			consecutive_errors += 1
+			if consecutive_errors < 4 and elapsed_s < timeout_sec:
+				await tree.create_timer(4.0).timeout
+				continue
+			return {"ok": false, "error": "Ошибка опроса GitLab CI: " + str(res.get("error", ""))}
+		consecutive_errors = 0
+
+		var parsed: Variant = JSON.parse_string(str(res.get("body", "")))
+		var pipe_d: Dictionary = {}
+		if pid > 0 and parsed is Dictionary:
+			pipe_d = parsed as Dictionary
+		elif parsed is Array and not (parsed as Array).is_empty() and (parsed as Array)[0] is Dictionary:
+			pipe_d = (parsed as Array)[0] as Dictionary
+			pid = int(pipe_d.get("id", 0))
+
+		if pipe_d.is_empty():
+			if elapsed_s < 30.0:
+				await tree.create_timer(5.0).timeout
+				continue
+			return {"ok": true, "text": "Пайплайнов GitLab CI в %s не найдено." % owner_repo}
+
+		var st: String = str(pipe_d.get("status", ""))
+		if st in ["success", "failed", "canceled", "skipped", "manual"]:
+			var out_lines: Array[String] = ["GitLab CI завершён (%s): pipeline_id=%d | status=%s (за %d сек)" % [owner_repo, pid, st, int(elapsed_s)]]
+			var jurl: String = "%s/api/v4/projects/%s/pipelines/%d/jobs" % [base, enc_repo, pid]
+			var jres: Dictionary = await _http_request_async(tree, jurl, HTTPClient.METHOD_GET, "", send_auth)
+			var failed_jid: int = 0
+			if bool(jres.get("ok", false)):
+				var jp: Variant = JSON.parse_string(str(jres.get("body", "")))
+				if jp is Array:
+					for jv in (jp as Array):
+						if jv is Dictionary:
+							var jd: Dictionary = jv as Dictionary
+							var jid: int = int(jd.get("id", 0))
+							var jst: String = str(jd.get("status", ""))
+							out_lines.append("  • job_id=%d | %s | status=%s" % [jid, str(jd.get("name", "job")), jst])
+							if jst == "failed" and failed_jid == 0:
+								failed_jid = jid
+			if st != "success" and failed_jid > 0:
+				var lres: Dictionary = await _tool_ci_logs(tree, project_dir, {"repo": owner_repo, "job_id": failed_jid, "tail_lines": tail_lines})
+				if bool(lres.get("ok", false)):
+					out_lines.append("")
+					out_lines.append(str(lres.get("text", "")))
+			return {"ok": true, "text": "\n".join(out_lines)}
+
+		if elapsed_s >= timeout_sec:
+			return {"ok": true, "text": "Таймаут ожидания GitLab CI (%d сек): pipeline_id=%d всё ещё %s." % [int(timeout_sec), pid, st]}
+
+		if status_cb.is_valid():
+			status_cb.call("⏳ Жду GitLab CI (pipeline #%d · %s · %d/%ds)..." % [pid, st, int(elapsed_s), int(timeout_sec)])
+
+		var sleep_left: float = poll_sec
+		while sleep_left > 0.0:
+			if is_canceled_cb.is_valid() and bool(is_canceled_cb.call()):
+				return {"ok": false, "error": "Ожидание GitLab CI отменено пользователем."}
+			var step_t: float = minf(1.0, sleep_left)
+			await tree.create_timer(step_t).timeout
+			sleep_left -= step_t
+
+	return {"ok": true, "text": "Ожидание GitLab CI завершено."}
+
+
+func _tool_gitea_ci_wait(tree: SceneTree, owner_repo: String, args: Dictionary, status_cb: Callable = Callable(), is_canceled_cb: Callable = Callable()) -> Dictionary:
+	var timeout_sec: float = clampf(float(args.get("timeout_sec", 240)), 15.0, 900.0)
+	var poll_sec: float = clampf(float(args.get("poll_interval_sec", 12)), 5.0, 30.0)
+	var start_ms: int = Time.get_ticks_msec()
+	await tree.create_timer(4.0).timeout
+	while true:
+		if is_canceled_cb.is_valid() and bool(is_canceled_cb.call()):
+			return {"ok": false, "error": "Ожидание Gitea CI отменено пользователем."}
+		var elapsed_s: float = float(Time.get_ticks_msec() - start_ms) / 1000.0
+		var st_res: Dictionary = await _tool_gitea_ci_status(tree, owner_repo, args)
+		if bool(st_res.get("ok", false)):
+			var txt: String = str(st_res.get("text", ""))
+			var low: String = txt.to_lower()
+			if low.contains("status=success") or low.contains("status=failure") or low.contains("status=cancelled") or low.contains("state=success") or low.contains("state=failure") or low.contains("state=error"):
+				return st_res
+		if elapsed_s >= timeout_sec:
+			return st_res
+		if status_cb.is_valid():
+			status_cb.call("⏳ Жду Gitea CI (%d/%ds)..." % [int(elapsed_s), int(timeout_sec)])
+		var sleep_left: float = poll_sec
+		while sleep_left > 0.0:
+			if is_canceled_cb.is_valid() and bool(is_canceled_cb.call()):
+				return {"ok": false, "error": "Ожидание Gitea CI отменено пользователем."}
+			var step_t: float = minf(1.0, sleep_left)
+			await tree.create_timer(step_t).timeout
+			sleep_left -= step_t
+	return {"ok": true, "text": "Ожидание Gitea CI завершено."}
+
+
+func _tool_ci_logs(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
+	var prov: String = get_active_provider()
+	if prov == PROVIDER_GENERIC:
+		return {"ok": false, "error": "Логи CI недоступны в режиме «Только Git»."}
 	var owner_repo: String = await _resolve_owner_repo_async(tree, project_dir, str(args.get("repo", "")))
 	if owner_repo.is_empty():
-		return {"ok": false, "error": "Не удалось определить GitHub репозиторий (owner/repo)."}
+		return {"ok": false, "error": "Не удалось определить репозиторий (owner/repo)."}
 	var job_id: int = int(args.get("job_id", 0))
 	if job_id <= 0:
-		return {"ok": false, "error": "Укажите job_id (его можно получить через github_actions_status)."}
+		return {"ok": false, "error": "Укажите job_id (его можно получить через github_actions_status / ci_status)."}
 	var tail_lines: int = clampi(int(args.get("tail_lines", 180)), 20, 600)
 
-	var url: String = "https://api.github.com/repos/%s/actions/jobs/%d/logs" % [owner_repo, job_id]
-	# CRITICAL: Do NOT auto-follow 302 with Authorization header (Azure Blob SAS rejects Bearer header with HTTP 400).
-	var first_res: Dictionary = await _github_http_request_async(tree, url, HTTPClient.METHOD_GET, "", not github_token.strip_edges().is_empty(), 0)
-	var status: int = int(first_res.get("status", 0))
 	var raw_log: String = ""
-
-	if status in [301, 302, 303, 307, 308]:
-		var hdrs_var: Variant = first_res.get("headers", PackedStringArray())
-		var hdrs_arr: PackedStringArray = hdrs_var if hdrs_var is PackedStringArray else PackedStringArray()
-		var location: String = _find_header_value(hdrs_arr, "location")
-		if location.is_empty():
-			return {"ok": false, "error": "GitHub вернул редирект %d без заголовка Location." % status}
-		var second_res: Dictionary = await _github_http_request_async(tree, location, HTTPClient.METHOD_GET, "", false, 3)
-		if not bool(second_res.get("ok", false)):
-			return {"ok": false, "error": "Ошибка загрузки лога по редиректу: " + str(second_res.get("error", ""))}
-		raw_log = str(second_res.get("body", ""))
-	elif bool(first_res.get("ok", false)):
-		raw_log = str(first_res.get("body", ""))
+	if prov == PROVIDER_GITLAB:
+		var base: String = get_provider_base_url(PROVIDER_GITLAB)
+		var url_gl: String = "%s/api/v4/projects/%s/jobs/%d/trace" % [base, owner_repo.uri_encode(), job_id]
+		var gl_res: Dictionary = await _http_request_async(tree, url_gl, HTTPClient.METHOD_GET, "", not get_provider_token(PROVIDER_GITLAB).is_empty())
+		if not bool(gl_res.get("ok", false)):
+			return {"ok": false, "error": "Не удалось получить лог GitLab job_id=%d: %s" % [job_id, str(gl_res.get("error", ""))]}
+		raw_log = str(gl_res.get("body", ""))
+	elif prov == PROVIDER_GITEA:
+		return {"ok": false, "error": "Gitea REST API не предоставляет скачивание сырых логов job_id напрямую — откройте сборку в веб-интерфейсе Gitea."}
 	else:
-		return {"ok": false, "error": "Не удалось получить лог job_id=%d: %s" % [job_id, str(first_res.get("error", ""))]}
+		var url: String = "https://api.github.com/repos/%s/actions/jobs/%d/logs" % [owner_repo, job_id]
+		# CRITICAL: Do NOT auto-follow 302 with Authorization header (Azure Blob SAS rejects Bearer header with HTTP 400).
+		var first_res: Dictionary = await _http_request_async(tree, url, HTTPClient.METHOD_GET, "", not get_provider_token(PROVIDER_GITHUB).is_empty(), 0)
+		var status: int = int(first_res.get("status", 0))
+		if status in [301, 302, 303, 307, 308]:
+			var hdrs_var: Variant = first_res.get("headers", PackedStringArray())
+			var hdrs_arr: PackedStringArray = hdrs_var if hdrs_var is PackedStringArray else PackedStringArray()
+			var location: String = _find_header_value(hdrs_arr, "location")
+			if location.is_empty():
+				return {"ok": false, "error": "GitHub вернул редирект %d без заголовка Location." % status}
+			var second_res: Dictionary = await _http_request_async(tree, location, HTTPClient.METHOD_GET, "", false, 3)
+			if not bool(second_res.get("ok", false)):
+				return {"ok": false, "error": "Ошибка загрузки лога по редиректу: " + str(second_res.get("error", ""))}
+			raw_log = str(second_res.get("body", ""))
+		elif bool(first_res.get("ok", false)):
+			raw_log = str(first_res.get("body", ""))
+		else:
+			return {"ok": false, "error": "Не удалось получить лог job_id=%d: %s" % [job_id, str(first_res.get("error", ""))]}
 
 	var all_lines: PackedStringArray = raw_log.split("\n")
 	var start_idx: int = maxi(0, all_lines.size() - tail_lines)
@@ -1157,13 +1844,13 @@ func _tool_github_actions_logs(tree: SceneTree, project_dir: String, args: Dicti
 	var result_text: String = "\n".join(slice).strip_edges()
 	if result_text.length() > MAX_OUTPUT_CHARS:
 		result_text = result_text.substr(result_text.length() - MAX_OUTPUT_CHARS)
-	var header_line: String = "Лог GitHub Actions (repo=%s, job_id=%d, показано последних %d из %d строк):\n" % [owner_repo, job_id, slice.size(), all_lines.size()]
+	var header_line: String = "Лог CI (%s, repo=%s, job_id=%d, показано последних %d из %d строк):\n" % [get_provider_label(prov), owner_repo, job_id, slice.size(), all_lines.size()]
 	return {"ok": true, "text": header_line + result_text}
 
 
 func _tool_project_run_command(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
 	if not allow_local_commands:
-		return {"ok": false, "error": "Локальные команды сборки отключены в настройках (по умолчанию проверка выполняется через GitHub Actions CI). Включите опцию в настройках Git и GitHub, если нужна локальная сборка."}
+		return {"ok": false, "error": "Локальные команды сборки отключены в настройках (по умолчанию проверка выполняется через CI). Включите опцию в настройках Проектов и Git, если нужна локальная сборка."}
 	if not is_desktop_supported():
 		return {"ok": false, "error": "Локальные команды поддерживаются только на Desktop."}
 	if project_dir.is_empty() or not DirAccess.dir_exists_absolute(project_dir):

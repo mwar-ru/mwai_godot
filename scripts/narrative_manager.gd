@@ -16,10 +16,16 @@ static var _re_live_fence_mcp: RegEx = null
 static var _re_live_fence_mcp_open: RegEx = null
 static var _on_open_attachment_cb: Callable = Callable()
 static var _on_open_folder_cb: Callable = Callable()
+static var _on_resume_entry_cb: Callable = Callable()
+static var _on_apply_generated_file_cb: Callable = Callable()
 
 static func set_attachment_callbacks(on_open_file: Callable, on_open_folder: Callable) -> void:
 	_on_open_attachment_cb = on_open_file
 	_on_open_folder_cb = on_open_folder
+
+static func set_action_callbacks(on_resume_entry: Callable, on_apply_generated_file: Callable) -> void:
+	_on_resume_entry_cb = on_resume_entry
+	_on_apply_generated_file_cb = on_apply_generated_file
 
 static func _create_attachments_flow(attachments: Array, font_size: int, is_generated_section: bool = false) -> Control:
 	var pal: Dictionary = ThemeManager.get_palette()
@@ -90,12 +96,62 @@ static func _create_attachments_flow(attachments: Array, font_size: int, is_gene
 				FileAttachmentManager.open_attachment_file(p_cap)
 		)
 		row.add_child(open_btn)
+		var f_diff_stats: String = str(a.get("diff_stats", "")).strip_edges()
+		var f_diff_txt: String = str(a.get("diff", "")).strip_edges()
+		var f_src_path: String = str(a.get("source_path", "")).strip_edges()
+		var f_src_name: String = str(a.get("source_name", fname)).strip_edges()
+		if is_gen and f_diff_stats != "":
+			var ds_lbl: Label = Label.new()
+			ds_lbl.text = f_diff_stats
+			ds_lbl.add_theme_font_size_override("font_size", maxi(11, chip_fs - 1))
+			ds_lbl.add_theme_color_override("font_color", accent_c)
+			ds_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			row.add_child(ds_lbl)
+		if is_gen and f_diff_txt != "":
+			var diff_btn: Button = Button.new()
+			diff_btn.focus_mode = Control.FOCUS_NONE
+			diff_btn.text = "± Diff"
+			diff_btn.tooltip_text = "Показать / скрыть изменения файла"
+			diff_btn.add_theme_font_size_override("font_size", maxi(11, chip_fs - 1))
+			_apply_compact_action_btn_style(diff_btn, pal, 6, 2)
+			var diff_holder: VBoxContainer = VBoxContainer.new()
+			diff_holder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			diff_holder.visible = false
+			var d_txt_cap: String = f_diff_txt
+			var d_fs_cap: int = font_size
+			diff_btn.pressed.connect(func():
+				if not diff_holder.visible and diff_holder.get_child_count() == 0:
+					diff_holder.add_child(_create_code_block_panel(d_txt_cap, "diff", maxi(12, d_fs_cap - 1), Callable()))
+				diff_holder.visible = not diff_holder.visible
+				diff_btn.text = "▲ Diff" if diff_holder.visible else "± Diff"
+			)
+			row.add_child(diff_btn)
+			wrap.add_child(diff_holder)
+		if is_gen and f_src_path != "":
+			var apply_btn: Button = Button.new()
+			apply_btn.focus_mode = Control.FOCUS_NONE
+			var already_applied: bool = bool(a.get("applied_to_source", false))
+			apply_btn.text = "✓ Исходный обновлён" if already_applied else "💾 Заменить исходный"
+			apply_btn.tooltip_text = "Перезаписать исходный файл: " + f_src_path
+			apply_btn.add_theme_font_size_override("font_size", maxi(11, chip_fs - 1))
+			_apply_compact_action_btn_style(apply_btn, pal, 7, 2)
+			var a_ref: Dictionary = a
+			apply_btn.pressed.connect(func():
+				if _on_apply_generated_file_cb.is_valid():
+					_on_apply_generated_file_cb.call(a_ref, apply_btn)
+				else:
+					var res: Dictionary = FileAttachmentManager.apply_generated_file_to_source(a_ref)
+					if bool(res.get("ok", false)) and is_instance_valid(apply_btn):
+						a_ref["applied_to_source"] = true
+						apply_btn.text = "✓ Исходный обновлён"
+			)
+			row.add_child(apply_btn)
 		if is_gen and fpath != "":
 			var fld_btn: Button = Button.new()
 			fld_btn.flat = true
 			fld_btn.focus_mode = Control.FOCUS_NONE
 			fld_btn.text = ""
-			fld_btn.tooltip_text = "Открыть папку с файлом"
+			fld_btn.tooltip_text = "Открыть папку с файлом (" + f_src_name + ")"
 			fld_btn.custom_minimum_size = Vector2(24, 24)
 			IconManager.apply_button_icon(fld_btn, "folder", 14, pal["text_muted"])
 			fld_btn.pressed.connect(func():
@@ -108,6 +164,7 @@ static func _create_attachments_flow(attachments: Array, font_size: int, is_gene
 		chip_panel.add_child(row)
 		flow.add_child(chip_panel)
 	wrap.add_child(flow)
+	wrap.move_child(flow, 1 if is_generated_section else 0)
 	return wrap
 
 static func _ensure_assets() -> void:
@@ -485,6 +542,60 @@ static func _make_bottom_collapse_btn(label_txt: String, font_size: int, on_coll
 	btn.pressed.connect(on_collapse)
 	return btn
 
+static func _find_enclosing_scroll_container(node: Node) -> ScrollContainer:
+	var cur: Node = node
+	var depth: int = 0
+	while cur != null and depth < 24:
+		cur = cur.get_parent()
+		depth += 1
+		if cur is ScrollContainer:
+			return cur as ScrollContainer
+	return null
+
+static func _scroll_collapsed_anchor_into_view(sc: ScrollContainer, anchor: Control) -> void:
+	if sc == null or not is_instance_valid(sc) or anchor == null or not is_instance_valid(anchor):
+		return
+	var sc_rect: Rect2 = sc.get_global_rect()
+	var a_rect: Rect2 = anchor.get_global_rect()
+	var rel_y: float = a_rect.position.y - sc_rect.position.y
+	var desired_top: float = 64.0
+	if rel_y < desired_top or rel_y > sc_rect.size.y - 80.0:
+		var target_v: float = float(sc.scroll_vertical) + (rel_y - desired_top)
+		var max_v: float = get_max_scroll(sc)
+		sc.scroll_vertical = int(clampf(roundf(target_v), 0.0, max_v))
+
+static func _collapse_block_from_bottom(anchor_hdr: Control, collapse_fn: Callable) -> void:
+	var sc: ScrollContainer = _find_enclosing_scroll_container(anchor_hdr)
+	if collapse_fn.is_valid():
+		collapse_fn.call()
+	if sc != null and is_instance_valid(anchor_hdr):
+		var tr: SceneTree = anchor_hdr.get_tree()
+		if tr != null:
+			tr.process_frame.connect(func():
+				_scroll_collapsed_anchor_into_view(sc, anchor_hdr)
+			, CONNECT_ONE_SHOT)
+
+static func _compute_diff_line_types(code_text: String, lang: String) -> PackedInt32Array:
+	var low: String = lang.strip_edges().to_lower()
+	var res: PackedInt32Array = PackedInt32Array()
+	if low != "diff" and low != "patch":
+		return res
+	var lines: PackedStringArray = code_text.replace("\r\n", "\n").split("\n")
+	res.resize(lines.size())
+	for i in range(lines.size()):
+		var ln: String = lines[i]
+		if ln.begins_with("+++") or ln.begins_with("---"):
+			res[i] = 3
+		elif ln.begins_with("@@"):
+			res[i] = 2
+		elif ln.begins_with("+"):
+			res[i] = 1
+		elif ln.begins_with("-"):
+			res[i] = -1
+		else:
+			res[i] = 0
+	return res
+
 static func _build_line_numbers_bbcode(line_cnt: int) -> String:
 	var n: int = maxi(1, line_cnt)
 	var arr: PackedStringArray = PackedStringArray()
@@ -522,7 +633,7 @@ static func _style_code_hscrollbar(hbar: HScrollBar, pal: Dictionary, dark: bool
 	hbar.add_theme_stylebox_override("grabber_highlight", gr_hl)
 	hbar.add_theme_stylebox_override("grabber_pressed", gr_hl)
 
-static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: int, dark: bool, pal: Dictionary) -> Dictionary:
+static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: int, dark: bool, pal: Dictionary, diff_line_types: PackedInt32Array = PackedInt32Array()) -> Dictionary:
 	var code_row: HBoxContainer = HBoxContainer.new()
 	code_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	code_row.add_theme_constant_override("separation", 8)
@@ -530,6 +641,7 @@ static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: i
 	var mono_f: Font = ThemeManager.get_mono_font()
 	var mono_b: Font = ThemeManager.get_mono_bold_font()
 	var mono_i: Font = ThemeManager.get_mono_italic_font()
+	var diff_types_box: Dictionary = {"types": diff_line_types}
 
 	var gutter: Control = Control.new()
 	gutter.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
@@ -553,6 +665,11 @@ static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: i
 	code_clip.mouse_filter = Control.MOUSE_FILTER_PASS
 	code_row.add_child(code_clip)
 
+	var diff_bg: Control = Control.new()
+	diff_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	diff_bg.position = Vector2.ZERO
+	code_clip.add_child(diff_bg)
+
 	var code_rtl: RichTextLabel = _make_rich_label(code_bb, code_fs)
 	code_rtl.autowrap_mode = TextServer.AUTOWRAP_OFF
 	code_rtl.scroll_active = false
@@ -574,6 +691,40 @@ static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: i
 	code_rtl.add_theme_constant_override("line_separation", 2)
 	code_clip.add_child(code_rtl)
 
+	var add_bg: Color = Color(0.12, 0.54, 0.27, 0.24) if dark else Color(0.14, 0.68, 0.32, 0.15)
+	var add_bar: Color = Color(0.24, 0.82, 0.44, 0.88) if dark else Color(0.12, 0.60, 0.28, 0.82)
+	var add_num: Color = Color(0.55, 0.94, 0.68, 0.90) if dark else Color(0.08, 0.46, 0.20, 0.92)
+	var del_bg: Color = Color(0.76, 0.18, 0.22, 0.25) if dark else Color(0.86, 0.18, 0.22, 0.14)
+	var del_bar: Color = Color(0.95, 0.36, 0.38, 0.88) if dark else Color(0.84, 0.20, 0.24, 0.82)
+	var del_num: Color = Color(0.98, 0.64, 0.64, 0.90) if dark else Color(0.68, 0.12, 0.16, 0.92)
+	var hunk_bg: Color = Color(0.20, 0.44, 0.82, 0.22) if dark else Color(0.16, 0.44, 0.88, 0.12)
+	var hunk_bar: Color = Color(0.42, 0.68, 0.98, 0.82) if dark else Color(0.20, 0.48, 0.90, 0.78)
+	var hunk_num: Color = Color(0.64, 0.82, 0.99, 0.88) if dark else Color(0.14, 0.38, 0.78, 0.90)
+	var hdr_bg: Color = Color(0.35, 0.42, 0.54, 0.18) if dark else Color(0.30, 0.38, 0.50, 0.09)
+
+	diff_bg.draw.connect(func():
+		if not is_instance_valid(code_rtl):
+			return
+		var d_types: PackedInt32Array = diff_types_box.get("types", PackedInt32Array()) as PackedInt32Array
+		if d_types.is_empty():
+			return
+		var lc: int = maxi(1, code_rtl.get_line_count())
+		var lim: int = mini(lc, d_types.size())
+		var df: Font = mono_f if mono_f != null else diff_bg.get_theme_default_font()
+		var fh: float = df.get_height(code_fs) if df != null else float(code_fs) * 1.25
+		var total_h: float = float(code_rtl.get_content_height())
+		var bw: float = maxf(diff_bg.size.x, code_clip.size.x)
+		for li in range(lim):
+			var dt: int = d_types[li]
+			if dt == 0:
+				continue
+			var ly: float = code_rtl.get_line_offset(li)
+			var next_y: float = code_rtl.get_line_offset(li + 1) if (li + 1 < lc) else total_h
+			var rh: float = maxf(fh + 1.0, next_y - ly)
+			var rc: Color = add_bg if dt == 1 else (del_bg if dt == -1 else (hunk_bg if dt == 2 else hdr_bg))
+			diff_bg.draw_rect(Rect2(0.0, ly, bw, rh), rc, true)
+	)
+
 	var muted_c: Color = pal["text_muted"]
 	var gutter_col: Color = Color(muted_c.r, muted_c.g, muted_c.b, 0.70 if dark else 0.80)
 	gutter.draw.connect(func():
@@ -583,6 +734,7 @@ static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: i
 		if df == null:
 			return
 		var lc: int = maxi(1, code_rtl.get_line_count())
+		var d_types: PackedInt32Array = diff_types_box.get("types", PackedInt32Array()) as PackedInt32Array
 		var asc: float = df.get_ascent(code_fs)
 		var fh: float = df.get_height(code_fs)
 		var total_h: float = float(code_rtl.get_content_height())
@@ -590,9 +742,27 @@ static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: i
 		for li in range(lc):
 			var ly: float = code_rtl.get_line_offset(li)
 			var next_y: float = code_rtl.get_line_offset(li + 1) if (li + 1 < lc) else total_h
+			var rh: float = maxf(fh + 1.0, next_y - ly)
 			var lh: float = maxf(fh, next_y - ly - 2.0)
+			var num_col: Color = gutter_col
+			if li < d_types.size():
+				var dt: int = d_types[li]
+				if dt == 1:
+					gutter.draw_rect(Rect2(0.0, ly, gutter.size.x + 8.0, rh), add_bg, true)
+					gutter.draw_rect(Rect2(0.0, ly, 3.0, rh), add_bar, true)
+					num_col = add_num
+				elif dt == -1:
+					gutter.draw_rect(Rect2(0.0, ly, gutter.size.x + 8.0, rh), del_bg, true)
+					gutter.draw_rect(Rect2(0.0, ly, 3.0, rh), del_bar, true)
+					num_col = del_num
+				elif dt == 2:
+					gutter.draw_rect(Rect2(0.0, ly, gutter.size.x + 8.0, rh), hunk_bg, true)
+					gutter.draw_rect(Rect2(0.0, ly, 3.0, rh), hunk_bar, true)
+					num_col = hunk_num
+				elif dt == 3:
+					gutter.draw_rect(Rect2(0.0, ly, gutter.size.x + 8.0, rh), hdr_bg, true)
 			var base_y: float = ly + maxf(0.0, (lh - fh) * 0.5) + asc
-			gutter.draw_string(df, Vector2(0.0, base_y), str(li + 1), HORIZONTAL_ALIGNMENT_RIGHT, draw_w, code_fs, gutter_col)
+			gutter.draw_string(df, Vector2(0.0, base_y), str(li + 1), HORIZONTAL_ALIGNMENT_RIGHT, draw_w, code_fs, num_col)
 	)
 
 	var hdr_hscroll: HScrollBar = HScrollBar.new()
@@ -639,6 +809,9 @@ static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: i
 		var cw: float = maxf(clip_w, float(code_rtl.get_content_width()) + 16.0)
 		var ch: float = maxf(float(code_fs) + 8.0, float(code_rtl.get_content_height()) + 4.0)
 		code_rtl.size = Vector2(cw, ch)
+		if is_instance_valid(diff_bg):
+			diff_bg.size = Vector2(clip_w, ch)
+			diff_bg.queue_redraw()
 		if absf(code_clip.custom_minimum_size.y - ch) > 0.5:
 			code_clip.custom_minimum_size = Vector2(0.0, ch)
 		if is_instance_valid(gutter):
@@ -686,7 +859,9 @@ static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: i
 		"hscroll_state": hstate,
 		"set_scroll_x_fn": set_scroll_x_fn,
 		"sync_layout_fn": sync_layout_fn,
-		"code_fs": code_fs
+		"code_fs": code_fs,
+		"diff_types_box": diff_types_box,
+		"diff_bg": diff_bg
 	}
 
 static func _create_code_block_panel(code_text: String, lang: String, font_size: int, on_copy_text: Callable, linkify_text: bool = false) -> PanelContainer:
@@ -778,7 +953,8 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 	else:
 		var code_fs: int = ThemeManager.get_code_font_size(font_size)
 		var code_bb: String = "[code]" + CommonStyle.highlight_code_bbcode(code_text, lang) + "[/code]"
-		var cv: Dictionary = _build_numbered_code_view(code_bb, line_cnt, code_fs, dark, pal)
+		var diff_lt: PackedInt32Array = _compute_diff_line_types(code_text, lang)
+		var cv: Dictionary = _build_numbered_code_view(code_bb, line_cnt, code_fs, dark, pal, diff_lt)
 		body_wrap.add_child(cv["root"] as Control)
 		var hdr_hscroll: HScrollBar = cv["hdr_hscroll"] as HScrollBar
 		hdr_wrap.add_child(hdr_hscroll)
@@ -802,7 +978,7 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 	if line_cnt >= 8:
 		var bot_btn: Button = _make_bottom_collapse_btn("▲ Свернуть %s" % lang_title, font_size, func():
 			if bool(st_box.get("open", true)):
-				do_toggle.call()
+				_collapse_block_from_bottom(hdr_wrap, do_toggle)
 		)
 		body_wrap.add_child(bot_btn)
 
@@ -1382,8 +1558,9 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 		if not gen_files.is_empty():
 			a_vbox.add_child(_create_attachments_flow(gen_files, current_font_size, true))
 
+		var can_resume: bool = (current_mode == "chat") and (bool(e.get("stopped_by_user", false)) or bool(e.get("interrupted_error", false)))
 		var msg_ts: String = str(e.get("timestamp", "")).strip_edges()
-		if model_seg != "" or stats_seg != "" or fallback_meta != "" or thinking_str != "" or msg_ts != "":
+		if model_seg != "" or stats_seg != "" or fallback_meta != "" or thinking_str != "" or msg_ts != "" or can_resume:
 			var footer_fs: int = maxi(12, int(roundf(float(current_font_size) * 0.84)))
 			var footer_flow: HFlowContainer = HFlowContainer.new()
 			footer_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1440,6 +1617,29 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 				ts_lbl.add_theme_font_size_override("font_size", footer_fs)
 				ts_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 				footer_flow.add_child(ts_lbl)
+
+			if can_resume:
+				var res_btn: Button = Button.new()
+				res_btn.text = "▶ Продолжить с места обрыва"
+				res_btn.tooltip_text = "Передать модели частичный ответ, размышления и список уже выполненных шагов, чтобы продолжить работу без повторения с нуля"
+				res_btn.focus_mode = Control.FOCUS_NONE
+				res_btn.add_theme_font_size_override("font_size", footer_fs)
+				var dark_r: bool = ThemeManager.is_dark()
+				var r_bg: Color = Color(accent_col.r, accent_col.g, accent_col.b, 0.18 if dark_r else 0.12)
+				var r_hov: Color = Color(accent_col.r, accent_col.g, accent_col.b, 0.30 if dark_r else 0.22)
+				res_btn.add_theme_stylebox_override("normal", CommonStyle.make_flat_stylebox(r_bg, Color(accent_col.r, accent_col.g, accent_col.b, 0.55), 1, 8, 10, 3))
+				res_btn.add_theme_stylebox_override("hover", CommonStyle.make_flat_stylebox(r_hov, accent_col, 1, 8, 10, 3))
+				res_btn.add_theme_stylebox_override("pressed", CommonStyle.make_flat_stylebox(r_hov, accent_col, 1, 8, 10, 3))
+				res_btn.add_theme_color_override("font_color", accent_col)
+				res_btn.add_theme_color_override("font_hover_color", accent_col)
+				res_btn.add_theme_color_override("font_pressed_color", accent_col)
+				res_btn.pressed.connect(func():
+					if _on_resume_entry_cb.is_valid():
+						var cur_i_res: int = int(idx_box.get("i", -1))
+						if cur_i_res >= 0:
+							_on_resume_entry_cb.call(cur_i_res)
+				)
+				footer_flow.add_child(res_btn)
 
 			a_vbox.add_child(footer_flow)
 
@@ -1501,7 +1701,9 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			)
 			th_vbox.add_child(th_rtl)
 
-			var th_bot_btn: Button = _make_bottom_collapse_btn("▲ Свернуть мысли", current_font_size, collapse_th_cb)
+			var th_bot_btn: Button = _make_bottom_collapse_btn("▲ Свернуть мысли", current_font_size, func():
+				_collapse_block_from_bottom(asst_panel, collapse_th_cb)
+			)
 			th_vbox.add_child(th_bot_btn)
 
 			th_panel.set_meta("_mw_sticky_block", {
@@ -1913,6 +2115,8 @@ static func _extract_web_sources(mcp_calls: Array) -> Array[Dictionary]:
 		if not (mc_var is Dictionary):
 			continue
 		var mc: Dictionary = mc_var
+		if str(mc.get("kind", "")) == "note":
+			continue
 		var tn: String = str(mc.get("tool_name", "")).to_lower()
 		var sn: String = str(mc.get("server_name", ""))
 		if tn != "web_search" and tn != "web_fetch" and not ("Веб-поиск" in sn):
@@ -2052,7 +2256,44 @@ static func _populate_mcp_trace_details(details: VBoxContainer, mc: Dictionary, 
 	details.add_child(res_lbl)
 	details.add_child(_create_code_block_panel(out_display, out_lang, maxi(13, int(roundf(float(font_size) * 0.90))), on_copy_text, out_lang == "text"))
 
+static func _create_agent_note_block(mc: Dictionary, font_size: int, on_copy_text: Callable) -> PanelContainer:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var note_txt: String = str(mc.get("text", "")).strip_edges()
+	var panel: PanelContainer = PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	var accent_c: Color = pal["accent"]
+	sb.bg_color = Color(accent_c.r, accent_c.g, accent_c.b, 0.05 if dark else 0.04)
+	sb.border_color = Color(accent_c.r, accent_c.g, accent_c.b, 0.45)
+	sb.border_width_left = 3
+	sb.border_width_right = 0
+	sb.border_width_top = 0
+	sb.border_width_bottom = 0
+	sb.corner_radius_top_right = 6
+	sb.corner_radius_bottom_right = 6
+	sb.content_margin_left = 10
+	sb.content_margin_right = 8
+	sb.content_margin_top = 5
+	sb.content_margin_bottom = 5
+	panel.add_theme_stylebox_override("panel", sb)
+	var vbox: VBoxContainer = VBoxContainer.new()
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vbox.add_theme_constant_override("separation", 5)
+	var segs: Array[Dictionary] = _split_markdown_segments(note_txt)
+	for seg in segs:
+		if str(seg.get("type", "prose")) == "code":
+			vbox.add_child(_create_code_block_panel(str(seg.get("content", "")), str(seg.get("lang", "")), font_size, on_copy_text))
+		else:
+			var pt: String = str(seg.get("content", "")).strip_edges()
+			if pt != "":
+				vbox.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(pt, font_size), font_size))
+	panel.add_child(vbox)
+	return panel
+
 static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text: Callable) -> PanelContainer:
+	if str(mc.get("kind", "")) == "note":
+		return _create_agent_note_block(mc, font_size, on_copy_text)
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
 	var is_err: bool = bool(mc.get("is_error", false))
@@ -2111,26 +2352,36 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	details.visible = is_open
 	vbox.add_child(details)
 
+	var collapse_trace_direct: Callable = func():
+		if not details.visible:
+			return
+		details.visible = false
+		details.scale = Vector2.ONE
+		details.modulate.a = 1.0
+		mc["expanded"] = false
+		hdr_btn.text = "▶ 🧩 MCP · %s → %s%s · %s%s" % [srv_name, tool_name, extra_part, status_part, time_part]
+
 	var toggle_trace_cb: Callable = func():
 		var next_open: bool = not details.visible
-		if next_open and details.get_child_count() == 0:
-			_populate_mcp_trace_details(details, mc, font_size, on_copy_text)
-			var bot_t_btn: Button = _make_bottom_collapse_btn("▲ Свернуть инструмент", font_size, func():
-				if details.visible:
-					CommonStyle.animate_collapsible(details, false)
-					mc["expanded"] = false
-					hdr_btn.text = "▶ 🧩 MCP · %s → %s%s · %s%s" % [srv_name, tool_name, extra_part, status_part, time_part]
-			)
-			details.add_child(bot_t_btn)
-		CommonStyle.animate_collapsible(details, next_open)
-		mc["expanded"] = next_open
-		hdr_btn.text = "%s 🧩 MCP · %s → %s%s · %s%s" % ["▼" if next_open else "▶", srv_name, tool_name, extra_part, status_part, time_part]
+		if next_open:
+			if details.get_child_count() == 0:
+				_populate_mcp_trace_details(details, mc, font_size, on_copy_text)
+				var bot_t_btn: Button = _make_bottom_collapse_btn("▲ Свернуть инструмент", font_size, func():
+					_collapse_block_from_bottom(hdr_btn, collapse_trace_direct)
+				)
+				details.add_child(bot_t_btn)
+			details.visible = true
+			details.scale = Vector2.ONE
+			details.modulate.a = 1.0
+			mc["expanded"] = true
+			hdr_btn.text = "▼ 🧩 MCP · %s → %s%s · %s%s" % [srv_name, tool_name, extra_part, status_part, time_part]
+		else:
+			collapse_trace_direct.call()
 
 	if is_open:
 		_populate_mcp_trace_details(details, mc, font_size, on_copy_text)
 		var bot_t_btn0: Button = _make_bottom_collapse_btn("▲ Свернуть инструмент", font_size, func():
-			if details.visible:
-				toggle_trace_cb.call()
+			_collapse_block_from_bottom(hdr_btn, collapse_trace_direct)
 		)
 		details.add_child(bot_t_btn0)
 
@@ -2503,7 +2754,8 @@ static func _create_live_code_panel(lang: String, font_size: int) -> Dictionary:
 		"panel": panel, "hdr": hdr_wrap, "toggle_btn": toggle_btn, "body_wrap": body_wrap,
 		"code_rtl": code_rtl, "gutter": gutter, "code_fs": code_fs, "copy_btn": copy_btn, "lang": lang, "lang_title": lang_title,
 		"font_size": font_size, "st_live": st_live, "toggle_live": toggle_live,
-		"hscroll_state": cv_hstate, "set_scroll_x_fn": cv_set_x, "sync_layout_fn": cv_sync_fn
+		"hscroll_state": cv_hstate, "set_scroll_x_fn": cv_set_x, "sync_layout_fn": cv_sync_fn,
+		"diff_types_box": cv.get("diff_types_box", {}), "diff_bg": cv.get("diff_bg", null)
 	}
 
 static func _finalize_live_code_panel(code_info: Dictionary, code_text: String, on_copy_text: Callable) -> void:
@@ -2515,6 +2767,12 @@ static func _finalize_live_code_panel(code_info: Dictionary, code_text: String, 
 	st_live["lines"] = line_cnt
 	if code_rtl != null and is_instance_valid(code_rtl):
 		code_rtl.text = "[code]" + CommonStyle.highlight_code_bbcode(code_text, lang) + "[/code]"
+	var dt_box_v: Variant = code_info.get("diff_types_box", null)
+	if dt_box_v is Dictionary:
+		(dt_box_v as Dictionary)["types"] = _compute_diff_line_types(code_text, lang)
+	var diff_bg_l: Variant = code_info.get("diff_bg", null)
+	if diff_bg_l is Control and is_instance_valid(diff_bg_l):
+		(diff_bg_l as Control).queue_redraw()
 	var gutter: Control = code_info.get("gutter", null) as Control
 	if gutter != null and is_instance_valid(gutter):
 		_update_gutter_numbers(gutter, line_cnt, int(code_info.get("code_fs", ThemeManager.get_code_font_size(int(code_info.get("font_size", 16))))))
@@ -2529,9 +2787,10 @@ static func _finalize_live_code_panel(code_info: Dictionary, code_text: String, 
 	var toggle_live: Callable = code_info.get("toggle_live", Callable()) as Callable
 	if line_cnt >= 8 and body_wrap != null and is_instance_valid(body_wrap) and body_wrap.get_child_count() == 1:
 		var fs: int = int(code_info.get("font_size", 16))
+		var live_hdr: Control = code_info.get("hdr", null) as Control
 		var bot_btn: Button = _make_bottom_collapse_btn("▲ Свернуть %s" % lang_title, fs, func():
 			if bool(st_live.get("open", true)) and toggle_live.is_valid():
-				toggle_live.call()
+				_collapse_block_from_bottom(live_hdr, toggle_live)
 		)
 		body_wrap.add_child(bot_btn)
 	var copy_btn: Button = code_info.get("copy_btn", null) as Button
@@ -2615,6 +2874,13 @@ static func clear_live_stream_card(ui: Dictionary) -> void:
 	ui.erase("live_stream_traces_box")
 	ui.erase("live_stream_status_lbl")
 	ui.erase("live_stream_mode")
+	ui.erase("live_stream_user_panel")
+	ui.erase("live_stream_asst_panel")
+	ui.erase("live_stream_hdr_rtl")
+	ui.erase("_live_stream_user_text")
+	ui.erase("_live_stream_user_attachments")
+	ui.erase("_live_stream_last_traces")
+	ui.erase("_live_stream_last_raw")
 	ui.erase("_live_stream_state")
 
 static func begin_live_stream_card(ui: Dictionary, user_text: String, status_text: String, current_mode: String, current_font_size: int, visible_mode: String = "", user_attachments: Array = []) -> void:
@@ -2654,6 +2920,7 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 		user_wrap.add_child(u_panel)
 		list.add_child(user_wrap)
 		ui["live_stream_user_wrap"] = user_wrap
+		ui["live_stream_user_panel"] = u_panel
 
 	var asst_panel: PanelContainer = PanelContainer.new()
 	asst_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2711,9 +2978,15 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 	list.add_child(asst_wrap)
 
 	ui["live_stream_wrap"] = asst_wrap
+	ui["live_stream_asst_panel"] = asst_panel
+	ui["live_stream_hdr_rtl"] = hdr_rtl
 	ui["live_stream_traces_box"] = traces_box
 	ui["live_stream_body"] = body_box
 	ui["live_stream_status_lbl"] = st_lbl
+	ui["_live_stream_user_text"] = user_text
+	ui["_live_stream_user_attachments"] = user_attachments.duplicate(true)
+	ui["_live_stream_last_traces"] = []
+	ui["_live_stream_last_raw"] = ""
 	ui["_live_stream_state"] = {
 		"committed_len": 0,
 		"committed_prefix": "",
@@ -2935,6 +3208,7 @@ static func render_queued_placeholders(
 	_enforce_feed_tail_order(ui)
 
 static func sync_live_stream_traces(ui: Dictionary, traces: Array, current_font_size: int, on_copy_text: Callable = Callable()) -> void:
+	ui["_live_stream_last_traces"] = traces
 	if not ui.has("live_stream_traces_box"):
 		return
 	var tb_var: Variant = ui["live_stream_traces_box"]
@@ -3048,8 +3322,70 @@ static func pin_live_stream_bottom_if_needed(ui: Dictionary) -> void:
 			sc.scroll_vertical = int(roundf(lerpf(float(sc.scroll_vertical), max_sc, 0.55)))
 	st["last_pinned_v"] = sc.scroll_vertical
 
+static func refresh_live_stream_theme(ui: Dictionary, current_font_size: int, on_copy_text: Callable = Callable()) -> void:
+	if not ui.has("live_stream_wrap") or not is_instance_valid(ui["live_stream_wrap"]):
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var cur_m: String = str(ui.get("live_stream_mode", "chat"))
+	if ui.has("live_stream_user_panel") and ui["live_stream_user_panel"] is PanelContainer and is_instance_valid(ui["live_stream_user_panel"]):
+		var up: PanelContainer = ui["live_stream_user_panel"] as PanelContainer
+		up.add_theme_stylebox_override("panel", _make_message_card_style(true))
+		for ch in up.get_children():
+			up.remove_child(ch)
+			ch.queue_free()
+		var u_box_live: VBoxContainer = VBoxContainer.new()
+		u_box_live.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		u_box_live.add_theme_constant_override("separation", 4)
+		var u_txt: String = str(ui.get("_live_stream_user_text", ""))
+		var u_atts_v: Variant = ui.get("_live_stream_user_attachments", [])
+		var u_atts: Array = u_atts_v as Array if u_atts_v is Array else []
+		if u_txt.strip_edges() != "":
+			var u_bb: String = GameStyle.format_player_action(u_txt, current_font_size).strip_edges() if cur_m == "game" else ("[color=%s][b]Вы:[/b][/color] %s" % ["#38bdf8" if dark else "#1d4ed8", CommonStyle.linkify_user_bbcode(u_txt)])
+			u_box_live.add_child(_make_rich_label(u_bb, current_font_size))
+		else:
+			u_box_live.add_child(_make_rich_label("[color=%s][b]Вы:[/b][/color]" % ("#38bdf8" if dark else "#1d4ed8"), current_font_size))
+		if not u_atts.is_empty():
+			u_box_live.add_child(_create_attachments_flow(u_atts, current_font_size, false))
+		up.add_child(u_box_live)
+	if ui.has("live_stream_asst_panel") and ui["live_stream_asst_panel"] is PanelContainer and is_instance_valid(ui["live_stream_asst_panel"]):
+		var ap: PanelContainer = ui["live_stream_asst_panel"] as PanelContainer
+		var a_sb: StyleBoxFlat = _make_message_card_style(false)
+		a_sb.border_color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.50)
+		ap.add_theme_stylebox_override("panel", a_sb)
+	if ui.has("live_stream_hdr_rtl") and ui["live_stream_hdr_rtl"] is RichTextLabel and is_instance_valid(ui["live_stream_hdr_rtl"]):
+		var h_rtl: RichTextLabel = ui["live_stream_hdr_rtl"] as RichTextLabel
+		h_rtl.text = ("[color=%s][b]🎭 Мастер[/b][/color]" % ("#c084fc" if dark else "#7c3aed")) if cur_m == "game" else ChatStyle.format_assistant_header(current_font_size).strip_edges()
+		h_rtl.add_theme_color_override("default_color", pal["text"])
+	if ui.has("live_stream_status_lbl") and ui["live_stream_status_lbl"] is Label and is_instance_valid(ui["live_stream_status_lbl"]):
+		(ui["live_stream_status_lbl"] as Label).add_theme_color_override("font_color", pal["accent"])
+	var last_tr_v: Variant = ui.get("_live_stream_last_traces", [])
+	if last_tr_v is Array and not (last_tr_v as Array).is_empty():
+		sync_live_stream_traces(ui, last_tr_v as Array, current_font_size, on_copy_text)
+	if ui.has("live_stream_body") and ui["live_stream_body"] is VBoxContainer and is_instance_valid(ui["live_stream_body"]):
+		var body_box: VBoxContainer = ui["live_stream_body"] as VBoxContainer
+		var st_v: Variant = ui.get("_live_stream_state", null)
+		var st: Dictionary = st_v as Dictionary if st_v is Dictionary else {}
+		var keep_auto: bool = bool(st.get("auto_scroll", true))
+		var last_raw: String = str(ui.get("_live_stream_last_raw", ""))
+		var st_txt: String = (ui["live_stream_status_lbl"] as Label).text if (ui.has("live_stream_status_lbl") and ui["live_stream_status_lbl"] is Label and is_instance_valid(ui["live_stream_status_lbl"])) else ""
+		_reset_live_stream_body(body_box, st)
+		st["auto_scroll"] = keep_auto
+		ui["_live_stream_state"] = st
+		if last_raw.strip_edges() != "":
+			update_live_stream_card(ui, last_raw, st_txt, current_font_size, on_copy_text, true)
+		else:
+			var wait_lbl: Label = Label.new()
+			wait_lbl.text = st_txt if st_txt.strip_edges() != "" else ("⏳ Мастер готовит сцену..." if cur_m == "game" else "⏳ Формирую ответ...")
+			wait_lbl.add_theme_color_override("font_color", pal["text_muted"])
+			wait_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.90))))
+			body_box.add_child(wait_lbl)
+			st["wait_lbl"] = wait_lbl
+			ui["_live_stream_state"] = st
+
 static func update_live_stream_card(ui: Dictionary, raw_text: String, status_text: String, current_font_size: int, on_copy_text: Callable = Callable(), pre_cleaned: bool = false) -> void:
 	ui.erase("_prepend_lock")
+	ui["_live_stream_last_raw"] = raw_text if pre_cleaned else clean_live_stream_preview(raw_text)
 	if not ui.has("live_stream_body"):
 		return
 	var body_var: Variant = ui["live_stream_body"]

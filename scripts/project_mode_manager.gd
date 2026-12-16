@@ -21,7 +21,9 @@ const PROJECT_TOOLS: Array[String] = [
 	"project_edit_file",
 	"project_delete_file",
 	"project_search_text",
-	"project_get_standard_agents_template"
+	"project_get_standard_agents_template",
+	"project_inspect_image",
+	"project_generate_icon"
 ]
 
 static var _contexts_root_override: String = ""
@@ -33,6 +35,7 @@ var last_project_dir: String = ""
 var contexts_root_dir: String = ""
 var recent_projects: Array[String] = []
 var loaded_agents_files: Array[String] = []
+var reference_attachments: Array[Dictionary] = []
 var git_manager: GitGithubManager = null
 
 func _init() -> void:
@@ -40,6 +43,41 @@ func _init() -> void:
 
 func set_git_manager(gm: GitGithubManager) -> void:
 	git_manager = gm
+
+func sync_reference_attachments_from_log(chat_log: Array, current_atts: Array = []) -> void:
+	reference_attachments.clear()
+	var seen: Dictionary = {}
+	var img_exts: Array[String] = ["png", "jpg", "jpeg", "webp", "bmp", "svg", "tga"]
+	var collect_from: Callable = func(arr: Array):
+		for a_v in arr:
+			if not (a_v is Dictionary):
+				continue
+			var a: Dictionary = a_v as Dictionary
+			var p: String = str(a.get("path", "")).strip_edges().replace("\\", "/")
+			if p == "" or not FileAccess.file_exists(p):
+				continue
+			var ext: String = p.get_extension().to_lower()
+			if not (ext in img_exts):
+				continue
+			var k: String = p.to_lower() if OS.get_name() == "Windows" else p
+			if seen.has(k):
+				continue
+			seen[k] = true
+			var nm: String = str(a.get("name", p.get_file())).strip_edges()
+			if nm == "":
+				nm = p.get_file()
+			reference_attachments.append({"name": nm, "path": p, "ext": ext})
+	collect_from.call(current_atts)
+	for i in range(chat_log.size() - 1, -1, -1):
+		if reference_attachments.size() >= 16:
+			break
+		var e_v: Variant = chat_log[i]
+		if not (e_v is Dictionary):
+			continue
+		var e: Dictionary = e_v as Dictionary
+		var atts_v: Variant = e.get("attachments", [])
+		if atts_v is Array:
+			collect_from.call(atts_v as Array)
 
 static func get_default_contexts_root_dir() -> String:
 	var dl: String = OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS).strip_edges()
@@ -427,19 +465,21 @@ static func get_default_agents_template(project_name: String = "", settings_ctx:
 	var allow_push: bool = bool(settings_ctx.get("allow_push", false))
 	var uses_external_git: bool = bool(settings_ctx.get("uses_external_git", false))
 	var allow_local_cmds: bool = bool(settings_ctx.get("allow_local_commands", false))
+	var prov_label: String = str(settings_ctx.get("provider_label", "GitHub"))
+	var wf_hint: String = str(settings_ctx.get("workflow_hint", ".github/workflows/*.yml (GitHub Actions)"))
 
 	var sec3: String = ""
 	if git_enabled:
 		var git_loc_rule: String = "Папка `.git` автоматически создаётся и хранится во **внешней папке Git**, заданной в настройках программы (внутри рабочей папки проекта `.git` не создаётся)." if uses_external_git else "Репозиторий `.git` хранится стандартно внутри папки проекта."
-		var push_rule: String = "Агенту разрешены создание репозиториев на GitHub (`github_create_repo`), отправка коммитов (`git_push`) и тегов (`git_tag` + `git_push`). Если пользователь указал имя нового репозитория — создай его сам через `github_create_repo` (локальный/внешний Git и `origin` настроятся автоматически)." if allow_push else "Отправка на сервер (`git_push`) и создание репозиториев сейчас отключены в настройках — выполняй локальные коммиты (`git_commit`) и сообщай пользователю, что изменения готовы к отправке."
-		var verify_rule: String = "Основной способ сборки и проверки проекта — **GitHub Actions CI**: поддерживай workflow в `.github/workflows/`, после `git_commit` → `git_push` вызывай `github_actions_wait` для ожидания сборки; если сборка упала — разбери полученный лог ошибки, исправь код и повтори цикл до зелёного результата."
-		var local_rule: String = "\n- Опционально включён инструмент `project_run_command` — при необходимости можно выполнять быстрые локальные проверки в папке проекта до отправки на GitHub." if allow_local_cmds else "\n- Локальные команды сборки отключены: не пытайся писать обходные скрипты для локальной сборки, используй GitHub Actions CI."
-		sec3 = """## 3. Автоматизация Git, GitHub и CI (встроенные инструменты программы)
-В программе включена встроенная интеграция Git и GitHub (`server: "git"`) — внешние самописные скрипты пуша создавать НЕ нужно:
+		var push_rule: String = "Агенту разрешены создание репозиториев на %s (`github_create_repo`), отправка коммитов (`git_push`) и тегов (`git_tag` + `git_push`). Если пользователь указал имя нового репозитория — создай его сам через `github_create_repo` (локальный/внешний Git и `origin` настроятся автоматически)." % prov_label if allow_push else "Отправка на сервер (`git_push`) и создание репозиториев сейчас отключены в настройках — выполняй локальные коммиты (`git_commit`) и сообщай пользователю, что изменения готовы к отправке."
+		var verify_rule: String = "Основной способ сборки и проверки проекта — **CI (%s)**: поддерживай конфигурацию %s, после `git_commit` → `git_push` вызывай `github_actions_wait` для ожидания сборки; если сборка упала — разбери полученный лог ошибки, исправь код и повтори цикл до зелёного результата." % [prov_label, wf_hint]
+		var local_rule: String = "\n- Опционально включён инструмент `project_run_command` — при необходимости можно выполнять быстрые локальные проверки в папке проекта до отправки в CI." if allow_local_cmds else "\n- Локальные команды сборки отключены: не пытайся писать обходные скрипты для локальной сборки, используй CI (%s)." % prov_label
+		sec3 = """## 3. Автоматизация Git, %s и CI (встроенные инструменты программы)
+В программе включена встроенная интеграция Git и %s (`server: "git"`) — внешние самописные скрипты пуша создавать НЕ нужно:
 - %s
 - %s
 - %s%s
-- Используй понятные сообщения коммитов в стиле Conventional Commits (`feat:`, `fix:`, `chore:`).""" % [git_loc_rule, push_rule, verify_rule, local_rule]
+- Используй понятные сообщения коммитов в стиле Conventional Commits (`feat:`, `fix:`, `chore:`).""" % [prov_label, prov_label, git_loc_rule, push_rule, verify_rule, local_rule]
 	else:
 		sec3 = """## 3. Базовая схема скриптов воркспейса (Git / GitHub / CI)
 Встроенная интеграция Git/GitHub сейчас выключена. Если проект публикуется вручную через скрипты, поддерживай понятные обезличенные скрипты (`scripts/setup_workspace.ps1/.sh` для настройки окружения без личных данных в коде и `scripts/push_release.ps1/.sh` для проверки, коммита, тегирования и отправки в CI), либо включи встроенную интеграцию Git и GitHub в настройках приложения."""
@@ -927,6 +967,13 @@ func build_project_system_prompt(compact: bool = false) -> String:
 	lines.append("- project_delete_file: {\"path\": \"dir/file.ext\"} — удалить файл или пустую папку внутри проекта")
 	lines.append("- project_search_text: {\"query\": \"текст\", \"path\": \"\", \"max_results\": 40} — поиск подстроки по файлам проекта")
 	lines.append("- project_get_standard_agents_template: {} — получить встроенный эталонный шаблон AGENTS.md приложения для сравнения или слияния")
+	lines.append("- project_inspect_image: {\"path\": \"icon.png\"} — проверить размеры, прозрачность и границы PNG/JPG/WebP/SVG (из проекта или из прикреплённых пользователем референсов)")
+	lines.append("- project_generate_icon: генерация иконки/ассета приложения (PNG, WebP и мультиразмерный Windows .ico) с нуля по SVG или на основе пользовательского PNG-референса! Параметры: {\"path\": \"assets/icon.png\", \"size\": 512, \"svg\": \"<svg ...>...</svg>\", \"bg_color\": \"#0f172a\", \"bg_gradient_top\": \"#1e293b\", \"bg_gradient_bottom\": \"#0f172a\", \"base_image\": \"имя_прикреплённого_или_проектного.png\", \"base_crop\": {\"x\":0,\"y\":0,\"w\":1,\"h\":1}, \"base_auto_remove_bg\": false, \"base_auto_trim\": true, \"base_scale\": 0.78, \"base_glow_color\": \"#8cff1a\", \"base_glow_radius\": 10, \"overlay_svg\": \"\", \"corner_radius_pct\": 22, \"save_svg_path\": \"\", \"outputs\": [{\"path\": \"app_icon.ico\", \"sizes\": [16,32,48,64,128,256]}, {\"path\": \"icon_192.png\", \"size\": 192}]}. Используй этот инструмент всегда, когда проекту нужны иконки (Windows .ico, Android mipmap, Web/PWA favicon, Godot icon.png/svg) — не проси пользователя рисовать их вручную!")
+
+	if not reference_attachments.is_empty():
+		lines.append("\nПрикреплённые пользователем изображения-референсы (доступны для project_inspect_image и base_image в project_generate_icon по имени файла):")
+		for ra in reference_attachments:
+			lines.append("- %s" % str(ra.get("name", "")))
 
 	var tree_lines: Array[String] = []
 	_collect_directory_tree(active_project_dir, "", 1, 2, tree_lines, 40)
@@ -974,6 +1021,10 @@ static func normalize_project_tool_name(tool_name: String) -> String:
 			return "project_search_text"
 		"get_standard_agents_template", "standard_agents_template":
 			return "project_get_standard_agents_template"
+		"inspect_image", "image_info", "check_image":
+			return "project_inspect_image"
+		"generate_icon", "create_icon", "render_icon", "render_svg", "generate_image", "make_icon":
+			return "project_generate_icon"
 		_:
 			return tool_name.strip_edges()
 
@@ -1009,6 +1060,10 @@ func execute_tool(tool_name: String, args: Dictionary) -> Dictionary:
 				"ok": true,
 				"output": "=== АКТУАЛЬНЫЙ ЭТАЛОННЫЙ ШАБЛОН AGENTS.md ПРИЛОЖЕНИЯ (собран под текущие настройки, НЕ имеет отношения к внешним MCP-серверам) ===\n\n" + get_active_agents_template()
 			}
+		"project_inspect_image":
+			return _tool_inspect_image(args)
+		"project_generate_icon":
+			return _tool_generate_icon(args)
 		_:
 			return {"ok": false, "error": "Неизвестный инструмент проекта: " + t_name}
 
@@ -1233,3 +1288,565 @@ func _tool_search_text(args: Dictionary) -> Dictionary:
 	if hits.is_empty():
 		return {"ok": true, "output": "Совпадений по запросу «%s» не найдено." % query}
 	return {"ok": true, "output": "Найдено совпадений (%d):\n%s" % [hits.size(), "\n".join(hits)]}
+
+# ==============================================================================
+# ГЕНЕРАЦИЯ ИКОНОК И КОМПОЗИТИНГ ИЗОБРАЖЕНИЙ (SVG + PNG-РЕФЕРЕНСЫ + ICO)
+# ==============================================================================
+
+func _resolve_image_source_path(raw_ref: String) -> Dictionary:
+	var clean: String = raw_ref.strip_edges().replace("\\", "/")
+	if clean == "":
+		return {"ok": false, "error": "Пустой путь к изображению."}
+	var low_clean: String = clean.to_lower()
+	var fname_only: String = clean.get_file().to_lower()
+	for ra in reference_attachments:
+		var rp: String = str(ra.get("path", "")).replace("\\", "/")
+		var rn: String = str(ra.get("name", "")).to_lower()
+		if rp != "" and FileAccess.file_exists(rp):
+			if rp.to_lower() == low_clean or rn == low_clean or rn == fname_only or rp.get_file().to_lower() == fname_only:
+				return {"ok": true, "abs_path": rp, "label": str(ra.get("name", rp.get_file())), "is_reference": true}
+	var proj_r: Dictionary = resolve_safe_path(clean, false, false)
+	if bool(proj_r.get("ok", false)):
+		var ap: String = str(proj_r.get("abs_path", ""))
+		if FileAccess.file_exists(ap):
+			return {"ok": true, "abs_path": ap, "label": str(proj_r.get("rel_path", clean)), "is_reference": false}
+		return {"ok": false, "error": "Файл изображения не найден в проекте: " + str(proj_r.get("rel_path", clean))}
+	return {"ok": false, "error": "Изображение «%s» не найдено ни среди файлов проекта, ни среди прикреплённых референсов пользователя." % clean}
+
+static func _load_image_rgba8(abs_path: String, svg_target_px: int = 512) -> Dictionary:
+	var ext: String = abs_path.get_extension().to_lower()
+	var img: Image = Image.new()
+	if ext == "svg":
+		var f: FileAccess = FileAccess.open(abs_path, FileAccess.READ)
+		if f == null:
+			return {"ok": false, "error": "Не удалось открыть SVG: " + abs_path.get_file()}
+		var svg_txt: String = strip_bom_prefix(f.get_as_text())
+		f.close()
+		return _rasterize_svg_rgba8(svg_txt, svg_target_px, svg_target_px)
+	var err: int = img.load(abs_path)
+	if err != OK or img.is_empty():
+		return {"ok": false, "error": "Не удалось декодировать изображение «%s» (код %d)." % [abs_path.get_file(), err]}
+	if img.get_format() != Image.FORMAT_RGBA8:
+		img.convert(Image.FORMAT_RGBA8)
+	return {"ok": true, "image": img}
+
+static func _rasterize_svg_rgba8(svg_text: String, target_w: int, target_h: int) -> Dictionary:
+	var clean_svg: String = svg_text.strip_edges()
+	if clean_svg == "":
+		return {"ok": false, "error": "Пустой SVG."}
+	var probe: Image = Image.new()
+	var perr: int = probe.load_svg_from_string(clean_svg, 1.0)
+	if perr != OK or probe.is_empty():
+		return {"ok": false, "error": "Не удалось разобрать SVG (проверьте корректность XML-тегов и атрибутов viewBox/width/height; код %d)." % perr}
+	var base_max: float = maxf(1.0, float(maxi(probe.get_width(), probe.get_height())))
+	var want_max: float = float(maxi(target_w, target_h))
+	var scale_f: float = clampf(want_max / base_max, 0.25, 16.0)
+	var img: Image = Image.new()
+	if absf(scale_f - 1.0) < 0.02:
+		img = probe
+	else:
+		var rerr: int = img.load_svg_from_string(clean_svg, scale_f)
+		if rerr != OK or img.is_empty():
+			img = probe
+	if img.get_format() != Image.FORMAT_RGBA8:
+		img.convert(Image.FORMAT_RGBA8)
+	if img.get_width() != target_w or img.get_height() != target_h:
+		img.resize(target_w, target_h, Image.INTERPOLATE_LANCZOS)
+	return {"ok": true, "image": img}
+
+static func _parse_color_safe(raw_hex: String, fallback: Color = Color(0, 0, 0, 0)) -> Color:
+	var s: String = raw_hex.strip_edges()
+	if s == "":
+		return fallback
+	if Color.html_is_valid(s):
+		return Color.html(s)
+	return Color.from_string(s, fallback)
+
+static func _alpha_blit(dst: Image, src: Image, pos_x: int, pos_y: int, opacity: float = 1.0, tint: Color = Color(1, 1, 1, 1)) -> void:
+	var dw: int = dst.get_width()
+	var dh: int = dst.get_height()
+	var sw: int = src.get_width()
+	var sh: int = src.get_height()
+	var op: float = clampf(opacity, 0.0, 1.0)
+	var y0: int = maxi(0, -pos_y)
+	var y1: int = mini(sh, dh - pos_y)
+	var x0: int = maxi(0, -pos_x)
+	var x1: int = mini(sw, dw - pos_x)
+	for sy in range(y0, y1):
+		var dy: int = pos_y + sy
+		for sx in range(x0, x1):
+			var sc: Color = src.get_pixel(sx, sy)
+			var sa: float = sc.a * op * tint.a
+			if sa <= 0.001:
+				continue
+			var sr: float = sc.r * tint.r
+			var sg: float = sc.g * tint.g
+			var sb: float = sc.b * tint.b
+			var dx: int = pos_x + sx
+			if sa >= 0.999:
+				dst.set_pixel(dx, dy, Color(sr, sg, sb, 1.0))
+				continue
+			var dc: Color = dst.get_pixel(dx, dy)
+			var da: float = dc.a
+			var out_a: float = sa + da * (1.0 - sa)
+			if out_a <= 0.0001:
+				continue
+			var or_c: float = (sr * sa + dc.r * da * (1.0 - sa)) / out_a
+			var og_c: float = (sg * sa + dc.g * da * (1.0 - sa)) / out_a
+			var ob_c: float = (sb * sa + dc.b * da * (1.0 - sa)) / out_a
+			dst.set_pixel(dx, dy, Color(or_c, og_c, ob_c, out_a))
+
+static func _trim_transparent_margins(img: Image) -> Image:
+	var w: int = img.get_width()
+	var h: int = img.get_height()
+	var min_x: int = w
+	var min_y: int = h
+	var max_x: int = -1
+	var max_y: int = -1
+	for y in range(h):
+		for x in range(w):
+			if img.get_pixel(x, y).a > 0.04:
+				if x < min_x:
+					min_x = x
+				if x > max_x:
+					max_x = x
+				if y < min_y:
+					min_y = y
+				if y > max_y:
+					max_y = y
+	if max_x < min_x or max_y < min_y:
+		return img
+	var rw: int = max_x - min_x + 1
+	var rh: int = max_y - min_y + 1
+	if rw == w and rh == h:
+		return img
+	return img.get_region(Rect2i(min_x, min_y, rw, rh))
+
+static func _remove_bg_color(img: Image, key_col: Color, tol: float, border_flood_only: bool = true) -> Image:
+	var out: Image = img.duplicate()
+	var w: int = out.get_width()
+	var h: int = out.get_height()
+	var t_clamped: float = clampf(tol, 0.02, 0.6)
+	var soft_t: float = t_clamped * 1.45
+	if not border_flood_only:
+		for y in range(h):
+			for x in range(w):
+				var c: Color = out.get_pixel(x, y)
+				var d: float = sqrt(pow(c.r - key_col.r, 2.0) + pow(c.g - key_col.g, 2.0) + pow(c.b - key_col.b, 2.0))
+				if d <= t_clamped:
+					out.set_pixel(x, y, Color(c.r, c.g, c.b, 0.0))
+				elif d < soft_t:
+					var f: float = (d - t_clamped) / maxf(0.001, soft_t - t_clamped)
+					out.set_pixel(x, y, Color(c.r, c.g, c.b, c.a * f))
+		return out
+	# Заливка с краёв (flood-fill), чтобы не пробить дырки внутри объекта
+	var visited: PackedByteArray = PackedByteArray()
+	visited.resize(w * h)
+	var queue: Array[int] = []
+	for x in range(w):
+		queue.append(x)
+		queue.append((h - 1) * w + x)
+	for y in range(1, h - 1):
+		queue.append(y * w)
+		queue.append(y * w + (w - 1))
+	var head: int = 0
+	while head < queue.size():
+		var idx: int = queue[head]
+		head += 1
+		if visited[idx] != 0:
+			continue
+		visited[idx] = 1
+		var x: int = idx % w
+		var y: int = idx / w
+		var c: Color = out.get_pixel(x, y)
+		var d: float = sqrt(pow(c.r - key_col.r, 2.0) + pow(c.g - key_col.g, 2.0) + pow(c.b - key_col.b, 2.0))
+		if d <= soft_t:
+			var new_a: float = 0.0 if d <= t_clamped else (c.a * ((d - t_clamped) / maxf(0.001, soft_t - t_clamped)))
+			out.set_pixel(x, y, Color(c.r, c.g, c.b, new_a))
+			if d <= t_clamped * 1.15:
+				if x > 0 and visited[idx - 1] == 0:
+					queue.append(idx - 1)
+				if x < w - 1 and visited[idx + 1] == 0:
+					queue.append(idx + 1)
+				if y > 0 and visited[idx - w] == 0:
+					queue.append(idx - w)
+				if y < h - 1 and visited[idx + w] == 0:
+					queue.append(idx + w)
+	return out
+
+static func _apply_silhouette_glow(img: Image, glow_col: Color, glow_radius_px: float) -> Image:
+	var w: int = img.get_width()
+	var h: int = img.get_height()
+	var r: float = clampf(glow_radius_px, 2.0, 48.0)
+	var pad: int = int(ceilf(r)) + 2
+	var nw: int = w + pad * 2
+	var nh: int = h + pad * 2
+	var total: int = nw * nh
+	var dist: PackedFloat32Array = PackedFloat32Array()
+	dist.resize(total)
+	var big_d: float = 100000.0
+	for i in range(total):
+		dist[i] = big_d
+	for y in range(h):
+		var row: int = (y + pad) * nw
+		for x in range(w):
+			if img.get_pixel(x, y).a >= 0.40:
+				dist[row + x + pad] = 0.0
+	for y in range(nh):
+		var row: int = y * nw
+		for x in range(nw):
+			var d: float = dist[row + x]
+			if d == 0.0:
+				continue
+			if x > 0:
+				d = minf(d, dist[row + x - 1] + 1.0)
+			if y > 0:
+				var prow: int = (y - 1) * nw
+				d = minf(d, dist[prow + x] + 1.0)
+				if x > 0:
+					d = minf(d, dist[prow + x - 1] + 1.4142)
+				if x < nw - 1:
+					d = minf(d, dist[prow + x + 1] + 1.4142)
+			dist[row + x] = d
+	for y in range(nh - 1, -1, -1):
+		var row: int = y * nw
+		for x in range(nw - 1, -1, -1):
+			var d: float = dist[row + x]
+			if d == 0.0:
+				continue
+			if x < nw - 1:
+				d = minf(d, dist[row + x + 1] + 1.0)
+			if y < nh - 1:
+				var nrow: int = (y + 1) * nw
+				d = minf(d, dist[nrow + x] + 1.0)
+				if x > 0:
+					d = minf(d, dist[nrow + x - 1] + 1.4142)
+				if x < nw - 1:
+					d = minf(d, dist[nrow + x + 1] + 1.4142)
+			dist[row + x] = d
+	var out: Image = Image.create_empty(nw, nh, false, Image.FORMAT_RGBA8)
+	out.fill(Color(0, 0, 0, 0))
+	var stroke_w: float = maxf(1.5, r * 0.25)
+	for y in range(nh):
+		var row: int = y * nw
+		for x in range(nw):
+			var d: float = dist[row + x]
+			if d > 0.0 and d <= r:
+				var ga: float = 0.92 if d <= stroke_w else (pow(clampf(1.0 - (d - stroke_w) / maxf(0.5, r - stroke_w), 0.0, 1.0), 1.6) * 0.85)
+				out.set_pixel(x, y, Color(glow_col.r, glow_col.g, glow_col.b, ga * glow_col.a))
+	_alpha_blit(out, img, pad, pad, 1.0, Color(1, 1, 1, 1))
+	return out
+
+static func _apply_rounded_rect_mask(img: Image, radius_pct: float) -> void:
+	var pct: float = clampf(radius_pct, 0.0, 50.0)
+	if pct <= 0.05:
+		return
+	var w: int = img.get_width()
+	var h: int = img.get_height()
+	var min_dim: float = float(mini(w, h))
+	var rad: float = min_dim * (pct / 100.0)
+	var half_w: float = float(w) * 0.5
+	var half_h: float = float(h) * 0.5
+	var bx: float = half_w - rad
+	var by: float = half_h - rad
+	for y in range(h):
+		var py: float = absf((float(y) + 0.5) - half_h) - by
+		if py <= 0.0:
+			continue
+		for x in range(w):
+			var px: float = absf((float(x) + 0.5) - half_w) - bx
+			if px <= 0.0:
+				continue
+			var d: float = sqrt(px * px + py * py) - rad
+			if d > 0.75:
+				var c0: Color = img.get_pixel(x, y)
+				img.set_pixel(x, y, Color(c0.r, c0.g, c0.b, 0.0))
+			elif d > -0.75:
+				var c1: Color = img.get_pixel(x, y)
+				var aa: float = clampf(0.5 - (d / 1.5), 0.0, 1.0)
+				img.set_pixel(x, y, Color(c1.r, c1.g, c1.b, c1.a * aa))
+
+static func _encode_ico_from_master(master_img: Image, sizes_raw: Array) -> PackedByteArray:
+	var sizes: Array[int] = []
+	for sv in sizes_raw:
+		var s: int = clampi(int(sv), 16, 256)
+		if not (s in sizes):
+			sizes.append(s)
+	if sizes.is_empty():
+		sizes = [16, 24, 32, 48, 64, 128, 256]
+	sizes.sort()
+	var png_blobs: Array[PackedByteArray] = []
+	for s in sizes:
+		var copy_img: Image = master_img.duplicate()
+		if copy_img.get_width() != s or copy_img.get_height() != s:
+			copy_img.resize(s, s, Image.INTERPOLATE_LANCZOS)
+		png_blobs.append(copy_img.save_png_to_buffer())
+	var count: int = sizes.size()
+	var header_len: int = 6 + count * 16
+	var out: PackedByteArray = PackedByteArray()
+	out.resize(header_len)
+	out[0] = 0
+	out[1] = 0
+	out[2] = 1
+	out[3] = 0
+	out[4] = count & 0xFF
+	out[5] = (count >> 8) & 0xFF
+	var data_offset: int = header_len
+	for i in range(count):
+		var s: int = sizes[i]
+		var blob: PackedByteArray = png_blobs[i]
+		var b_len: int = blob.size()
+		var off: int = 6 + i * 16
+		out[off + 0] = 0 if s >= 256 else s
+		out[off + 1] = 0 if s >= 256 else s
+		out[off + 2] = 0
+		out[off + 3] = 0
+		out[off + 4] = 1
+		out[off + 5] = 0
+		out[off + 6] = 32
+		out[off + 7] = 0
+		out[off + 8] = b_len & 0xFF
+		out[off + 9] = (b_len >> 8) & 0xFF
+		out[off + 10] = (b_len >> 16) & 0xFF
+		out[off + 11] = (b_len >> 24) & 0xFF
+		out[off + 12] = data_offset & 0xFF
+		out[off + 13] = (data_offset >> 8) & 0xFF
+		out[off + 14] = (data_offset >> 16) & 0xFF
+		out[off + 15] = (data_offset >> 24) & 0xFF
+		data_offset += b_len
+	for blob in png_blobs:
+		out.append_array(blob)
+	return out
+
+func _save_master_to_output(master_img: Image, raw_path: String, out_w: int, out_h: int, ico_sizes: Array) -> Dictionary:
+	var res: Dictionary = resolve_safe_path(raw_path, false, false)
+	if not bool(res.get("ok", false)):
+		return res
+	var abs_p: String = str(res["abs_path"])
+	var rel_p: String = str(res["rel_path"])
+	var parent_dir: String = abs_p.get_base_dir()
+	if parent_dir != "" and not DirAccess.dir_exists_absolute(parent_dir):
+		var mk_err: int = DirAccess.make_dir_recursive_absolute(parent_dir)
+		if mk_err != OK:
+			return {"ok": false, "error": "Не удалось создать папку для %s (код %d)" % [rel_p, mk_err]}
+	var ext: String = rel_p.get_extension().to_lower()
+	if ext == "ico":
+		var ico_bytes: PackedByteArray = _encode_ico_from_master(master_img, ico_sizes)
+		var f: FileAccess = FileAccess.open(abs_p, FileAccess.WRITE)
+		if f == null:
+			return {"ok": false, "error": "Не удалось записать ICO: " + rel_p}
+		f.store_buffer(ico_bytes)
+		f.close()
+		return {"ok": true, "rel_path": rel_p, "abs_path": abs_p, "bytes": ico_bytes.size(), "desc": "%s (ICO %d байт)" % [rel_p, ico_bytes.size()]}
+	var img_out: Image = master_img.duplicate()
+	if out_w > 0 and out_h > 0 and (img_out.get_width() != out_w or img_out.get_height() != out_h):
+		img_out.resize(out_w, out_h, Image.INTERPOLATE_LANCZOS)
+	var serr: int = ERR_INVALID_DATA
+	if ext == "webp":
+		serr = img_out.save_webp(abs_p, false, 0.95)
+	elif ext == "jpg" or ext == "jpeg":
+		serr = img_out.save_jpg(abs_p, 0.94)
+	else:
+		serr = img_out.save_png(abs_p)
+	if serr != OK:
+		return {"ok": false, "error": "Не удалось сохранить %s (код %d)" % [rel_p, serr]}
+	var fsz: int = 0
+	var rf: FileAccess = FileAccess.open(abs_p, FileAccess.READ)
+	if rf != null:
+		fsz = rf.get_length()
+		rf.close()
+	return {"ok": true, "rel_path": rel_p, "abs_path": abs_p, "bytes": fsz, "desc": "%s (%dx%d, %d байт)" % [rel_p, img_out.get_width(), img_out.get_height(), fsz]}
+
+func _tool_inspect_image(args: Dictionary) -> Dictionary:
+	var raw_p: String = _arg_str(args, ["path", "file", "image", "base_image", "name"], "").strip_edges()
+	var src_r: Dictionary = _resolve_image_source_path(raw_p)
+	if not bool(src_r.get("ok", false)):
+		return src_r
+	var loaded: Dictionary = _load_image_rgba8(str(src_r["abs_path"]), 512)
+	if not bool(loaded.get("ok", false)):
+		return loaded
+	var img: Image = loaded["image"] as Image
+	var w: int = img.get_width()
+	var h: int = img.get_height()
+	var trans_cnt: int = 0
+	var min_x: int = w
+	var min_y: int = h
+	var max_x: int = -1
+	var max_y: int = -1
+	var step: int = maxi(1, mini(w, h) / 128)
+	var sampled: int = 0
+	for y in range(0, h, step):
+		for x in range(0, w, step):
+			sampled += 1
+			var a: float = img.get_pixel(x, y).a
+			if a < 0.95:
+				trans_cnt += 1
+			if a > 0.05:
+				min_x = mini(min_x, x)
+				max_x = maxi(max_x, x)
+				min_y = mini(min_y, y)
+				max_y = maxi(max_y, y)
+	var c_tl: Color = img.get_pixel(0, 0)
+	var c_tr: Color = img.get_pixel(maxi(0, w - 1), 0)
+	var c_bl: Color = img.get_pixel(0, maxi(0, h - 1))
+	var c_br: Color = img.get_pixel(maxi(0, w - 1), maxi(0, h - 1))
+	var trans_pct: float = (100.0 * float(trans_cnt) / maxf(1.0, float(sampled)))
+	var bbox_s: String = "%d,%d..%d,%d" % [min_x, min_y, max_x, max_y] if max_x >= min_x else "пусто"
+	var out_lines: Array[String] = [
+		"Изображение: %s%s" % [str(src_r.get("label", raw_p)), " (прикреплённый референс пользователя)" if bool(src_r.get("is_reference", false)) else ""],
+		"Размеры: %dx%d px" % [w, h],
+		"Прозрачные пиксели: %.1f%% (%s)" % [trans_pct, "есть альфа-канал" if trans_cnt > 0 else "непрозрачный фон — при необходимости используйте base_auto_remove_bg: true"],
+		"Угловые цвета: #%s, #%s, #%s, #%s" % [c_tl.to_html(false), c_tr.to_html(false), c_bl.to_html(false), c_br.to_html(false)],
+		"Область контента (bbox): %s" % bbox_s
+	]
+	return {"ok": true, "output": "\n".join(out_lines)}
+
+func _tool_generate_icon(args: Dictionary) -> Dictionary:
+	var primary_path: String = _arg_str(args, ["path", "output", "output_path", "file"], "").strip_edges()
+	var outputs_v: Variant = args.get("outputs", [])
+	var outputs_arr: Array = outputs_v as Array if outputs_v is Array else []
+	if primary_path == "" and outputs_arr.is_empty():
+		primary_path = "icon.png"
+	var size_i: int = clampi(int(args.get("size", 512)), 16, 2048)
+	var canvas_w: int = clampi(int(args.get("width", size_i)), 16, 2048)
+	var canvas_h: int = clampi(int(args.get("height", size_i)), 16, 2048)
+
+	var svg_main: String = _arg_str(args, ["svg", "background_svg", "svg_code"], "").strip_edges()
+	var overlay_svg: String = _arg_str(args, ["overlay_svg", "foreground_svg"], "").strip_edges()
+	var base_img_ref: String = _arg_str(args, ["base_image", "reference_image", "source_image", "input_image"], "").strip_edges()
+	var bg_hex: String = _arg_str(args, ["bg_color", "background_color"], "").strip_edges()
+	var grad_top_hex: String = _arg_str(args, ["bg_gradient_top", "gradient_top"], "").strip_edges()
+	var grad_bot_hex: String = _arg_str(args, ["bg_gradient_bottom", "gradient_bottom"], "").strip_edges()
+
+	if svg_main == "" and base_img_ref == "" and overlay_svg == "" and bg_hex == "" and grad_top_hex == "":
+		return {"ok": false, "error": "Укажите svg, base_image, overlay_svg или параметры фона (bg_color / bg_gradient_top)."}
+
+	var canvas: Image = Image.create_empty(canvas_w, canvas_h, false, Image.FORMAT_RGBA8)
+	canvas.fill(Color(0, 0, 0, 0))
+
+	# Слой 1A: Градиентный или сплошной фон
+	if grad_top_hex != "" and grad_bot_hex != "":
+		var ct: Color = _parse_color_safe(grad_top_hex, Color("#1e293b"))
+		var cb: Color = _parse_color_safe(grad_bot_hex, Color("#0f172a"))
+		var diag: bool = bool(args.get("bg_gradient_diagonal", false))
+		for y in range(canvas_h):
+			var fy: float = float(y) / maxf(1.0, float(canvas_h - 1))
+			for x in range(canvas_w):
+				var t: float = ((float(x) / maxf(1.0, float(canvas_w - 1))) * 0.45 + fy * 0.55) if diag else fy
+				canvas.set_pixel(x, y, ct.lerp(cb, t))
+	elif bg_hex != "":
+		canvas.fill(_parse_color_safe(bg_hex, Color("#0f172a")))
+
+	# Слой 1B: Основной / фоновый SVG (ThorVG)
+	if svg_main != "":
+		var r_svg: Dictionary = _rasterize_svg_rgba8(svg_main, canvas_w, canvas_h)
+		if not bool(r_svg.get("ok", false)):
+			return r_svg
+		_alpha_blit(canvas, r_svg["image"] as Image, 0, 0, 1.0, Color(1, 1, 1, 1))
+
+	# Слой 2: Пользовательский или проектный PNG-референс (обрезка, удаление фона, трим, свечение, масштаб)
+	if base_img_ref != "":
+		var src_r: Dictionary = _resolve_image_source_path(base_img_ref)
+		if not bool(src_r.get("ok", false)):
+			return src_r
+		var loaded: Dictionary = _load_image_rgba8(str(src_r["abs_path"]), maxi(canvas_w, canvas_h))
+		if not bool(loaded.get("ok", false)):
+			return loaded
+		var base_img: Image = loaded["image"] as Image
+		# Опциональная обрезка части пользовательского PNG (нормализованные 0..1 координаты)
+		var crop_v: Variant = args.get("base_crop", null)
+		if crop_v is Dictionary:
+			var cd: Dictionary = crop_v as Dictionary
+			var cx: int = clampi(int(roundf(float(cd.get("x", 0.0)) * float(base_img.get_width()))), 0, maxi(0, base_img.get_width() - 1))
+			var cy: int = clampi(int(roundf(float(cd.get("y", 0.0)) * float(base_img.get_height()))), 0, maxi(0, base_img.get_height() - 1))
+			var cw_i: int = clampi(int(roundf(float(cd.get("w", 1.0)) * float(base_img.get_width()))), 1, base_img.get_width() - cx)
+			var ch_i: int = clampi(int(roundf(float(cd.get("h", 1.0)) * float(base_img.get_height()))), 1, base_img.get_height() - cy)
+			base_img = base_img.get_region(Rect2i(cx, cy, cw_i, ch_i))
+		var rm_hex: String = _arg_str(args, ["base_remove_bg_color"], "").strip_edges()
+		var bg_tol: float = float(args.get("base_bg_tolerance", 0.14))
+		if bool(args.get("base_auto_remove_bg", false)):
+			var corner_c: Color = base_img.get_pixel(0, 0)
+			base_img = _remove_bg_color(base_img, corner_c, bg_tol, true)
+		elif rm_hex != "":
+			base_img = _remove_bg_color(base_img, _parse_color_safe(rm_hex, Color(1, 1, 1, 1)), bg_tol, true)
+		if bool(args.get("base_auto_trim", true)):
+			base_img = _trim_transparent_margins(base_img)
+		var glow_hex: String = _arg_str(args, ["base_glow_color"], "").strip_edges()
+		if glow_hex != "":
+			var glow_r: float = float(args.get("base_glow_radius", maxf(6.0, float(mini(canvas_w, canvas_h)) * 0.03)))
+			base_img = _apply_silhouette_glow(base_img, _parse_color_safe(glow_hex, Color("#8cff1a")), glow_r)
+		var b_scale: float = clampf(float(args.get("base_scale", 0.80)), 0.05, 1.50)
+		var target_box_w: float = float(canvas_w) * b_scale
+		var target_box_h: float = float(canvas_h) * b_scale
+		var aspect: float = float(base_img.get_width()) / maxf(1.0, float(base_img.get_height()))
+		var fit_w: int = maxi(1, int(roundf(target_box_w)))
+		var fit_h: int = maxi(1, int(roundf(float(fit_w) / maxf(0.01, aspect))))
+		if float(fit_h) > target_box_h:
+			fit_h = maxi(1, int(roundf(target_box_h)))
+			fit_w = maxi(1, int(roundf(float(fit_h) * aspect)))
+		base_img.resize(fit_w, fit_h, Image.INTERPOLATE_LANCZOS)
+		var off_x: int = int(roundf((float(canvas_w - fit_w) * 0.5) + float(args.get("base_offset_x", 0.0)) * float(canvas_w)))
+		var off_y: int = int(roundf((float(canvas_h - fit_h) * 0.5) + float(args.get("base_offset_y", 0.0)) * float(canvas_h)))
+		var b_op: float = clampf(float(args.get("base_opacity", 1.0)), 0.0, 1.0)
+		var b_tint_hex: String = _arg_str(args, ["base_tint"], "").strip_edges()
+		var b_tint: Color = _parse_color_safe(b_tint_hex, Color(1, 1, 1, 1)) if b_tint_hex != "" else Color(1, 1, 1, 1)
+		_alpha_blit(canvas, base_img, off_x, off_y, b_op, b_tint)
+
+	# Слой 3: Поверхностный SVG (рамка, блик, бейдж, текст)
+	if overlay_svg != "":
+		var r_ov: Dictionary = _rasterize_svg_rgba8(overlay_svg, canvas_w, canvas_h)
+		if not bool(r_ov.get("ok", false)):
+			return r_ov
+		_alpha_blit(canvas, r_ov["image"] as Image, 0, 0, 1.0, Color(1, 1, 1, 1))
+
+	# Слой 4: Скруглённая маска (squircle / rounded icon / circle)
+	var cr_pct: float = float(args.get("corner_radius_pct", 0.0))
+	if cr_pct > 0.05:
+		_apply_rounded_rect_mask(canvas, cr_pct)
+
+	var saved_descs: Array[String] = []
+	var first_abs: String = ""
+	var first_rel: String = ""
+
+	# Сохранение исходного SVG, если указано save_svg_path
+	var save_svg_p: String = _arg_str(args, ["save_svg_path"], "").strip_edges()
+	if save_svg_p != "" and (svg_main != "" or overlay_svg != ""):
+		var w_svg_res: Dictionary = _tool_write_file({"path": save_svg_p, "content": svg_main if svg_main != "" else overlay_svg})
+		if bool(w_svg_res.get("ok", false)):
+			saved_descs.append(save_svg_p + " (SVG)")
+
+	var default_ico_sizes: Array = args.get("ico_sizes", [16, 24, 32, 48, 64, 128, 256]) if args.get("ico_sizes", []) is Array else [16, 24, 32, 48, 64, 128, 256]
+	if primary_path != "":
+		var sr: Dictionary = _save_master_to_output(canvas, primary_path, canvas_w, canvas_h, default_ico_sizes)
+		if not bool(sr.get("ok", false)):
+			return sr
+		saved_descs.append(str(sr.get("desc", primary_path)))
+		first_abs = str(sr.get("abs_path", ""))
+		first_rel = str(sr.get("rel_path", ""))
+
+	for ov in outputs_arr:
+		if not (ov is Dictionary):
+			continue
+		var od: Dictionary = ov as Dictionary
+		var op: String = _arg_str(od, ["path", "file"], "").strip_edges()
+		if op == "":
+			continue
+		var osz: int = clampi(int(od.get("size", 0)), 0, 2048)
+		var ow: int = clampi(int(od.get("width", osz)), 0, 2048)
+		var oh: int = clampi(int(od.get("height", osz)), 0, 2048)
+		var o_icos: Array = od.get("sizes", default_ico_sizes) if od.get("sizes", []) is Array else default_ico_sizes
+		var sr2: Dictionary = _save_master_to_output(canvas, op, ow, oh, o_icos)
+		if not bool(sr2.get("ok", false)):
+			return sr2
+		saved_descs.append(str(sr2.get("desc", op)))
+		if first_abs == "":
+			first_abs = str(sr2.get("abs_path", ""))
+			first_rel = str(sr2.get("rel_path", ""))
+
+	var out_msg: String = "✓ Сгенерированы иконки/изображения (%d):\n- %s" % [saved_descs.size(), "\n- ".join(saved_descs)]
+	return {
+		"ok": true,
+		"output": out_msg,
+		"file_path": first_abs,
+		"rel_path": first_rel
+	}

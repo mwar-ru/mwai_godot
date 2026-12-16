@@ -614,6 +614,18 @@ func _hook_text_edit(te: TextEdit) -> void:
 	_hooked_scrollbars[iid] = true
 	sb.value_changed.connect(_on_scrollbar_value_changed.bind(te))
 
+func _hook_rich_text_label(rtl: RichTextLabel) -> void:
+	if rtl == null or not is_instance_valid(rtl):
+		return
+	var sb: VScrollBar = rtl.get_v_scroll_bar()
+	if sb == null:
+		return
+	var iid: int = sb.get_instance_id()
+	if _hooked_scrollbars.has(iid):
+		return
+	_hooked_scrollbars[iid] = true
+	sb.value_changed.connect(_on_scrollbar_value_changed.bind(rtl))
+
 func _get_target_v_scrollbar(target: Control) -> VScrollBar:
 	if target == null or not is_instance_valid(target):
 		return null
@@ -621,6 +633,10 @@ func _get_target_v_scrollbar(target: Control) -> VScrollBar:
 		return (target as ScrollContainer).get_v_scroll_bar()
 	if target is TextEdit:
 		return (target as TextEdit).get_v_scroll_bar()
+	if target is RichTextLabel:
+		var rtl: RichTextLabel = target as RichTextLabel
+		if rtl.scroll_active and not rtl.fit_content:
+			return rtl.get_v_scroll_bar()
 	return null
 
 func _get_target_scroll_ratio(target: Control) -> float:
@@ -644,6 +660,8 @@ func _set_target_scroll_ratio(target: Control, ratio: float) -> void:
 		(target as ScrollContainer).scroll_vertical = int(roundf(r_clamped * max_v))
 	elif target is TextEdit:
 		(target as TextEdit).scroll_vertical = r_clamped * max_v
+	elif target is RichTextLabel:
+		sb.value = r_clamped * max_v
 
 func _on_scrollbar_value_changed(_val: float, target: Control) -> void:
 	if target == null or not is_instance_valid(target) or not _is_scrollable(target):
@@ -744,6 +762,11 @@ func stop_mmb_scroll() -> void:
 	if _mmb_indicator != null:
 		_mmb_indicator.visible = false
 
+func cancel_inertia() -> void:
+	_inertia_target = null
+	_touch_velocity_y = 0.0
+	_cancel_nav_scroll_tween()
+
 func _is_scrollable(target: Control) -> bool:
 	if target == null or not is_instance_valid(target) or not target.is_visible_in_tree():
 		return false
@@ -836,6 +859,11 @@ func _find_scroll_under_pos(node: Node, pos: Vector2) -> Control:
 		if te.is_visible_in_tree() and te.get_global_rect().has_point(pos) and _is_scrollable(te):
 			_hook_text_edit(te)
 			return te
+	if node is RichTextLabel:
+		var rtl: RichTextLabel = node as RichTextLabel
+		if rtl.scroll_active and not rtl.fit_content and rtl.is_visible_in_tree() and rtl.get_global_rect().has_point(pos) and _is_scrollable(rtl):
+			_hook_rich_text_label(rtl)
+			return rtl
 	if node is ScrollContainer:
 		var sc: ScrollContainer = node as ScrollContainer
 		if sc == ui.get("messages_scroll", null) and _is_point_over_feed_overlay(pos):
@@ -859,6 +887,8 @@ func _apply_scroll_delta(target: Control, dy_px: float) -> void:
 		var te: TextEdit = target as TextEdit
 		var lh: float = maxf(14.0, float(te.get_line_height()))
 		te.scroll_vertical = clampf(te.scroll_vertical + (dy_px / lh), 0.0, max_v)
+	elif target is RichTextLabel:
+		sb.value = clampf(sb.value + dy_px, 0.0, max_v)
 	_show_thumb_for(target)
 
 func _input(event: InputEvent) -> void:

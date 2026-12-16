@@ -483,6 +483,44 @@ func _escape_raw_newlines_in_json_strings(s: String) -> String:
 			out.append(ch)
 	return "".join(out)
 
+func _repair_invalid_json_escapes(s: String) -> String:
+	var out: PackedStringArray = PackedStringArray()
+	var in_str: bool = false
+	var n: int = s.length()
+	var i: int = 0
+	while i < n:
+		var ch: String = s.substr(i, 1)
+		if in_str:
+			if ch == "\\":
+				if i + 1 < n:
+					var nxt: String = s.substr(i + 1, 1)
+					if nxt in ["\"", "\\", "/", "b", "f", "n", "r", "t", "u"]:
+						out.append(ch)
+						out.append(nxt)
+						i += 2
+						continue
+					else:
+						# Автопочинка невалидных escape-последовательностей вроде \. \d \s C:\Users
+						out.append("\\\\")
+						out.append(nxt)
+						i += 2
+						continue
+				else:
+					out.append("\\\\")
+					i += 1
+					continue
+			elif ch == "\"":
+				in_str = false
+				out.append(ch)
+			else:
+				out.append(ch)
+		else:
+			if ch == "\"":
+				in_str = true
+			out.append(ch)
+		i += 1
+	return "".join(out)
+
 func _try_parse_call_json_variant(raw_json: String) -> Variant:
 	var s: String = raw_json.strip_edges()
 	if s == "":
@@ -494,6 +532,21 @@ func _try_parse_call_json_variant(raw_json: String) -> Variant:
 			s = s.substr(nl_idx + 1).strip_edges()
 		if s.ends_with("```"):
 			s = s.substr(0, s.length() - 3).strip_edges()
+	# Снимаем гибридные обёртки вида <function=mcp_call> <{...} </>
+	if not s.begins_with("{") and not s.begins_with("["):
+		var first_b: int = s.find("{")
+		var first_a: int = s.find("[")
+		var start_j: int = -1
+		if first_b != -1 and (first_a == -1 or first_b < first_a):
+			start_j = first_b
+		elif first_a != -1:
+			start_j = first_a
+		if start_j > 0:
+			s = s.substr(start_j).strip_edges()
+			var close_ch_j: String = "}" if s.begins_with("{") else "]"
+			var last_j: int = s.rfind(close_ch_j)
+			if last_j > 0:
+				s = s.substr(0, last_j + 1).strip_edges()
 	var parsed: Variant = JSON.parse_string(s)
 	if parsed != null:
 		return parsed
@@ -510,6 +563,13 @@ func _try_parse_call_json_variant(raw_json: String) -> Variant:
 		if parsed != null:
 			return parsed
 		fixed = fixed_nl
+	# Чиним невалидные JSON escape-последовательности (\. \d в регулярках, C:\Users в путях)
+	var fixed_esc: String = _repair_invalid_json_escapes(fixed)
+	if fixed_esc != fixed:
+		parsed = JSON.parse_string(fixed_esc)
+		if parsed != null:
+			return parsed
+		fixed = fixed_esc
 	# Если внутри одного блока несколько JSON-объектов подряд (по строкам)
 	var multi: Array = []
 	var pos: int = 0
@@ -644,14 +704,24 @@ func extract_mcp_calls(text: String) -> Array[Dictionary]:
 		if raw_json != "":
 			_append_parsed_call_json(raw_json, kind, calls)
 	var rest: String = re_fence.sub(text, "", true)
-	# 2) XML <mcp_call>...</mcp_call>, <api_call>...</api_call>, <tool_call>...</tool_call>
-	var re_xml: RegEx = RegEx.create_from_string("(?is)<(mcp_call|api_call|tool_call)(?:\\s[^>]*)?>([\\s\\S]*?)</\\1>")
+	# 2) XML <mcp_call>...</mcp_call>, <tool_call>...</tool_call>, и гибриды Qwen (<tool_call>...<function=...>...</invoke>)
+	var re_xml: RegEx = RegEx.create_from_string("(?is)<(mcp_call|api_call|tool_call)(?:\\s[^>]*)?>([\\s\\S]*?)</(?:mcp_call|api_call|tool_call|invoke|function)>")
 	for mx in re_xml.search_all(rest):
 		var kind_x: String = mx.get_string(1).to_lower()
 		var raw_x: String = mx.get_string(2).strip_edges()
 		if raw_x != "":
 			_append_parsed_call_json(raw_x, kind_x, calls)
 	rest = re_xml.sub(rest, "", true)
+	# 2б) Незакрытый тег <mcp_call>/<tool_call> в самом конце ответа с JSON внутри
+	var re_unclosed: RegEx = RegEx.create_from_string("(?is)<(mcp_call|api_call|tool_call)(?:\\s[^>]*)?>([\\s\\S]+)$")
+	var mu: RegExMatch = re_unclosed.search(rest)
+	if mu != null:
+		var raw_u: String = mu.get_string(2).strip_edges()
+		if raw_u.contains("{") and raw_u.contains("}"):
+			var before_cnt: int = calls.size()
+			_append_parsed_call_json(raw_u, mu.get_string(1).to_lower(), calls)
+			if calls.size() > before_cnt:
+				rest = rest.substr(0, mu.get_start(0))
 	# 3) Unfenced fallback (mcp_call { ... })
 	var unfenced: Array[Dictionary] = _find_unfenced_call_ranges(rest)
 	for r in unfenced:
@@ -661,8 +731,10 @@ func extract_mcp_calls(text: String) -> Array[Dictionary]:
 func strip_mcp_call_blocks(text: String) -> String:
 	var re_fence: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60[ \\t]*(?:mcp_call|api_call|tool_call)\\b[^\\n]*\\n[\\s\\S]*?\\x60\\x60\\x60")
 	var cleaned: String = re_fence.sub(text, "", true)
-	var re_xml: RegEx = RegEx.create_from_string("(?is)<(mcp_call|api_call|tool_call)(?:\\s[^>]*)?>[\\s\\S]*?</\\1>")
+	var re_xml: RegEx = RegEx.create_from_string("(?is)<(mcp_call|api_call|tool_call)(?:\\s[^>]*)?>[\\s\\S]*?</(?:mcp_call|api_call|tool_call|invoke|function)>")
 	cleaned = re_xml.sub(cleaned, "", true)
+	var re_unclosed: RegEx = RegEx.create_from_string("(?is)<(mcp_call|api_call|tool_call)(?:\\s[^>]*)?>[\\s\\S]*\\{[\\s\\S]*\\}[\\s\\S]*$")
+	cleaned = re_unclosed.sub(cleaned, "", true)
 	var ranges: Array[Dictionary] = _find_unfenced_call_ranges(cleaned)
 	for i in range(ranges.size() - 1, -1, -1):
 		var r: Dictionary = ranges[i]
