@@ -74,7 +74,7 @@ const BUILTIN_COMMANDS: Array = [
 		"aliases": ["reasoning"],
 		"icon": "🧠",
 		"category": "Режим",
-		"description": "Включить режим с размышлениями модели",
+		"description": "Включить размышления или задать уровень (/think low|medium|high|off)",
 		"takes_args": false,
 		"allow_while_generating": true,
 	},

@@ -2,6 +2,17 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.7.7]
+### Added
+- **Multi-Level Reasoning Effort Selector (Online Providers & Local `llama-swap` / `llama.cpp` / `Ollama`)** (`scripts/api_client.gd`, `scripts/main.gd`, `scripts/ui/status_controls_popup.gd`, `scripts/slash_command_manager.gd`, `scripts/ui/vendors_modal.gd`):
+  - Added full `reasoning_effort` support (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`) mapped natively to OpenAI Chat & Responses (`reasoning_effort` / `reasoning.effort`), Azure OpenAI, OpenRouter (`reasoning.effort`), F5AI, Google Gemini 2.5/3 (`thinkingBudget` / `thinkingLevel`), Anthropic Claude (`thinking.budget_tokens`), Ollama (`think`), and `llama-swap`/`llama.cpp` (`reasoning_effort` + `chat_template_kwargs.enable_thinking`).
+  - Extracted `reasoning_effort` defaults and optional `reasoning_efforts` arrays from `meta` / `meta.llamaswap` / `metadata` even when `reasoning_mode: "always"`, keeping the Thinking button unlocked to switch effort depth with per-model persistence (`user://model_reasoning_efforts.json`), a floating dropdown selector, badge indicator, and `/think <level>` command support.
+- **Visual CI Artifact Inspection (`ci_fetch_artifact_images`)** (`scripts/git_github_manager.gd`, `scripts/mcp_agent_controller.gd`):
+  - Added `ci_fetch_artifact_images` with 302-safe redirect downloading (stripping `Authorization`), Desktop `curl` fallback, and `ZIPReader` image extraction for GitHub Actions and GitLab CI artifacts.
+  - Wired `McpAgentController` to attach extracted CI screenshots as multimodal images via `FileAttachmentManager.inspect_file()` into the next agent turn (with automatic compaction of older tool attachments) so Vision models can inspect CI screenshots and fix UI issues directly.
+- **Hub-and-Subpages Settings Drawer Redesign** (`scripts/settings_drawer.gd`, `scripts/main.gd`):
+  - Replaced the overloaded tabbed/long-scroll settings view with a compact zero-scroll **Hub** screen showing 7 live-status section rows (**Model & Context**, **Search, MCP & Commands**, **Projects & Git**, **Appearance & Display**, **Sounds & Notifications**, **Session & Sandbox**, **Updates**), each opening a dedicated subpage with `← Back` navigation integrated with `Esc` and Android Back.
+
 ## [0.7.6]
 ### Fixed
 - **TLS Handshake Failures (`HTTPRequest result=5, status=0`) in Git/CI API & Web Search** (`scripts/git_github_manager.gd`, `scripts/web_search_manager.gd`):

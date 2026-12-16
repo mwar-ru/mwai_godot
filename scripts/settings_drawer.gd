@@ -40,7 +40,7 @@ var slash_manager: SlashCommandManager = null
 var project_manager: ProjectModeManager = null
 var git_manager: GitGithubManager = null
 var web_search_manager: WebSearchManager = null
-var _active_tab: String = "ai" # "ai" | "appearance" | "projects_git" | "system"
+var _current_page: String = "hub" # "hub" | "model_context" | "search_tools" | "projects_git" | "appearance" | "sounds" | "session" | "updates"
 var _web_search_key_visible: bool = false
 var _web_search_status: String = ""
 var _git_section_expanded: bool = true
@@ -237,6 +237,129 @@ func _make_compact_notes_preview(raw_notes: String) -> String:
 		joined = joined.substr(0, 167) + "…"
 	return joined
 
+func _get_page_title(page_id: String) -> String:
+	match page_id:
+		"model_context":
+			return "🤖 Модель и контекст"
+		"search_tools":
+			return "🌐 Поиск, MCP и команды"
+		"projects_git":
+			return "🔀 Проекты и Git"
+		"appearance":
+			return "🎨 Оформление и экран"
+		"sounds":
+			return "🔔 Звуки и уведомления"
+		"session":
+			return "💾 Сессия и песочница"
+		"updates":
+			return "🚀 Обновления"
+		_:
+			return "⚙️ Настройки"
+
+func navigate_to_page(page_id: String) -> void:
+	if _current_page == page_id:
+		return
+	_current_page = page_id
+	build_ui()
+	call_deferred("_position_drawer", false)
+	if _drawer_scroll != null and is_instance_valid(_drawer_scroll):
+		_drawer_scroll.scroll_vertical = 0
+
+func handle_back_request() -> bool:
+	if not is_open:
+		return false
+	if _current_page != "hub":
+		navigate_to_page("hub")
+		return true
+	close()
+	return true
+
+func _make_hub_row(parent: VBoxContainer, icon_txt: String, title_txt: String, subtitle_txt: String, page_id: String, highlight: bool = false) -> void:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var wrap: MarginContainer = MarginContainer.new()
+	wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wrap.add_theme_constant_override("margin_left", 0)
+	wrap.add_theme_constant_override("margin_right", 0)
+	wrap.add_theme_constant_override("margin_top", 0)
+	wrap.add_theme_constant_override("margin_bottom", 0)
+
+	var row_btn: Button = Button.new()
+	row_btn.text = ""
+	row_btn.focus_mode = Control.FOCUS_NONE
+	row_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row_btn.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	row_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	var bg_col: Color = pal["accent_soft"] if highlight else pal["bg_subtle"]
+	var bd_col: Color = pal["accent"] if highlight else pal["border"]
+	var sb_n: StyleBoxFlat = CommonStyle.make_flat_stylebox(bg_col, bd_col, 1, 10, 0, 0)
+	var sb_h: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_hover"], pal["accent"] if highlight else pal["border"], 1, 10, 0, 0)
+	var sb_p: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["accent_soft"], pal["accent"], 1, 10, 0, 0)
+	row_btn.add_theme_stylebox_override("normal", sb_n)
+	row_btn.add_theme_stylebox_override("hover", sb_h)
+	row_btn.add_theme_stylebox_override("pressed", sb_p)
+	row_btn.pressed.connect(func(): navigate_to_page(page_id))
+	wrap.add_child(row_btn)
+
+	var pad: MarginContainer = MarginContainer.new()
+	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pad.add_theme_constant_override("margin_left", 11)
+	pad.add_theme_constant_override("margin_right", 10)
+	pad.add_theme_constant_override("margin_top", 8)
+	pad.add_theme_constant_override("margin_bottom", 8)
+	wrap.add_child(pad)
+
+	var hb: HBoxContainer = HBoxContainer.new()
+	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hb.add_theme_constant_override("separation", 10)
+	pad.add_child(hb)
+
+	var ic: Label = Label.new()
+	ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ic.text = icon_txt
+	ic.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	ic.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ic.custom_minimum_size = Vector2(24, 0)
+	ic.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(2, 16))
+	hb.add_child(ic)
+
+	var txt_vb: VBoxContainer = VBoxContainer.new()
+	txt_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	txt_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	txt_vb.add_theme_constant_override("separation", 1)
+	hb.add_child(txt_vb)
+
+	var t_lbl: Label = Label.new()
+	t_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	t_lbl.text = title_txt
+	t_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	t_lbl.clip_text = true
+	t_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	t_lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(0, 14))
+	t_lbl.add_theme_color_override("font_color", pal["text"])
+	txt_vb.add_child(t_lbl)
+
+	var s_lbl: Label = Label.new()
+	s_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	s_lbl.text = subtitle_txt
+	s_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	s_lbl.clip_text = true
+	s_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	s_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+	s_lbl.add_theme_color_override("font_color", pal["accent"] if highlight else pal["text_muted"])
+	txt_vb.add_child(s_lbl)
+
+	var chev: Label = Label.new()
+	chev.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chev.text = "›"
+	chev.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	chev.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(4, 18))
+	chev.add_theme_color_override("font_color", pal["accent"] if highlight else pal["text_muted"])
+	hb.add_child(chev)
+
+	parent.add_child(wrap)
+
 func build_ui() -> void:
 	_dirty_rebuild = false
 	_last_built_update_sig = _compute_update_ui_sig()
@@ -278,28 +401,42 @@ func build_ui() -> void:
 	outer_vbox.add_theme_constant_override("separation", 8)
 	add_child(outer_vbox)
 
-	# Шапка панели настроек
+	# Шапка панели настроек (Хаб или Подраздел с кнопкой «← Назад»)
 	var hdr_row: HBoxContainer = HBoxContainer.new()
 	hdr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr_row.add_theme_constant_override("separation", 8)
 	outer_vbox.add_child(hdr_row)
 
+	if _current_page != "hub":
+		var back_btn: Button = Button.new()
+		back_btn.text = "← Назад"
+		back_btn.tooltip_text = "Вернуться к разделам настроек (Esc)"
+		back_btn.focus_mode = Control.FOCUS_NONE
+		back_btn.custom_minimum_size = Vector2(0, 32)
+		back_btn.add_theme_font_size_override("font_size", small_f)
+		CommonStyle.apply_accent_button_style(back_btn, false, 8, 10, 2)
+		back_btn.pressed.connect(func(): navigate_to_page("hub"))
+		hdr_row.add_child(back_btn)
+
 	var hdr_title: Label = Label.new()
-	hdr_title.text = "⚙️ Настройки"
+	hdr_title.text = _get_page_title(_current_page)
 	hdr_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr_title.clip_text = true
+	hdr_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	hdr_title.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(1, 15))
 	hdr_title.add_theme_color_override("font_color", pal["text"])
 	hdr_row.add_child(hdr_title)
 
-	var ver_badge: PanelContainer = PanelContainer.new()
-	ver_badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	ver_badge.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 7, 8, 2))
-	var ver_badge_lbl: Label = Label.new()
-	ver_badge_lbl.text = "v" + ver_str
-	ver_badge_lbl.add_theme_font_size_override("font_size", small_f)
-	ver_badge_lbl.add_theme_color_override("font_color", pal["text_muted"])
-	ver_badge.add_child(ver_badge_lbl)
-	hdr_row.add_child(ver_badge)
+	if _current_page == "hub":
+		var ver_badge: PanelContainer = PanelContainer.new()
+		ver_badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		ver_badge.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 7, 8, 2))
+		var ver_badge_lbl: Label = Label.new()
+		ver_badge_lbl.text = "v" + ver_str
+		ver_badge_lbl.add_theme_font_size_override("font_size", small_f)
+		ver_badge_lbl.add_theme_color_override("font_color", pal["text_muted"])
+		ver_badge.add_child(ver_badge_lbl)
+		hdr_row.add_child(ver_badge)
 
 	var close_btn: Button = Button.new()
 	close_btn.text = "✕"
@@ -314,53 +451,6 @@ func build_ui() -> void:
 	close_btn.pressed.connect(close)
 	hdr_row.add_child(close_btn)
 
-	# Вкладки настроек (фиксированы сверху над прокруткой)
-	var tabs_panel: PanelContainer = PanelContainer.new()
-	tabs_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	tabs_panel.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 10, 4, 4))
-	outer_vbox.add_child(tabs_panel)
-
-	var tabs_row: HBoxContainer = HBoxContainer.new()
-	tabs_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	tabs_row.add_theme_constant_override("separation", 4)
-	tabs_panel.add_child(tabs_row)
-
-	var tab_defs: Array = [
-		{"id": "ai", "label": "🤖 ИИ", "tip": "Провайдеры, модели, веб-поиск, MCP и лимиты агента"},
-		{"id": "appearance", "label": "🎨 Вид", "tip": "Тема, фон, масштаб, шрифты и звуки"},
-		{"id": "projects_git", "label": "🔀 Git", "tip": "Контексты проектов, Git и хостинг (GitHub / Gitea / GitLab)"},
-		{"id": "system", "label": "⚙️ Система", "tip": "Экспорт/импорт чата, песочница и обновления"},
-	]
-	for td in tab_defs:
-		var tid: String = str(td["id"])
-		var t_btn: Button = Button.new()
-		t_btn.text = str(td["label"])
-		t_btn.tooltip_text = str(td["tip"])
-		t_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		t_btn.custom_minimum_size = Vector2(0, 32)
-		t_btn.add_theme_font_size_override("font_size", small_f)
-		var is_sel_tab: bool = (_active_tab == tid)
-		if is_sel_tab:
-			CommonStyle.apply_accent_button_style(t_btn, true, 7, 4, 4)
-		else:
-			var tb_n: StyleBoxFlat = CommonStyle.make_flat_stylebox(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 0, 7, 4, 4)
-			var tb_h: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_hover"], Color(0, 0, 0, 0), 0, 7, 4, 4)
-			t_btn.add_theme_stylebox_override("normal", tb_n)
-			t_btn.add_theme_stylebox_override("hover", tb_h)
-			t_btn.add_theme_stylebox_override("pressed", tb_h)
-			t_btn.add_theme_color_override("font_color", pal["text_muted"])
-			t_btn.add_theme_color_override("font_hover_color", pal["text"])
-			t_btn.add_theme_color_override("font_pressed_color", pal["text"])
-		t_btn.pressed.connect(func():
-			if _active_tab != tid:
-				_active_tab = tid
-				build_ui()
-				call_deferred("_position_drawer", false)
-				if _drawer_scroll != null and is_instance_valid(_drawer_scroll):
-					_drawer_scroll.scroll_vertical = 0
-		)
-		tabs_row.add_child(t_btn)
-
 	_drawer_scroll = ScrollContainer.new()
 	_drawer_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_drawer_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -372,13 +462,68 @@ func build_ui() -> void:
 
 	var root_vbox: VBoxContainer = VBoxContainer.new()
 	root_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	root_vbox.add_theme_constant_override("separation", 10)
+	root_vbox.add_theme_constant_override("separation", 6 if _current_page == "hub" else 10)
 	_drawer_scroll.add_child(root_vbox)
 	_drawer_content = root_vbox
 
-	if _active_tab == "ai":
-		# ===== 1. ИИ И ИНСТРУМЕНТЫ =====
-		var sec_ai: VBoxContainer = _make_section_card(root_vbox, "🤖 ИИ и инструменты")
+	if _current_page == "hub":
+		# ===== ГЛАВНОЕ МЕНЮ НАСТРОЕК (ХАБ) =====
+		var active_v_h: Dictionary = vendor_manager.find_vendor_by_url(api.base_url)
+		var active_name_h: String = str(active_v_h.get("name", api.base_url)) if not active_v_h.is_empty() else api.base_url
+		var steps_sub: String = "∞" if agent_max_steps <= 0 else str(agent_max_steps)
+		var model_sub: String = "%s · %s · шаги: %s" % [active_name_h, api.model_name, steps_sub]
+		_make_hub_row(root_vbox, "🤖", "Модель и контекст", model_sub, "model_context")
+
+		var mcp_counts_h: Dictionary = _get_mcp_status_counts()
+		var mcp_conn_h: int = int(mcp_counts_h["connected"])
+		var mcp_conf_h: int = int(mcp_counts_h["configured"])
+		var mcp_sub_h: String = ("%d актив." % mcp_conn_h) if mcp_conn_h > 0 else (("0/%d" % mcp_conf_h) if mcp_conf_h > 0 else "нет")
+		var ws_prov_h: String = web_search_manager.search_provider if web_search_manager != null else "auto"
+		var ws_lbl_h: String = "Авто" if ws_prov_h == "auto" else ws_prov_h.capitalize()
+		var cmd_cnt_h: int = slash_manager.custom_commands.size() if (slash_manager != null and SlashCommandManager.is_desktop_shell_supported()) else 0
+		var tools_sub: String = "Поиск: %s · MCP: %s · /команд: %d" % [ws_lbl_h, mcp_sub_h, cmd_cnt_h]
+		_make_hub_row(root_vbox, "🌐", "Поиск, MCP и команды", tools_sub, "search_tools")
+
+		var git_prov_h: String = git_manager.get_provider_label() if git_manager != null else "GitHub"
+		var git_st_h: String = "выкл"
+		if git_manager != null and git_manager.enabled:
+			git_st_h = "подключён" if git_manager.get_provider_token().strip_edges() != "" else "локальный"
+		var git_sub: String = "%s (%s) · папки проектов" % [git_prov_h, git_st_h]
+		_make_hub_row(root_vbox, "🔀", "Проекты и Git", git_sub, "projects_git")
+
+		var theme_lbl_h: String = "Авто"
+		if ThemeManager.current_mode == ThemeManager.ThemeMode.LIGHT:
+			theme_lbl_h = "Светлая"
+		elif ThemeManager.current_mode == ThemeManager.ThemeMode.DARK:
+			theme_lbl_h = "Тёмная"
+		var sc_pct_h: int = int(round((ThemeManager.ui_scale_portrait if is_port else ThemeManager.ui_scale_landscape) * 100.0))
+		var cfs_h: int = ThemeManager.get_code_font_size()
+		var look_sub: String = "%s · масштаб %d%% · код %dpx" % [theme_lbl_h, sc_pct_h, cfs_h]
+		_make_hub_row(root_vbox, "🎨", "Оформление и экран", look_sub, "appearance")
+
+		var snd_sub: String = "Звуковые сигналы и уведомления"
+		if sound_manager != null:
+			var sm_lbl: String = "В фоне"
+			if sound_manager.mode == SoundManager.MODE_OFF:
+				sm_lbl = "Без звука"
+			elif sound_manager.mode == SoundManager.MODE_ALWAYS:
+				sm_lbl = "Всегда"
+			snd_sub = "%s · громкость %d%%" % [sm_lbl, sound_manager.volume_percent]
+		_make_hub_row(root_vbox, "🔔", "Звуки и уведомления", snd_sub, "sounds")
+
+		var sess_sub: String = "Экспорт, импорт и очистка чата" + (" · песочница" if has_last_sandbox_state else "")
+		_make_hub_row(root_vbox, "💾", "Сессия и песочница", sess_sub, "session")
+
+		var upd_node_h: Node = get_node_or_null("/root/UpdateManager")
+		var has_upd_h: bool = bool(upd_node_h.get("has_update")) if upd_node_h != null else false
+		var lat_v_h: String = str(upd_node_h.get("latest_version")) if upd_node_h != null else ""
+		var auto_u_h: bool = bool(upd_node_h.get("auto_check_updates")) if upd_node_h != null else true
+		var upd_sub: String = ("Доступно обновление v%s!" % lat_v_h) if (has_upd_h and lat_v_h != "") else ("Установлена v%s · автопроверка %s" % [ver_str, "вкл" if auto_u_h else "выкл"])
+		_make_hub_row(root_vbox, "🚀", "Обновления", upd_sub, "updates", has_upd_h)
+
+	elif _current_page == "model_context":
+		# ===== 1. МОДЕЛЬ И КОНТЕКСТ =====
+		var sec_ai: VBoxContainer = _make_section_card(root_vbox, "🤖 Модель и контекст")
 		var active_v: Dictionary = vendor_manager.find_vendor_by_url(api.base_url)
 		var active_name: String = str(active_v.get("name", api.base_url)) if not active_v.is_empty() else api.base_url
 		var info_box: PanelContainer = PanelContainer.new()
@@ -394,7 +539,7 @@ func build_ui() -> void:
 		_info_lbl = info_lbl
 
 		var ai_grid: GridContainer = GridContainer.new()
-		ai_grid.columns = 2 if is_port else 3
+		ai_grid.columns = 2
 		ai_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		ai_grid.add_theme_constant_override("h_separation", 8)
 		ai_grid.add_theme_constant_override("v_separation", 8)
@@ -413,28 +558,6 @@ func build_ui() -> void:
 		)
 		ai_grid.add_child(vendors_open_btn)
 
-		var mcp_counts: Dictionary = _get_mcp_status_counts()
-		var mcp_conf: int = int(mcp_counts["configured"])
-		var mcp_conn: int = int(mcp_counts["connected"])
-		var mcp_open_btn: Button = Button.new()
-		if mcp_conn > 0:
-			mcp_open_btn.text = "🟢 MCP (%d)" % mcp_conn
-		elif mcp_conf > 0:
-			mcp_open_btn.text = "🔴 MCP (0/%d)" % mcp_conf
-		else:
-			mcp_open_btn.text = "🧩 MCP"
-		mcp_open_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		mcp_open_btn.custom_minimum_size = Vector2(0, 36)
-		mcp_open_btn.clip_text = true
-		mcp_open_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		mcp_open_btn.tooltip_text = "Подключение MCP-сервисов, Custom REST API и инструкций для ИИ"
-		CommonStyle.apply_accent_button_style(mcp_open_btn, mcp_conn > 0, 8, 10, 4)
-		mcp_open_btn.pressed.connect(func():
-			close()
-			open_mcp_requested.emit()
-		)
-		ai_grid.add_child(mcp_open_btn)
-
 		var compress_btn: Button = Button.new()
 		compress_btn.text = "🗜️ Сжать контекст"
 		compress_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -450,21 +573,6 @@ func build_ui() -> void:
 		)
 		_compress_btn = compress_btn
 		ai_grid.add_child(compress_btn)
-
-		var slash_open_btn: Button = Button.new()
-		var custom_cnt: int = slash_manager.custom_commands.size() if (slash_manager != null and SlashCommandManager.is_desktop_shell_supported()) else 0
-		slash_open_btn.text = "⌨️ Команды (%d)" % custom_cnt if custom_cnt > 0 else "⌨️ Команды /"
-		slash_open_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		slash_open_btn.custom_minimum_size = Vector2(0, 36)
-		slash_open_btn.clip_text = true
-		slash_open_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		slash_open_btn.tooltip_text = "Встроенные команды / и пользовательские shell-команды (ПК)"
-		CommonStyle.apply_accent_button_style(slash_open_btn, custom_cnt > 0, 8, 10, 4)
-		slash_open_btn.pressed.connect(func():
-			close()
-			open_slash_commands_requested.emit()
-		)
-		ai_grid.add_child(slash_open_btn)
 
 		var timeout_row: HBoxContainer = HBoxContainer.new()
 		timeout_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -696,6 +804,53 @@ func build_ui() -> void:
 			sec_ai.add_child(ac_val_row)
 			sec_ai.add_child(ac_hint)
 
+	elif _current_page == "search_tools":
+		# ===== 2. ПОИСК, MCP И КОМАНДЫ =====
+		var sec_tools: VBoxContainer = _make_section_card(root_vbox, "🧩 Инструменты и команды")
+		var tools_grid: GridContainer = GridContainer.new()
+		tools_grid.columns = 2
+		tools_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tools_grid.add_theme_constant_override("h_separation", 8)
+		tools_grid.add_theme_constant_override("v_separation", 8)
+		sec_tools.add_child(tools_grid)
+
+		var mcp_counts: Dictionary = _get_mcp_status_counts()
+		var mcp_conf: int = int(mcp_counts["configured"])
+		var mcp_conn: int = int(mcp_counts["connected"])
+		var mcp_open_btn: Button = Button.new()
+		if mcp_conn > 0:
+			mcp_open_btn.text = "🟢 MCP (%d)" % mcp_conn
+		elif mcp_conf > 0:
+			mcp_open_btn.text = "🔴 MCP (0/%d)" % mcp_conf
+		else:
+			mcp_open_btn.text = "🧩 MCP"
+		mcp_open_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		mcp_open_btn.custom_minimum_size = Vector2(0, 36)
+		mcp_open_btn.clip_text = true
+		mcp_open_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		mcp_open_btn.tooltip_text = "Подключение MCP-сервисов, Custom REST API и инструкций для ИИ"
+		CommonStyle.apply_accent_button_style(mcp_open_btn, mcp_conn > 0, 8, 10, 4)
+		mcp_open_btn.pressed.connect(func():
+			close()
+			open_mcp_requested.emit()
+		)
+		tools_grid.add_child(mcp_open_btn)
+
+		var slash_open_btn: Button = Button.new()
+		var custom_cnt: int = slash_manager.custom_commands.size() if (slash_manager != null and SlashCommandManager.is_desktop_shell_supported()) else 0
+		slash_open_btn.text = "⌨️ Команды (%d)" % custom_cnt if custom_cnt > 0 else "⌨️ Команды /"
+		slash_open_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		slash_open_btn.custom_minimum_size = Vector2(0, 36)
+		slash_open_btn.clip_text = true
+		slash_open_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		slash_open_btn.tooltip_text = "Встроенные команды / и пользовательские shell-команды (ПК)"
+		CommonStyle.apply_accent_button_style(slash_open_btn, custom_cnt > 0, 8, 10, 4)
+		slash_open_btn.pressed.connect(func():
+			close()
+			open_slash_commands_requested.emit()
+		)
+		tools_grid.add_child(slash_open_btn)
+
 		if web_search_manager != null:
 			var sec_ws: VBoxContainer = _make_section_card(root_vbox, "🌐 Поисковик для Веб-поиска")
 			var ws_hint: Label = Label.new()
@@ -796,7 +951,7 @@ func build_ui() -> void:
 				ws_st.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 				ws_st.add_theme_color_override("font_color", pal["text_muted"])
 				sec_ws.add_child(ws_st)
-	elif _active_tab == "appearance":
+	elif _current_page == "appearance":
 		# ===== 2. ОФОРМЛЕНИЕ И ОБОИ =====
 		var sec_look: VBoxContainer = _make_section_card(root_vbox, "🎨 Тема и фоновый узор")
 		var theme_row: HBoxContainer = HBoxContainer.new()
@@ -1070,7 +1225,8 @@ func build_ui() -> void:
 		)
 		sec_scale.add_child(inset_cur_btn)
 
-		# ===== 4. ЗВУКИ И УВЕДОМЛЕНИЯ =====
+	elif _current_page == "sounds":
+		# ===== 5. ЗВУКИ И УВЕДОМЛЕНИЯ =====
 		if sound_manager != null:
 			var sec_snd: VBoxContainer = _make_section_card(root_vbox, "🔔 Звуки и уведомления")
 			var mode_row: HBoxContainer = HBoxContainer.new()
@@ -1302,7 +1458,7 @@ func build_ui() -> void:
 						)
 						s_bot.add_child(rst_btn)
 
-	elif _active_tab == "projects_git":
+	elif _current_page == "projects_git":
 		if project_manager != null:
 			var sec_proj: VBoxContainer = _make_section_card(root_vbox, "📁 Контексты проектов")
 			var proj_hint: Label = Label.new()
@@ -1743,8 +1899,8 @@ func build_ui() -> void:
 					g_st_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 					g_st_lbl.add_theme_color_override("font_color", pal["text"])
 					sec_git.add_child(g_st_lbl)
-	else:
-		# ===== 5. СЕССИЯ И ПЕСОЧНИЦА =====
+	elif _current_page == "session":
+		# ===== 6. СЕССИЯ И ПЕСОЧНИЦА =====
 		var sec_sess: VBoxContainer = _make_section_card(root_vbox, "💾 Сессия и песочница")
 		var sess_row: HBoxContainer = HBoxContainer.new()
 		sess_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1821,8 +1977,8 @@ func build_ui() -> void:
 			)
 			sec_sess.add_child(sb_btn)
 
-		# ===== 4б. КОНТЕКСТЫ ПРОЕКТОВ =====
-		# ===== 5. ОБНОВЛЕНИЯ ПРИЛОЖЕНИЯ =====
+	elif _current_page == "updates":
+		# ===== 7. ОБНОВЛЕНИЯ ПРИЛОЖЕНИЯ =====
 		var sec_upd: VBoxContainer = _make_section_card(root_vbox, "🚀 Обновления приложения")
 		var upd_top_row: HBoxContainer = HBoxContainer.new()
 		upd_top_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2036,7 +2192,7 @@ func _position_drawer(animate: bool = false) -> void:
 	var target_h: float = avail_h
 	if _drawer_content != null and is_instance_valid(_drawer_content):
 		_drawer_content.reset_size()
-		var content_h: float = _drawer_content.get_combined_minimum_size().y + 116.0
+		var content_h: float = _drawer_content.get_combined_minimum_size().y + 78.0
 		if content_h > 100.0:
 			target_h = minf(avail_h, content_h)
 	anchor_left = 0.0
@@ -2054,6 +2210,9 @@ func close() -> void:
 		visible = false
 		return
 	is_open = false
+	if _current_page != "hub":
+		_current_page = "hub"
+		_dirty_rebuild = true
 	CommonStyle.animate_popup_close(self, func():
 		if not is_open:
 			visible = false
@@ -2181,10 +2340,11 @@ func _open_git_root_picker() -> void:
 func _input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	if _sound_file_dialog != null and is_instance_valid(_sound_file_dialog) and _sound_file_dialog.visible:
-		return
+	for dlg in [_sound_file_dialog, _proj_ctx_dir_dialog, _git_dir_dialog, _git_root_dialog]:
+		if dlg != null and is_instance_valid(dlg) and dlg.visible:
+			return
 	if event is InputEventKey and event.pressed and (event as InputEventKey).keycode == KEY_ESCAPE:
-		close()
+		handle_back_request()
 		get_viewport().set_input_as_handled()
 		return
 	if CommonStyle.is_press_event(event):

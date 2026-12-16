@@ -292,10 +292,13 @@ func sync_state(state: Dictionary) -> void:
 	var fast_mode: bool = bool(state.get("fast_mode", false))
 	var cap_locked: bool = bool(state.get("reasoning_locked", false))
 	var cap_tip: String = str(state.get("reasoning_tooltip", ""))
+	var has_efforts: bool = bool(state.get("reasoning_has_efforts", false))
+	var eff_lbl: String = str(state.get("reasoning_effort_label", ""))
 	if _btn_fast != null:
 		_btn_fast.disabled = cap_locked or is_gen
-		var lock_sfx: String = " (зафиксирован)" if cap_locked else ""
-		_btn_fast.text = ("Быстрый режим" + lock_sfx) if fast_mode else ("С размышлениями" + lock_sfx)
+		var lock_sfx: String = " (зафиксирован)" if cap_locked else (" ▾" if has_efforts else "")
+		var eff_sfx: String = (" · " + eff_lbl) if (not fast_mode and eff_lbl != "") else ""
+		_btn_fast.text = ("Быстрый режим" + lock_sfx) if fast_mode else ("С размышлениями" + eff_sfx + lock_sfx)
 		_btn_fast.tooltip_text = cap_tip
 		var fast_ic: String = ("bolt_lock" if fast_mode else "brain_lock") if cap_locked else ("bolt" if fast_mode else "brain")
 		_style_colored_btn(_btn_fast, fast_ic, accent, not fast_mode)

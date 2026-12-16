@@ -29,6 +29,7 @@ const GIT_GITHUB_TOOLS: Array = [
 	"github_actions_status",
 	"github_actions_wait",
 	"github_actions_logs",
+	"ci_fetch_artifact_images",
 	"project_run_command",
 ]
 
@@ -108,6 +109,8 @@ static func normalize_git_tool_name(tool_name: String) -> String:
 			return "github_actions_wait"
 		"actions_logs", "ci_logs", "job_logs", "workflow_logs", "pipeline_logs":
 			return "github_actions_logs"
+		"github_actions_artifacts", "ci_artifacts", "ci_screenshots", "fetch_ci_screenshots", "actions_screenshots":
+			return "ci_fetch_artifact_images"
 		"run_command", "run_cmd", "exec_command":
 			return "project_run_command"
 		_:
@@ -992,6 +995,7 @@ func build_agent_system_prompt(project_dir: String, compact: bool = false) -> St
 		"12. github_actions_status (алиас: ci_status) {\"repo\": \"\", \"limit\": 5, \"run_id\": 0} — мгновенный статус последних сборок CI (%s)." % prov_lbl,
 		"13. github_actions_wait (алиас: ci_wait) {\"repo\": \"\", \"run_id\": 0, \"branch\": \"\", \"timeout_sec\": 300} — ДОЖДАТЬСЯ завершения сборки CI после push! Если сборка упадёт — инструмент сам вернёт хвост лога упавшего job'а.",
 		"14. github_actions_logs (алиас: ci_logs) {\"repo\": \"\", \"job_id\": 123456, \"tail_lines\": 180} — прочитать лог конкретного job'а CI.",
+		"15. ci_fetch_artifact_images (алиас: ci_screenshots) {\"repo\": \"\", \"run_id\": 0, \"artifact_name\": \"\", \"max_images\": 4} — скачать PNG/JPG/WebP скриншоты из артефакта сборки CI (GitHub Actions / GitLab CI) и прикрепить их прямо в визуальный контекст для проверки вёрстки и UI.",
 	]
 	if allow_local_commands:
 		lines.append("15. project_run_command {\"command\": \"...\", \"timeout_sec\": 60} — (опционально) выполнить команду сборки/теста внутри папки проекта.")
@@ -1040,6 +1044,8 @@ func execute_tool_async(tree: SceneTree, project_dir: String, tool_name: String,
 			return await _tool_ci_wait(tree, norm_proj, args, status_cb, is_canceled_cb)
 		"github_actions_logs":
 			return await _tool_ci_logs(tree, norm_proj, args)
+		"ci_fetch_artifact_images":
+			return await _tool_ci_fetch_artifact_images(tree, norm_proj, args)
 		"project_run_command":
 			return await _tool_project_run_command(tree, norm_proj, args)
 		_:
@@ -1907,3 +1913,236 @@ func _tool_project_run_command(tree: SceneTree, project_dir: String, args: Dicti
 	var ec: int = int(state["exit_code"])
 	var summary: String = "Exit code: %d\n%s" % [ec, clean_out if not clean_out.is_empty() else "(пустой вывод)"]
 	return {"ok": ec == 0, "text": summary, "error": "" if ec == 0 else summary}
+
+
+func _http_download_bytes_async(tree: SceneTree, url: String, send_auth: bool = true, max_redirects: int = 5, prov_override: String = "") -> Dictionary:
+	if tree == null or tree.root == null:
+		return {"ok": false, "status": 0, "bytes": PackedByteArray(), "error": "SceneTree недоступен."}
+	var prov: String = prov_override if not prov_override.is_empty() else get_active_provider()
+	var current_url: String = url
+	var use_auth: bool = send_auth
+	var last_headers: PackedStringArray = PackedStringArray()
+	for _hop in range(max_redirects + 1):
+		var req_headers: PackedStringArray = _provider_api_headers(prov, use_auth, false)
+		last_headers = req_headers
+		var http: HTTPRequest = HTTPRequest.new()
+		http.timeout = 45.0
+		http.max_redirects = 0
+		http.use_threads = false
+		http.set_tls_options(TLSOptions.client())
+		tree.root.add_child(http)
+		var err: int = http.request(current_url, req_headers, HTTPClient.METHOD_GET)
+		if err != OK:
+			http.queue_free()
+			break
+		var res: Array = await http.request_completed
+		http.queue_free()
+		var r_code: int = int(res[0])
+		var status: int = int(res[1])
+		var resp_h: PackedStringArray = res[2] if res[2] is PackedStringArray else PackedByteArray()
+		var raw_b: PackedByteArray = res[3] if res[3] is PackedByteArray else PackedByteArray()
+		if r_code != HTTPRequest.RESULT_SUCCESS:
+			break
+		if status in [301, 302, 303, 307, 308]:
+			var loc: String = _find_header_value(resp_h, "Location")
+			if loc.is_empty():
+				return {"ok": false, "status": status, "bytes": PackedByteArray(), "error": "Пустой редирект Location."}
+			current_url = loc
+			use_auth = false # Never leak PAT/Bearer token to Azure Blob / S3 signed artifact URLs
+			continue
+		if status >= 200 and status < 300:
+			return {"ok": true, "status": status, "bytes": raw_b, "error": ""}
+		return {"ok": false, "status": status, "bytes": raw_b, "error": "HTTP %d при скачивании артефакта." % status}
+
+	# Desktop curl fallback (handles TLS result=5 and signed 302 redirects cleanly)
+	if is_desktop_supported():
+		_temp_seq += 1
+		var uid: String = "%d_%d_%d" % [OS.get_process_id(), Time.get_ticks_msec(), _temp_seq]
+		var tmp_dir: String = OS.get_user_data_dir()
+		var cfg_p: String = tmp_dir.path_join("_mwai_dl_cfg_%s.txt" % uid)
+		var out_p: String = tmp_dir.path_join("_mwai_dl_bin_%s.zip" % uid)
+		var cfg_l: PackedStringArray = PackedStringArray([
+			"url = \"%s\"" % _curl_escape_cfg_val(current_url),
+			"request = \"GET\"",
+		])
+		for h in last_headers:
+			var hs: String = str(h).strip_edges()
+			if not hs.is_empty():
+				cfg_l.append("header = \"%s\"" % _curl_escape_cfg_val(hs))
+		var cf: FileAccess = FileAccess.open(cfg_p, FileAccess.WRITE)
+		if cf != null:
+			cf.store_string("\n".join(cfg_l) + "\n")
+			cf.close()
+			var curl_exe: String = "curl.exe" if OS.get_name() == "Windows" else "curl"
+			var c_args: PackedStringArray = PackedStringArray(["-sS", "-f", "-L", "--max-time", "45", "-o", out_p, "-K", cfg_p])
+			var st: Dictionary = {"done": false, "ec": -1}
+			var th: Thread = Thread.new()
+			if th.start(func() -> void:
+				var out_a: Array = []
+				st["ec"] = OS.execute(curl_exe, c_args, out_a, true, false)
+				st["done"] = true
+			) == OK:
+				var t0: int = Time.get_ticks_msec()
+				while not bool(st["done"]):
+					await tree.process_frame
+					if Time.get_ticks_msec() - t0 > 48000:
+						break
+				if bool(st["done"]):
+					th.wait_to_finish()
+			DirAccess.remove_absolute(cfg_p)
+			var dl_bytes: PackedByteArray = FileAccess.get_file_as_bytes(out_p) if FileAccess.file_exists(out_p) else PackedByteArray()
+			if FileAccess.file_exists(out_p):
+				DirAccess.remove_absolute(out_p)
+			if int(st.get("ec", -1)) == 0 and not dl_bytes.is_empty():
+				return {"ok": true, "status": 200, "bytes": dl_bytes, "error": ""}
+	return {"ok": false, "status": 0, "bytes": PackedByteArray(), "error": "Не удалось скачать бинарный артефакт CI."}
+
+
+func _tool_ci_fetch_artifact_images(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
+	var prov: String = get_active_provider()
+	if prov == PROVIDER_GENERIC:
+		return {"ok": false, "error": "Провайдер «Только Git» не поддерживает загрузку CI-артефактов."}
+	if prov == PROVIDER_GITEA:
+		return {"ok": false, "error": "Загрузка бинарных артефактов CI пока поддерживается для GitHub Actions и GitLab CI."}
+	var owner_repo: String = await _resolve_owner_repo_async(tree, project_dir, str(args.get("repo", "")))
+	if owner_repo.is_empty():
+		return {"ok": false, "error": "Не удалось определить owner/repo для загрузки CI-артефактов."}
+	var want_name: String = str(args.get("artifact_name", args.get("name", ""))).strip_edges().to_lower()
+	var run_id: int = int(args.get("run_id", args.get("pipeline_id", 0)))
+	var max_imgs: int = clampi(int(args.get("max_images", 4)), 1, 8)
+
+	var zip_bytes: PackedByteArray = PackedByteArray()
+	var chosen_art_name: String = ""
+	var available_names: Array[String] = []
+
+	if prov == PROVIDER_GITHUB:
+		if run_id <= 0:
+			var runs_r: Dictionary = await _http_request_async(tree, "https://api.github.com/repos/%s/actions/runs?per_page=5" % owner_repo)
+			if not bool(runs_r.get("ok", false)):
+				return {"ok": false, "error": "Ошибка получения списка прогонов GitHub Actions: " + str(runs_r.get("error", ""))}
+			var rp: Variant = JSON.parse_string(str(runs_r.get("body", "")))
+			if rp is Dictionary:
+				var wr_v: Variant = (rp as Dictionary).get("workflow_runs", [])
+				if wr_v is Array and not (wr_v as Array).is_empty() and (wr_v as Array)[0] is Dictionary:
+					run_id = int(((wr_v as Array)[0] as Dictionary).get("id", 0))
+		if run_id <= 0:
+			return {"ok": false, "error": "Не найден запуск GitHub Actions (workflow run) для %s." % owner_repo}
+		var arts_r: Dictionary = await _http_request_async(tree, "https://api.github.com/repos/%s/actions/runs/%d/artifacts?per_page=30" % [owner_repo, run_id])
+		if not bool(arts_r.get("ok", false)):
+			return {"ok": false, "error": "Ошибка получения списка артефактов run #%d: %s" % [run_id, str(arts_r.get("error", ""))]}
+		var ap: Variant = JSON.parse_string(str(arts_r.get("body", "")))
+		var arts_arr: Array = []
+		if ap is Dictionary and (ap as Dictionary).get("artifacts", []) is Array:
+			arts_arr = (ap as Dictionary)["artifacts"] as Array
+		if arts_arr.is_empty():
+			return {"ok": false, "error": "У запуска #%d нет артефактов. Добавьте шаг actions/upload-artifact со скриншотами PNG в workflow." % run_id}
+		var chosen_art: Dictionary = {}
+		var fallback_art: Dictionary = {}
+		for a_var in arts_arr:
+			if not (a_var is Dictionary):
+				continue
+			var ad: Dictionary = a_var as Dictionary
+			if bool(ad.get("expired", false)):
+				continue
+			var an: String = str(ad.get("name", ""))
+			available_names.append("%s (%d KB)" % [an, int(int(ad.get("size_in_bytes", 0)) / 1024)])
+			var an_low: String = an.to_lower()
+			if fallback_art.is_empty():
+				fallback_art = ad
+			if not want_name.is_empty():
+				if want_name in an_low:
+					chosen_art = ad
+					break
+			elif chosen_art.is_empty() and ("screenshot" in an_low or "visual" in an_low or "preview" in an_low or "image" in an_low or "ui" in an_low or "render" in an_low):
+				chosen_art = ad
+		if chosen_art.is_empty():
+			chosen_art = fallback_art
+		if chosen_art.is_empty():
+			return {"ok": false, "error": "Все артефакты запуска #%d просрочены или недоступны." % run_id}
+		chosen_art_name = str(chosen_art.get("name", "artifact"))
+		var dl_url: String = str(chosen_art.get("archive_download_url", ""))
+		if dl_url.is_empty():
+			return {"ok": false, "error": "У артефакта «%s» отсутствует archive_download_url." % chosen_art_name}
+		var dl_r: Dictionary = await _http_download_bytes_async(tree, dl_url, true, 5, PROVIDER_GITHUB)
+		if not bool(dl_r.get("ok", false)):
+			return {"ok": false, "error": "Ошибка скачивания артефакта «%s»: %s" % [chosen_art_name, str(dl_r.get("error", ""))]}
+		zip_bytes = dl_r.get("bytes", PackedByteArray()) as PackedByteArray
+	elif prov == PROVIDER_GITLAB:
+		var gl_base: String = get_active_base_url().trim_suffix("/")
+		var enc_proj: String = owner_repo.uri_encode()
+		var job_id: int = int(args.get("job_id", 0))
+		if job_id <= 0:
+			var jr: Dictionary = await _http_request_async(tree, "%s/api/v4/projects/%s/jobs?per_page=10" % [gl_base, enc_proj])
+			if not bool(jr.get("ok", false)):
+				return {"ok": false, "error": "Ошибка получения jobs GitLab CI: " + str(jr.get("error", ""))}
+			var jp: Variant = JSON.parse_string(str(jr.get("body", "")))
+			if jp is Array:
+				for jv in (jp as Array):
+					if jv is Dictionary and (jv as Dictionary).get("artifacts_file", null) is Dictionary:
+						var jd: Dictionary = jv as Dictionary
+						var jn: String = str(jd.get("name", ""))
+						available_names.append(jn)
+						if want_name.is_empty() or want_name in jn.to_lower():
+							job_id = int(jd.get("id", 0))
+							chosen_art_name = jn
+							break
+		if job_id <= 0:
+			return {"ok": false, "error": "В последних GitLab CI jobs не найдено артефактов."}
+		var gl_dl: Dictionary = await _http_download_bytes_async(tree, "%s/api/v4/projects/%s/jobs/%d/artifacts" % [gl_base, enc_proj, job_id], true, 5, PROVIDER_GITLAB)
+		if not bool(gl_dl.get("ok", false)):
+			return {"ok": false, "error": "Ошибка скачивания артефакта GitLab job #%d: %s" % [job_id, str(gl_dl.get("error", ""))]}
+		zip_bytes = gl_dl.get("bytes", PackedByteArray()) as PackedByteArray
+		run_id = job_id
+
+	if zip_bytes.is_empty():
+		return {"ok": false, "error": "Скачанный ZIP-артефакт «%s» пуст." % chosen_art_name}
+
+	var cache_dir: String = OS.get_user_data_dir().path_join("ci_artifacts_cache").path_join("run_%d" % run_id)
+	DirAccess.make_dir_recursive_absolute(cache_dir)
+	var tmp_zip: String = cache_dir.path_join("_artifact.zip")
+	var zf: FileAccess = FileAccess.open(tmp_zip, FileAccess.WRITE)
+	if zf == null:
+		return {"ok": false, "error": "Не удалось сохранить временный ZIP-артефакт на диск."}
+	zf.store_buffer(zip_bytes)
+	zf.close()
+
+	var zr: ZIPReader = ZIPReader.new()
+	var zerr: int = zr.open(tmp_zip)
+	if zerr != OK:
+		DirAccess.remove_absolute(tmp_zip)
+		return {"ok": false, "error": "Артефакт «%s» не является корректным ZIP-архивом (код %d)." % [chosen_art_name, zerr]}
+	var z_files: PackedStringArray = zr.get_files()
+	var img_paths: Array[String] = []
+	var img_summaries: Array[String] = []
+	for rel_f in z_files:
+		if img_paths.size() >= max_imgs:
+			break
+		var low_f: String = rel_f.to_lower()
+		if low_f.ends_with("/") or not (low_f.ends_with(".png") or low_f.ends_with(".jpg") or low_f.ends_with(".jpeg") or low_f.ends_with(".webp")):
+			continue
+		var ib: PackedByteArray = zr.read_file(rel_f)
+		if ib.is_empty():
+			continue
+		var safe_name: String = "%02d_%s" % [img_paths.size() + 1, rel_f.get_file().replace(" ", "_")]
+		var out_img_p: String = cache_dir.path_join(safe_name)
+		var wf: FileAccess = FileAccess.open(out_img_p, FileAccess.WRITE)
+		if wf == null:
+			continue
+		wf.store_buffer(ib)
+		wf.close()
+		var dim_s: String = ""
+		var im: Image = Image.new()
+		if im.load(out_img_p) == OK:
+			dim_s = " (%dx%d)" % [im.get_width(), im.get_height()]
+		img_paths.append(out_img_p)
+		img_summaries.append("- %s%s -> %s" % [rel_f, dim_s, out_img_p])
+	zr.close()
+	DirAccess.remove_absolute(tmp_zip)
+
+	if img_paths.is_empty():
+		return {
+			"ok": false,
+			"error": "В артефакте «%s» (run #%d) не найдено изображений PNG/JPG/WebP. Файлы внутри: %s. Доступные артефакты: %s" % [chosen_art_name, run_id, ", ".join(Array(z_files).slice(0, 12)), ", ".join(available_names)],
+		}
+	var out_text: String = "Скачаны скриншоты из CI-артефакта «%s» (run #%d, всего %d шт.):\n%s\n\nИзображения прикреплены к следующему шагу — визуально проанализируй UI/вёрстку и исправь найденные дефекты." % [chosen_art_name, run_id, img_paths.size(), "\n".join(img_summaries)]
+	return {"ok": true, "text": out_text, "image_paths": img_paths}

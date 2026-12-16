@@ -9,6 +9,7 @@ var auth_type: String = "auto"
 var auth_token: String = ""
 var model_name: String = "qwen2.5:latest"
 var fast_mode: bool = true
+var reasoning_effort: String = "" # "" = model default | "none" | "minimal" | "low" | "medium" | "high" | "xhigh"
 var request_timeout_sec: float = 0.0
 
 const CONNECTION_TIMEOUT_SEC: float = 15.0
@@ -176,36 +177,60 @@ static func infer_reasoning_from_model_info(p_model: String, meta_dict: Dictiona
 			meta_sources.append(m_top["llamaswap"] as Dictionary)
 	if meta_dict.has("metadata") and meta_dict["metadata"] is Dictionary:
 		meta_sources.append(meta_dict["metadata"] as Dictionary)
+	var meta_default_effort: String = ""
+	var meta_efforts: Array[String] = []
+	for ms_d in meta_sources:
+		if meta_default_effort == "" and ms_d.has("reasoning_effort"):
+			var de_s: String = normalize_effort_name(str(ms_d["reasoning_effort"]))
+			if de_s != "" and de_s != "none":
+				meta_default_effort = de_s
+		if meta_efforts.is_empty():
+			for ek in ["reasoning_efforts", "supported_reasoning_efforts", "effort_levels"]:
+				if ms_d.has(ek) and ms_d[ek] is Array:
+					for ev in (ms_d[ek] as Array):
+						var ne: String = normalize_effort_name(str(ev))
+						if ne != "" and ne != "none" and not meta_efforts.has(ne):
+							meta_efforts.append(ne)
+					if not meta_efforts.is_empty():
+						break
+	if meta_efforts.is_empty() and meta_default_effort != "":
+		meta_efforts = ["low", "medium", "high"]
+		if not meta_efforts.has(meta_default_effort):
+			if meta_default_effort == "minimal":
+				meta_efforts.insert(0, "minimal")
+			else:
+				meta_efforts.append(meta_default_effort)
+
 	for ms_d in meta_sources:
 		if ms_d.has("supports_thinking") and not bool(ms_d["supports_thinking"]):
-			return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: supports_thinking = false"}
+			return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: supports_thinking = false", "default_effort": "", "efforts": []}
 		if ms_d.has("reasoning"):
 			var rv: Variant = ms_d["reasoning"]
 			if rv is bool:
 				if not (rv as bool):
-					return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: reasoning = false"}
+					return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: reasoning = false", "default_effort": "", "efforts": []}
 			else:
 				var rs: String = str(rv).strip_edges().to_lower()
 				if rs in ["none", "off", "false", "disabled", "no", "0"]:
-					return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: reasoning = " + rs}
+					return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: reasoning = " + rs, "default_effort": "", "efforts": []}
 				elif rs in ["always", "only", "required", "forced", "on_only"]:
-					return {"mode": REASONING_ONLY, "source": "metadata", "reason": "Метаданные провайдера: reasoning = " + rs}
+					return {"mode": REASONING_ONLY, "source": "metadata", "reason": "Метаданные провайдера: reasoning = " + rs, "default_effort": meta_default_effort, "efforts": meta_efforts}
 				elif rs in ["hybrid", "optional", "auto", "toggle"]:
-					return {"mode": REASONING_HYBRID, "source": "metadata", "reason": "Метаданные провайдера: гибридный режим"}
+					return {"mode": REASONING_HYBRID, "source": "metadata", "reason": "Метаданные провайдера: гибридный режим", "default_effort": meta_default_effort, "efforts": meta_efforts}
 		if ms_d.has("reasoning_mode"):
 			var rms: String = str(ms_d["reasoning_mode"]).strip_edges().to_lower()
 			if rms in ["none", "off", "false", "disabled", "no_thinking", "no_thinking_only"]:
-				return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: reasoning_mode = " + rms}
+				return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: reasoning_mode = " + rms, "default_effort": "", "efforts": []}
 			elif rms in ["always", "only", "required", "forced", "thinking_only"]:
-				return {"mode": REASONING_ONLY, "source": "metadata", "reason": "Метаданные провайдера: reasoning_mode = " + rms}
-			elif rms in ["hybrid", "optional", "auto"]:
-				return {"mode": REASONING_HYBRID, "source": "metadata", "reason": "Метаданные провайдера: гибридный режим"}
+				return {"mode": REASONING_ONLY, "source": "metadata", "reason": "Метаданные провайдера: reasoning_mode = " + rms, "default_effort": meta_default_effort, "efforts": meta_efforts}
+			elif rms in ["hybrid", "optional", "auto", "toggle"]:
+				return {"mode": REASONING_HYBRID, "source": "metadata", "reason": "Метаданные провайдера: гибридный режим", "default_effort": meta_default_effort, "efforts": meta_efforts}
 		if ms_d.has("reasoning_effort"):
 			var ref_s: String = str(ms_d["reasoning_effort"]).strip_edges().to_lower()
 			if ref_s in ["none", "off", "0", "disabled"]:
-				return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: reasoning_effort = " + ref_s}
-			elif ref_s in ["minimal", "low", "medium", "high", "xhigh"]:
-				return {"mode": REASONING_ONLY, "source": "metadata", "reason": "Метаданные провайдера: reasoning_effort = " + ref_s}
+				return {"mode": REASONING_NONE, "source": "metadata", "reason": "Метаданные провайдера: reasoning_effort = " + ref_s, "default_effort": "", "efforts": []}
+			elif ref_s in ["minimal", "low", "medium", "high", "xhigh", "max"]:
+				return {"mode": REASONING_ONLY, "source": "metadata", "reason": "Метаданные провайдера: reasoning_effort = " + ref_s, "default_effort": meta_default_effort, "efforts": meta_efforts}
 	# 1) Ollama /api/show capabilities
 	if meta_dict.has("capabilities") and meta_dict["capabilities"] is Array:
 		var caps: Array = meta_dict["capabilities"] as Array
@@ -256,7 +281,45 @@ static func infer_reasoning_from_model_info(p_model: String, meta_dict: Dictiona
 		return {"mode": REASONING_NONE, "source": "heuristic", "reason": "Классическая модель без режима размышлений (%s)" % p_model}
 	return {"mode": REASONING_HYBRID, "source": "heuristic", "reason": ""}
 
-func record_model_reasoning_capability(p_url: String, p_model: String, cap_mode: String, source: String, reason: String = "", save_now: bool = true) -> void:
+static func normalize_effort_name(raw_eff: String) -> String:
+	var s: String = raw_eff.strip_edges().to_lower()
+	match s:
+		"none", "off", "fast", "disabled", "0", "false":
+			return "none"
+		"minimal", "min":
+			return "minimal"
+		"low", "l":
+			return "low"
+		"medium", "med", "m", "normal", "default":
+			return "medium"
+		"high", "h":
+			return "high"
+		"xhigh", "max", "maximum", "xh", "extra_high":
+			return "xhigh"
+		_:
+			return ""
+
+static func format_reasoning_effort_short(eff: String) -> String:
+	match normalize_effort_name(eff):
+		"none": return "⚡"
+		"minimal": return "Min"
+		"low": return "L"
+		"medium": return "M"
+		"high": return "H"
+		"xhigh": return "Max"
+		_: return ""
+
+static func format_reasoning_effort_ru(eff: String) -> String:
+	match normalize_effort_name(eff):
+		"none": return "Без размышлений"
+		"minimal": return "Минимум (Minimal)"
+		"low": return "Низкий (Low)"
+		"medium": return "Средний (Medium)"
+		"high": return "Высокий (High)"
+		"xhigh": return "Максимум (xHigh)"
+		_: return "По умолчанию"
+
+func record_model_reasoning_capability(p_url: String, p_model: String, cap_mode: String, source: String, reason: String = "", save_now: bool = true, default_effort: String = "", efforts: Array = []) -> void:
 	if p_model.strip_edges() == "":
 		return
 	_load_reasoning_cache()
@@ -264,16 +327,120 @@ func record_model_reasoning_capability(p_url: String, p_model: String, cap_mode:
 	var prev: Dictionary = _model_reasoning_cache.get(key, {}) if (_model_reasoning_cache.get(key, {}) is Dictionary) else {}
 	var prev_src: String = str(prev.get("source", ""))
 	var prev_mode: String = str(prev.get("mode", ""))
+	var prev_de: String = str(prev.get("default_effort", ""))
+	var prev_ef: Array = prev.get("efforts", []) if (prev.get("efforts", []) is Array) else []
 	if prev_src == "manual" and source != "manual":
 		return
 	if not prev.is_empty() and _reasoning_source_priority(source) < _reasoning_source_priority(prev_src):
 		return
-	var changed: bool = (prev_mode != cap_mode) or (prev_src != source)
-	_model_reasoning_cache[key] = {"mode": cap_mode, "source": source, "reason": reason}
+	var norm_de: String = normalize_effort_name(default_effort)
+	if norm_de == "" or norm_de == "none":
+		norm_de = prev_de
+	var norm_ef: Array = []
+	for ev in efforts:
+		var ne: String = normalize_effort_name(str(ev))
+		if ne != "" and ne != "none" and not norm_ef.has(ne):
+			norm_ef.append(ne)
+	if norm_ef.is_empty() and not prev_ef.is_empty() and cap_mode != REASONING_NONE:
+		norm_ef = prev_ef.duplicate()
+	if cap_mode == REASONING_NONE:
+		norm_de = ""
+		norm_ef = []
+	var changed: bool = (prev_mode != cap_mode) or (prev_src != source) or (prev_de != norm_de) or (str(prev_ef) != str(norm_ef))
+	_model_reasoning_cache[key] = {"mode": cap_mode, "source": source, "reason": reason, "default_effort": norm_de, "efforts": norm_ef}
 	if save_now and changed:
 		_save_reasoning_cache()
 	if changed and _ctx_cache_key(base_url, model_name) == key:
 		model_reasoning_capability_updated.emit(cap_mode, reason)
+
+func get_model_reasoning_effort_options(p_url: String = "", p_model: String = "") -> Array[String]:
+	var use_url: String = p_url if p_url.strip_edges() != "" else base_url
+	var use_model: String = p_model if p_model.strip_edges() != "" else model_name
+	var cap: Dictionary = get_model_reasoning_capability(use_url, use_model)
+	var cap_mode: String = str(cap.get("mode", REASONING_HYBRID))
+	if cap_mode == REASONING_NONE:
+		return []
+	var cached_ef_v: Variant = cap.get("efforts", [])
+	if cached_ef_v is Array and not (cached_ef_v as Array).is_empty():
+		var res_c: Array[String] = []
+		for ev in (cached_ef_v as Array):
+			var ne: String = normalize_effort_name(str(ev))
+			if ne != "" and ne != "none" and not res_c.has(ne):
+				res_c.append(ne)
+		if not res_c.is_empty():
+			return res_c
+	var cached_de: String = normalize_effort_name(str(cap.get("default_effort", "")))
+	if cached_de != "" and cached_de != "none":
+		var res_d: Array[String] = ["low", "medium", "high"]
+		if not res_d.has(cached_de):
+			if cached_de == "minimal":
+				res_d.insert(0, "minimal")
+			else:
+				res_d.append(cached_de)
+		return res_d
+	var m_low: String = use_model.strip_edges().to_lower()
+	var core_m: String = m_low.split("/")[-1]
+	var u: Dictionary = _parse_url(use_url)
+	var host_l: String = str(u.get("host", "")).to_lower()
+	var is_loc: bool = is_local_host(host_l)
+	var prov_s: String = detect_provider()
+	# Gemini 3 / Gemini 2.5
+	if prov_s == "gemini" or "gemini-3" in core_m or "gemini-2.5" in core_m:
+		if "gemini-3" in core_m:
+			return ["minimal", "low", "medium", "high"]
+		if "gemini-2.5" in core_m or "thinking" in core_m:
+			return ["low", "medium", "high"]
+	# OpenAI o1/o3/o4/gpt-5 + Responses + Azure
+	if "gpt-5" in core_m or core_m == "o3" or core_m.begins_with("o3-") or core_m.begins_with("o4-"):
+		if "gpt-5.2" in core_m or "gpt-5.4" in core_m or "codex" in core_m or "o3" in core_m:
+			return ["minimal", "low", "medium", "high", "xhigh"]
+		return ["minimal", "low", "medium", "high"]
+	if core_m == "o1" or core_m.begins_with("o1-"):
+		return ["low", "medium", "high"]
+	# Anthropic Claude 3.7 / 4+
+	if prov_s == "anthropic" or "claude-3-7" in core_m or "claude-3.7" in core_m or "claude-4" in core_m or "claude-sonnet-4" in core_m or "claude-opus-4" in core_m or "claude-haiku-4" in core_m:
+		return ["low", "medium", "high"]
+	# OpenRouter / F5AI / OpenAI Responses
+	if "openrouter.ai" in host_l or prov_s == "f5ai" or prov_s == "openai-responses" or prov_s == "azure-openai":
+		return ["low", "medium", "high"]
+	# Ollama: gpt-oss / qwen4 support explicit effort levels
+	if prov_s == "ollama":
+		if "gpt-oss" in core_m or "qwen4" in core_m or "qwen-4" in core_m:
+			return ["low", "medium", "high"]
+		return []
+	# Local OpenAI-compatible (llama-swap / llama.cpp / vLLM / LM Studio)
+	if is_loc:
+		if cap_mode == REASONING_ONLY or "qwen4" in core_m or "qwen-4" in core_m or "qwen3" in core_m or "qwen-3" in core_m or "gpt-oss" in core_m or "deepseek-r1" in core_m or "nemotron" in core_m or "glm-4" in core_m or "glm-5" in core_m or "thinking" in core_m or "reasoner" in core_m:
+			return ["low", "medium", "high"]
+	return []
+
+func get_model_default_reasoning_effort(p_url: String = "", p_model: String = "") -> String:
+	var use_url: String = p_url if p_url.strip_edges() != "" else base_url
+	var use_model: String = p_model if p_model.strip_edges() != "" else model_name
+	var cap: Dictionary = get_model_reasoning_capability(use_url, use_model)
+	var de: String = normalize_effort_name(str(cap.get("default_effort", "")))
+	if de != "" and de != "none":
+		return de
+	var opts: Array[String] = get_model_reasoning_effort_options(use_url, use_model)
+	if opts.has("medium"):
+		return "medium"
+	if not opts.is_empty():
+		return opts[0]
+	return ""
+
+func get_effective_reasoning_effort(p_fast_override: int = -1) -> String:
+	var use_fast: bool = fast_mode if p_fast_override < 0 else (p_fast_override == 1)
+	var cap: Dictionary = get_model_reasoning_capability(base_url, model_name)
+	var cap_mode: String = str(cap.get("mode", REASONING_HYBRID))
+	if cap_mode == REASONING_NONE:
+		return "none"
+	if use_fast and cap_mode != REASONING_ONLY:
+		return "none"
+	var opts: Array[String] = get_model_reasoning_effort_options(base_url, model_name)
+	var chosen: String = normalize_effort_name(reasoning_effort)
+	if chosen != "" and chosen != "none" and (opts.is_empty() or opts.has(chosen)):
+		return chosen
+	return get_model_default_reasoning_effort(base_url, model_name)
 
 func set_model_reasoning_manual_override(p_url: String, p_model: String) -> void:
 	record_model_reasoning_capability(p_url, p_model, REASONING_HYBRID, "manual", "Ручное управление пользователем", true)
@@ -1037,7 +1204,7 @@ func _enforce_pollinations_char_limit(msgs: Array, max_total_chars: int = 11000)
 		if lc.length() > 4800:
 			last_m["content"] = lc.substr(0, 3200) + "\n... [текст сокращён под лимит 16 000 символов бесплатного Pollinations API] ...\n" + lc.substr(lc.length() - 1200)
 
-func _build_gemini_request(effective_msgs: Array, is_game: bool) -> Dictionary:
+func _build_gemini_request(effective_msgs: Array, is_game: bool, req_fast_mode: bool = false) -> Dictionary:
 	var contents: Array = []
 	var sys_parts: Array[String] = []
 	for m in effective_msgs:
@@ -1080,6 +1247,26 @@ func _build_gemini_request(effective_msgs: Array, is_game: bool) -> Dictionary:
 	var gen_cfg: Dictionary = {"temperature": 0.35 if is_game else 0.7}
 	if is_game:
 		gen_cfg["responseMimeType"] = "application/json"
+	var clean_m_low: String = model_name.strip_edges().to_lower()
+	var eff_g: String = get_effective_reasoning_effort(1 if req_fast_mode else 0)
+	if "gemini-3" in clean_m_low:
+		if eff_g == "none":
+			gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+		elif eff_g in ["minimal", "low", "medium", "high", "xhigh"]:
+			var g_lvl: String = "HIGH" if eff_g == "xhigh" else eff_g.to_upper()
+			gen_cfg["thinkingConfig"] = {"thinkingLevel": g_lvl, "includeThoughts": true}
+	elif "gemini-2.5" in clean_m_low or "thinking" in clean_m_low:
+		if eff_g == "none":
+			gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+		elif eff_g in ["minimal", "low", "medium", "high", "xhigh"]:
+			var g_bud: int = 8192
+			match eff_g:
+				"minimal": g_bud = 512
+				"low": g_bud = 2048
+				"medium": g_bud = 8192
+				"high": g_bud = 20480
+				"xhigh": g_bud = 24576
+			gen_cfg["thinkingConfig"] = {"thinkingBudget": g_bud, "includeThoughts": true}
 
 	var payload: Dictionary = {
 		"contents": contents,
@@ -1089,7 +1276,7 @@ func _build_gemini_request(effective_msgs: Array, is_game: bool) -> Dictionary:
 		payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(sys_parts)}]}
 	return payload
 
-func _build_anthropic_request(effective_msgs: Array, is_game: bool) -> Dictionary:
+func _build_anthropic_request(effective_msgs: Array, is_game: bool, req_fast_mode: bool = false) -> Dictionary:
 	var sys_parts: Array[String] = []
 	var anth_msgs: Array = []
 	for m in effective_msgs:
@@ -1151,6 +1338,19 @@ func _build_anthropic_request(effective_msgs: Array, is_game: bool) -> Dictionar
 	}
 	if not sys_parts.is_empty():
 		payload["system"] = "\n\n".join(sys_parts)
+	var eff_a: String = get_effective_reasoning_effort(1 if req_fast_mode else 0)
+	var am_low: String = model_name.strip_edges().to_lower()
+	var anth_supports_th: bool = ("claude-3-7" in am_low) or ("claude-3.7" in am_low) or ("claude-4" in am_low) or ("claude-sonnet-4" in am_low) or ("claude-opus-4" in am_low) or ("claude-haiku-4" in am_low)
+	if eff_a in ["minimal", "low", "medium", "high", "xhigh"] and (anth_supports_th or reasoning_effort.strip_edges() != ""):
+		var a_bud: int = 8192
+		match eff_a:
+			"minimal": a_bud = 1024
+			"low": a_bud = 2048
+			"medium": a_bud = 8192
+			"high": a_bud = 16384
+			"xhigh": a_bud = 24576
+		payload["thinking"] = {"type": "enabled", "budget_tokens": a_bud}
+		payload["max_tokens"] = maxi(4096, a_bud + 4096)
 	return payload
 
 func _build_openai_responses_request(messages: Array, is_game: bool, req_fast_mode: bool) -> Dictionary:
@@ -1196,7 +1396,10 @@ func _build_openai_responses_request(messages: Array, is_game: bool, req_fast_mo
 	}
 	if not sys_parts.is_empty():
 		payload["instructions"] = "\n\n".join(sys_parts)
-	if not req_fast_mode:
+	var eff_r: String = get_effective_reasoning_effort(1 if req_fast_mode else 0)
+	if eff_r in ["minimal", "low", "medium", "high", "xhigh"]:
+		payload["reasoning"] = {"summary": "auto", "effort": eff_r}
+	elif not req_fast_mode:
 		payload["reasoning"] = {"summary": "auto"}
 	return payload
 
@@ -1445,6 +1648,9 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 
 	var path_prefix: String = str(u.get("path_prefix", ""))
 
+	var eff_now: String = get_effective_reasoning_effort(1 if req_fast_mode else 0)
+	var effort_opts_now: Array[String] = get_model_reasoning_effort_options(base_url, model_name)
+	var is_openrouter_host: bool = ("openrouter.ai" in host_l)
 	match active_prov:
 		"ollama":
 			_ensure_has_user_message(effective_msgs, use_json_mode)
@@ -1458,9 +1664,11 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			}
 			if use_json_mode:
 				payload_dict["format"] = "json"
-			if req_fast_mode:
+			if req_fast_mode and active_r_cap != REASONING_ONLY:
 				payload_dict["think"] = false
 				payload_dict["options"]["think"] = false
+			elif eff_now in ["low", "medium", "high"] and not effort_opts_now.is_empty():
+				payload_dict["think"] = eff_now
 		"f5ai":
 			_ensure_has_user_message(effective_msgs, use_json_mode)
 			endpoint = path_prefix + "/chat/completions"
@@ -1469,9 +1677,11 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 				"messages": _format_openai_chat_messages(effective_msgs, active_prov),
 				"temperature": 0.4 if is_game else 0.7
 			}
+			if eff_now in ["minimal", "low", "medium", "high", "xhigh"] and (reasoning_effort.strip_edges() != "" or not effort_opts_now.is_empty()):
+				payload_dict["reasoning_effort"] = eff_now
 		"anthropic":
 			endpoint = path_prefix.trim_suffix("/v1") + "/v1/messages"
-			payload_dict = _build_anthropic_request(effective_msgs, use_json_mode)
+			payload_dict = _build_anthropic_request(effective_msgs, use_json_mode, req_fast_mode)
 		"gemini":
 			var clean_model: String = model_name.strip_edges()
 			if clean_model.begins_with("models/"):
@@ -1479,7 +1689,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			endpoint = path_prefix.trim_suffix("/v1beta").trim_suffix("/v1") + "/v1beta/models/" + clean_model + ":streamGenerateContent?alt=sse"
 			if auth_token.strip_edges() != "":
 				endpoint += "&key=" + auth_token.strip_edges().uri_encode()
-			payload_dict = _build_gemini_request(effective_msgs, use_json_mode)
+			payload_dict = _build_gemini_request(effective_msgs, use_json_mode, req_fast_mode)
 		"openai-responses":
 			var resp_base: String = path_prefix if path_prefix != "" else "/v1"
 			endpoint = resp_base if resp_base.ends_with("/responses") else (resp_base + "/responses")
@@ -1505,6 +1715,8 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 				"stream": true,
 				"temperature": 0.4 if is_game else 0.7
 			}
+			if eff_now in ["minimal", "low", "medium", "high", "xhigh"] and (reasoning_effort.strip_edges() != "" or not effort_opts_now.is_empty()):
+				payload_dict["reasoning_effort"] = eff_now
 		_:
 			_ensure_has_user_message(effective_msgs, use_json_mode)
 			endpoint = path_prefix if path_prefix.ends_with("/chat/completions") else (path_prefix + "/chat/completions")
@@ -1521,13 +1733,20 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			}
 			if not is_zai_host and not is_pollinations_host:
 				payload_dict["stream_options"] = {"include_usage": true}
-			if req_fast_mode:
+			if eff_now == "none":
 				if is_zai_host:
 					payload_dict["thinking"] = {"type": "disabled"}
+				elif is_openrouter_host:
+					payload_dict["reasoning"] = {"effort": "none"}
 				elif is_local_srv:
 					payload_dict["think"] = false
 					payload_dict["reasoning_effort"] = "none"
 					payload_dict["chat_template_kwargs"] = {"enable_thinking": false}
+			elif eff_now in ["minimal", "low", "medium", "high", "xhigh"] and (reasoning_effort.strip_edges() != "" or not effort_opts_now.is_empty()):
+				if is_openrouter_host:
+					payload_dict["reasoning"] = {"effort": eff_now}
+				elif not is_zai_host and not is_pollinations_host:
+					payload_dict["reasoning_effort"] = eff_now
 
 	if _cancel_requested:
 		client.close()
@@ -2266,7 +2485,7 @@ func fetch_models(tree: SceneTree) -> Dictionary:
 					ctx_updated = true
 				var r_inf: Dictionary = infer_reasoning_from_model_info(m_id, m_dict)
 				if str(r_inf.get("mode", REASONING_HYBRID)) != REASONING_HYBRID or str(r_inf.get("source", "")) == "metadata":
-					record_model_reasoning_capability(base_url, m_id, str(r_inf["mode"]), str(r_inf.get("source", "heuristic")), str(r_inf.get("reason", "")), false)
+					record_model_reasoning_capability(base_url, m_id, str(r_inf["mode"]), str(r_inf.get("source", "heuristic")), str(r_inf.get("reason", "")), false, str(r_inf.get("default_effort", "")), r_inf.get("efforts", []) if (r_inf.get("efforts", []) is Array) else [])
 				if not list.has(m_id):
 					list.append(m_id)
 		elif m is String:

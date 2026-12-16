@@ -461,6 +461,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 		})
 		_sync_live_traces()
 	var results_blocks: Array[String] = []
+	var tool_image_paths: Array[String] = []
 	var had_errors: bool = false
 	for call_item in calls:
 		var srv_id: String = str(call_item.get("serverId", "")).strip_edges()
@@ -572,6 +573,11 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			_sync_live_traces()
 			if g_ok and (norm_git_tool in ["git_branch", "git_pull", "git_restore", "project_run_command"]) and host != null and host.has_method("_refresh_project_tree_if_open"):
 				host.call("_refresh_project_tree_if_open")
+			if g_ok and g_res.has("image_paths") and g_res["image_paths"] is Array:
+				for ip_var in g_res["image_paths"]:
+					var ip_s: String = str(ip_var).strip_edges()
+					if ip_s != "" and FileAccess.file_exists(ip_s) and not (ip_s in tool_image_paths):
+						tool_image_paths.append(ip_s)
 			results_blocks.append(str(g_fmt.get("agent_text", "")))
 			continue
 		if ToolResultProcessor.is_local_data_call(srv_id, tool_name):
@@ -805,10 +811,27 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 		return
 	_messages.append({"role": "assistant", "content": narrative})
 	var err_hint: String = " Часть вызовов завершилась ошибкой — проверь точную схему параметров инструмента (типы, enum, имена полей) перед повторным вызовом." if had_errors else ""
-	_messages.append({
+	var img_atts: Array = []
+	var img_hint: String = ""
+	if not tool_image_paths.is_empty():
+		var proto_s: String = api.get_active_protocol() if (api != null and api.has_method("get_active_protocol")) else "openai"
+		var img_names: Array[String] = []
+		for tip in tool_image_paths:
+			if img_atts.size() >= 6:
+				break
+			var att_d: Dictionary = FileAttachmentManager.inspect_file(tip, proto_s, false)
+			if bool(att_d.get("supported", false)) and str(att_d.get("kind", "")) == "image":
+				img_atts.append(att_d)
+				img_names.append(str(att_d.get("name", tip.get_file())))
+		if not img_atts.is_empty():
+			img_hint = "\n\n🖼️ К этому сообщению прикреплено %d скриншот(ов) из артефактов CI (%s). Визуально проанализируй их на предмет багов вёрстки, обрезанных элементов, шрифтов, контраста или ошибок рендера и при необходимости сразу исправь код проекта." % [img_atts.size(), ", ".join(img_names)]
+	var next_u_msg: Dictionary = {
 		"role": "user",
-		"content": "[MCP_TOOL_RESULTS]\n" + "\n\n".join(results_blocks) + "\n\nИспользуй эти реальные данные." + err_hint + " Продолжай выполнять задачу автономно до полного завершения (вызывай следующие инструменты без остановки, пока все необходимые шаги не будут сделаны). Остановись и дай итоговый ответ в Markdown только когда задача полностью выполнена, требуются вводные от пользователя или возникла непреодолимая сложность."
-	})
+		"content": "[MCP_TOOL_RESULTS]\n" + "\n\n".join(results_blocks) + img_hint + "\n\nИспользуй эти реальные данные." + err_hint + " Продолжай выполнять задачу автономно до полного завершения (вызывай следующие инструменты без остановки, пока все необходимые шаги не будут сделаны). Остановись и дай итоговый ответ в Markdown только когда задача полностью выполнена, требуются вводные от пользователя или возникла непреодолимая сложность."
+	}
+	if not img_atts.is_empty():
+		next_u_msg["attachments"] = img_atts
+	_messages.append(next_u_msg)
 	var next_status: String = "🤖 Формирую ответ по данным инструментов (шаг %d)..." % _step
 	ui["live_status_label"].text = next_status
 	if host != null and host.has_method("reset_live_stream_turn"):
@@ -847,6 +870,9 @@ func _compact_agent_messages_if_needed() -> void:
 			continue
 		var m: Dictionary = m_var
 		var c_str: String = str(m.get("content", ""))
+		if m.has("attachments") and c_str.begins_with("[MCP_TOOL_RESULTS]"):
+			m.erase("attachments")
+			compacted_any = true
 		if c_str.length() > 700:
 			if c_str.begins_with("[MCP_TOOL_RESULTS]"):
 				m["content"] = c_str.substr(0, 520) + "\n... [промежуточный вывод инструмента сокращён для экономии контекста]"

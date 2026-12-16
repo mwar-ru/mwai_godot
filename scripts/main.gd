@@ -21,6 +21,10 @@ var slash_popup: SlashCommandPopup
 var slash_modal: SlashCommandsModal
 var _pending_post_agent_action: String = ""
 var _user_preferred_fast_mode: bool = true
+const MODEL_EFFORT_PREFS_PATH: String = "user://model_reasoning_efforts.json"
+var _model_effort_prefs: Dictionary = {}
+var _reasoning_effort_backdrop: Control = null
+var _reasoning_effort_popup: PanelContainer = null
 
 var scroll_assist: ScrollAssist
 var find_bar: FindInPageBar
@@ -378,6 +382,7 @@ func _finish_startup_async() -> void:
 	settings_drawer = SettingsDrawer.new()
 	add_child(settings_drawer)
 	settings_drawer.setup(api, vendor_manager, sound_manager, slash_manager)
+	_load_model_effort_prefs()
 	_user_preferred_fast_mode = api.fast_mode
 	if api.has_signal("model_reasoning_capability_updated"):
 		api.model_reasoning_capability_updated.connect(_on_model_reasoning_capability_updated)
@@ -769,6 +774,9 @@ func open_find_in_page() -> void:
 		find_bar.open_find()
 
 func _handle_back_request() -> void:
+	if _reasoning_effort_popup != null and is_instance_valid(_reasoning_effort_popup):
+		_close_reasoning_effort_menu()
+		return
 	if image_viewer_modal != null and image_viewer_modal.is_open:
 		image_viewer_modal.close()
 		return
@@ -806,7 +814,10 @@ func _handle_back_request() -> void:
 		mcp_modal.close_modal()
 		return
 	if settings_drawer != null and settings_drawer.is_open:
-		settings_drawer.close()
+		if settings_drawer.has_method("handle_back_request"):
+			settings_drawer.handle_back_request()
+		else:
+			settings_drawer.close()
 		return
 	if ui.has("live_thinking_box") and ui["live_thinking_box"].visible:
 		CommonStyle.animate_collapsible(ui["live_thinking_box"], false)
@@ -824,9 +835,22 @@ func _input(event: InputEvent) -> void:
 			if image_viewer_modal.handle_shortcut_key(ke):
 				get_viewport().set_input_as_handled()
 				return
+		if _reasoning_effort_popup != null and is_instance_valid(_reasoning_effort_popup):
+			if ke.pressed and not ke.echo and ke.keycode == KEY_ESCAPE:
+				_close_reasoning_effort_menu()
+				get_viewport().set_input_as_handled()
+				return
 		if status_controls_popup != null and status_controls_popup.is_open:
 			if ke.pressed and not ke.echo and ke.keycode == KEY_ESCAPE:
 				status_controls_popup.close()
+				get_viewport().set_input_as_handled()
+				return
+		if settings_drawer != null and settings_drawer.is_open:
+			if ke.pressed and not ke.echo and ke.keycode == KEY_ESCAPE:
+				if settings_drawer.has_method("handle_back_request"):
+					settings_drawer.handle_back_request()
+				else:
+					settings_drawer.close()
 				get_viewport().set_input_as_handled()
 				return
 		if ke.pressed and not ke.echo:
@@ -3273,16 +3297,29 @@ func _apply_model_reasoning_mode(show_notice: bool = false) -> void:
 	var cap_mode: String = str(cap.get("mode", ApiClient.REASONING_HYBRID))
 	var cap_reason: String = str(cap.get("reason", ""))
 	var prev_fast: bool = api.fast_mode
+	var pref_key: String = ApiClient._ctx_cache_key(api.base_url, api.model_name)
+	var saved_eff: String = ApiClient.normalize_effort_name(str(_model_effort_prefs.get(pref_key, "")))
+	var eff_opts: Array[String] = api.get_model_reasoning_effort_options(api.base_url, api.model_name)
+	if saved_eff != "" and saved_eff != "none" and (eff_opts.is_empty() or eff_opts.has(saved_eff)):
+		api.reasoning_effort = saved_eff
+	else:
+		api.reasoning_effort = ""
 	if cap_mode == ApiClient.REASONING_ONLY:
 		api.fast_mode = false
 		if show_notice and prev_fast != api.fast_mode:
-			show_toast("🔒🧠 Авто: режим с размышлениями" + (" (" + cap_reason + ")" if cap_reason != "" else ""))
+			var eff_lbl: String = ApiClient.format_reasoning_effort_ru(api.get_effective_reasoning_effort(0))
+			show_toast("🧠 Авто: размышления (%s)" % eff_lbl + (" — " + cap_reason if cap_reason != "" else ""))
 	elif cap_mode == ApiClient.REASONING_NONE:
 		api.fast_mode = true
 		if show_notice and prev_fast != api.fast_mode:
 			show_toast("🔒⚡ Авто: быстрый режим без размышлений" + (" (" + cap_reason + ")" if cap_reason != "" else ""))
 	else:
-		api.fast_mode = _user_preferred_fast_mode
+		if saved_eff == "none":
+			api.fast_mode = true
+		elif saved_eff != "":
+			api.fast_mode = false
+		else:
+			api.fast_mode = _user_preferred_fast_mode
 	_update_fast_mode_btn_ui()
 	if prev_fast != api.fast_mode and settings_drawer != null:
 		settings_drawer.save_settings()
@@ -3305,6 +3342,170 @@ func _on_vendor_models_refreshed(_vendor_id: String, _base_url: String) -> void:
 	_sync_status_controls_popup_state()
 	show_toast("🔄 Список моделей и автоопределение размышлений обновлены")
 
+func _load_model_effort_prefs() -> void:
+	if not FileAccess.file_exists(MODEL_EFFORT_PREFS_PATH):
+		return
+	var f: FileAccess = FileAccess.open(MODEL_EFFORT_PREFS_PATH, FileAccess.READ)
+	if f == null:
+		return
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	f.close()
+	if parsed is Dictionary:
+		_model_effort_prefs = (parsed as Dictionary).duplicate(true)
+
+func _save_model_effort_prefs() -> void:
+	var f: FileAccess = FileAccess.open(MODEL_EFFORT_PREFS_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(_model_effort_prefs))
+		f.close()
+
+func _close_reasoning_effort_menu() -> void:
+	if _reasoning_effort_popup != null and is_instance_valid(_reasoning_effort_popup):
+		_reasoning_effort_popup.queue_free()
+	_reasoning_effort_popup = null
+	if _reasoning_effort_backdrop != null and is_instance_valid(_reasoning_effort_backdrop):
+		_reasoning_effort_backdrop.queue_free()
+	_reasoning_effort_backdrop = null
+
+func _set_reasoning_effort_selection(choice: String, quiet: bool = false) -> void:
+	if api == null:
+		return
+	var cap: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
+	var cap_mode: String = str(cap.get("mode", ApiClient.REASONING_HYBRID))
+	var norm_c: String = ApiClient.normalize_effort_name(choice)
+	var pref_key: String = ApiClient._ctx_cache_key(api.base_url, api.model_name)
+	if norm_c == "none":
+		if cap_mode == ApiClient.REASONING_ONLY:
+			if not quiet:
+				show_toast("🔒 Эта модель всегда использует размышления — можно менять только их уровень")
+			return
+		api.fast_mode = true
+		_user_preferred_fast_mode = true
+		_model_effort_prefs[pref_key] = "none"
+	else:
+		if cap_mode == ApiClient.REASONING_NONE:
+			if not quiet:
+				show_toast("🔒 Модель работает без размышлений")
+			return
+		api.fast_mode = false
+		_user_preferred_fast_mode = false
+		api.reasoning_effort = norm_c
+		if norm_c != "":
+			_model_effort_prefs[pref_key] = norm_c
+		else:
+			_model_effort_prefs.erase(pref_key)
+	_save_model_effort_prefs()
+	_close_reasoning_effort_menu()
+	_update_fast_mode_btn_ui()
+	_refresh_idle_status()
+	_sync_status_controls_popup_state()
+	if settings_drawer != null:
+		settings_drawer.save_settings()
+	if not quiet:
+		if api.fast_mode:
+			show_toast("⚡ Быстрый режим (без размышлений)")
+		else:
+			var eff_now: String = api.get_effective_reasoning_effort(0)
+			if eff_now != "" and eff_now != "none":
+				show_toast("🧠 Размышления: %s" % ApiClient.format_reasoning_effort_ru(eff_now))
+			else:
+				show_toast("🧠 Режим с размышлениями")
+
+func _open_reasoning_effort_menu(anchor: Control = null) -> void:
+	if _reasoning_effort_popup != null and is_instance_valid(_reasoning_effort_popup):
+		_close_reasoning_effort_menu()
+		return
+	if api == null:
+		return
+	var cap: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
+	var cap_mode: String = str(cap.get("mode", ApiClient.REASONING_HYBRID))
+	var eff_opts: Array[String] = api.get_model_reasoning_effort_options(api.base_url, api.model_name)
+	if eff_opts.is_empty():
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var vp: Vector2 = get_viewport_rect().size
+	var small_f: int = CommonStyle.caption_font_size()
+
+	var bd: Control = Control.new()
+	bd.top_level = true
+	bd.z_index = 139
+	bd.position = Vector2.ZERO
+	bd.size = vp
+	bd.mouse_filter = Control.MOUSE_FILTER_STOP
+	bd.gui_input.connect(func(ev: InputEvent):
+		if (ev is InputEventMouseButton and (ev as InputEventMouseButton).pressed) or (ev is InputEventScreenTouch and (ev as InputEventScreenTouch).pressed):
+			_close_reasoning_effort_menu()
+			get_viewport().set_input_as_handled()
+	)
+	add_child(bd)
+	_reasoning_effort_backdrop = bd
+
+	var panel: PanelContainer = PanelContainer.new()
+	panel.top_level = true
+	panel.z_index = 140
+	panel.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_panel"], pal["border"], 1, 12, 8, 8, 12, 0.34 if dark else 0.18))
+	add_child(panel)
+	_reasoning_effort_popup = panel
+
+	var vb: VBoxContainer = VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 4)
+	panel.add_child(vb)
+
+	var hdr: Label = Label.new()
+	hdr.text = "🧠 Уровень размышлений"
+	hdr.add_theme_font_size_override("font_size", small_f)
+	hdr.add_theme_color_override("font_color", pal["text_muted"])
+	vb.add_child(hdr)
+
+	if cap_mode == ApiClient.REASONING_ONLY:
+		var sub_l: Label = Label.new()
+		sub_l.text = "Модель всегда размышляет (отключение недоступно)"
+		sub_l.add_theme_font_size_override("font_size", maxi(10, small_f - 1))
+		sub_l.add_theme_color_override("font_color", pal["text_muted"])
+		vb.add_child(sub_l)
+
+	var cur_eff: String = api.get_effective_reasoning_effort()
+	var def_eff: String = api.get_model_default_reasoning_effort(api.base_url, api.model_name)
+
+	if cap_mode != ApiClient.REASONING_ONLY:
+		var off_btn: Button = Button.new()
+		var off_sel: bool = api.fast_mode or cur_eff == "none"
+		off_btn.text = ("✓ " if off_sel else "   ") + "⚡ Без размышлений (Быстро)"
+		off_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		off_btn.custom_minimum_size = Vector2(228, 32)
+		off_btn.add_theme_font_size_override("font_size", small_f)
+		CommonStyle.apply_accent_button_style(off_btn, off_sel, 8, 8, 4)
+		off_btn.pressed.connect(func(): _set_reasoning_effort_selection("none"))
+		vb.add_child(off_btn)
+
+	for lvl in eff_opts:
+		var is_sel: bool = (not api.fast_mode) and (cur_eff == lvl)
+		var is_def: bool = (lvl == def_eff and def_eff != "")
+		var b: Button = Button.new()
+		b.text = ("✓ " if is_sel else "   ") + "🧠 " + ApiClient.format_reasoning_effort_ru(lvl) + (" ★" if is_def else "")
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.custom_minimum_size = Vector2(228, 32)
+		b.add_theme_font_size_override("font_size", small_f)
+		CommonStyle.apply_accent_button_style(b, is_sel, 8, 8, 4)
+		var chosen_lvl: String = lvl
+		b.pressed.connect(func(): _set_reasoning_effort_selection(chosen_lvl))
+		vb.add_child(b)
+
+	panel.reset_size()
+	var min_sz: Vector2 = panel.get_combined_minimum_size()
+	var pop_w: float = maxf(246.0, min_sz.x)
+	var pop_h: float = min_sz.y
+	panel.size = Vector2(pop_w, pop_h)
+	var target_ctrl: Control = anchor if (anchor != null and is_instance_valid(anchor)) else (ui.get("fast_mode_btn", null) as Control)
+	var px: float = vp.x - pop_w - 12.0
+	var py: float = vp.y - pop_h - 80.0
+	if target_ctrl != null and is_instance_valid(target_ctrl):
+		var gr: Rect2 = target_ctrl.get_global_rect()
+		px = clampf(gr.position.x + gr.size.x - pop_w, 8.0, maxf(8.0, vp.x - pop_w - 8.0))
+		py = clampf(gr.position.y - pop_h - 8.0, 8.0, maxf(8.0, vp.y - pop_h - 8.0))
+	panel.position = Vector2(px, py)
+
 func _update_fast_mode_btn_ui() -> void:
 	if not ui.has("fast_mode_btn") or api == null:
 		return
@@ -3315,7 +3516,9 @@ func _update_fast_mode_btn_ui() -> void:
 	var cap: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
 	var cap_mode: String = str(cap.get("mode", ApiClient.REASONING_HYBRID))
 	var cap_reason: String = str(cap.get("reason", ""))
-	var is_locked: bool = (cap_mode == ApiClient.REASONING_ONLY or cap_mode == ApiClient.REASONING_NONE)
+	var eff_opts: Array[String] = api.get_model_reasoning_effort_options(api.base_url, api.model_name)
+	var has_efforts: bool = not eff_opts.is_empty()
+	var is_locked: bool = (cap_mode == ApiClient.REASONING_NONE) or (cap_mode == ApiClient.REASONING_ONLY and not has_efforts)
 	btn.disabled = is_generating or is_locked
 	var pal: Dictionary = ThemeManager.get_palette()
 	var is_thinking: bool = not api.fast_mode
@@ -3323,10 +3526,35 @@ func _update_fast_mode_btn_ui() -> void:
 	var accent_c: Color = pal["accent"]
 	var ic_col: Color = (Color(accent_c.r, accent_c.g, accent_c.b, 0.72) if is_thinking else pal["text_muted"]) if is_locked else (accent_c if is_thinking else pal["text_muted"])
 	IconManager.apply_button_icon(btn, ic_name, 17, ic_col)
+	var eff_now: String = api.get_effective_reasoning_effort()
+	var badge_lbl: Label = btn.get_node_or_null("EffortBadge") as Label
+	if badge_lbl == null:
+		badge_lbl = Label.new()
+		badge_lbl.name = "EffortBadge"
+		badge_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		badge_lbl.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
+		badge_lbl.offset_right = -2
+		badge_lbl.offset_bottom = 0
+		badge_lbl.offset_left = -22
+		badge_lbl.offset_top = -13
+		badge_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		badge_lbl.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+		btn.add_child(badge_lbl)
+	if has_efforts and is_thinking and eff_now != "" and eff_now != "none":
+		badge_lbl.visible = true
+		badge_lbl.text = ApiClient.format_reasoning_effort_short(eff_now)
+		badge_lbl.add_theme_font_size_override("font_size", 9)
+		badge_lbl.add_theme_color_override("font_color", accent_c)
+	else:
+		badge_lbl.visible = false
 	if cap_mode == ApiClient.REASONING_NONE:
 		btn.tooltip_text = "🔒 Зафиксировано моделью: без размышлений" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nДля сброса кеша нажмите «Обновить модели» у провайдера."
+	elif cap_mode == ApiClient.REASONING_ONLY and has_efforts:
+		btn.tooltip_text = "🧠 Размышления (всегда вкл) · Уровень: %s\nНажмите, чтобы выбрать уровень размышлений." % ApiClient.format_reasoning_effort_ru(eff_now)
 	elif cap_mode == ApiClient.REASONING_ONLY:
 		btn.tooltip_text = "🔒 Зафиксировано моделью: только с размышлениями" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nДля сброса кеша нажмите «Обновить модели» у провайдера."
+	elif has_efforts:
+		btn.tooltip_text = ("⚡ Быстро (без размышлений)\nНажмите, чтобы выбрать уровень размышлений." if api.fast_mode else ("🧠 Размышления · Уровень: %s\nНажмите, чтобы сменить уровень или выключить." % ApiClient.format_reasoning_effort_ru(eff_now)))
 	else:
 		btn.tooltip_text = "Режим: Быстро (без размышлений) — нажмите для включения размышлений" if api.fast_mode else "Режим: С размышлениями — нажмите для быстрого режима"
 	CommonStyle.apply_accent_button_style(btn, is_thinking and not is_locked, 8, 4, 4)
@@ -3334,12 +3562,18 @@ func _update_fast_mode_btn_ui() -> void:
 func _on_fast_mode_toggled() -> void:
 	var cap: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
 	var cap_mode: String = str(cap.get("mode", ApiClient.REASONING_HYBRID))
-	if cap_mode == ApiClient.REASONING_ONLY:
-		show_toast("🔒 Модель работает только с размышлениями (обновите модели для перепроверки)")
-		_update_fast_mode_btn_ui()
-		return
+	var eff_opts: Array[String] = api.get_model_reasoning_effort_options(api.base_url, api.model_name)
 	if cap_mode == ApiClient.REASONING_NONE:
 		show_toast("🔒 Модель работает без размышлений (обновите модели для перепроверки)")
+		_update_fast_mode_btn_ui()
+		return
+	if not eff_opts.is_empty():
+		if status_controls_popup != null and status_controls_popup.is_open:
+			status_controls_popup.close()
+		_open_reasoning_effort_menu(ui.get("fast_mode_btn", null) as Control)
+		return
+	if cap_mode == ApiClient.REASONING_ONLY:
+		show_toast("🔒 Модель работает только с размышлениями (обновите модели для перепроверки)")
 		_update_fast_mode_btn_ui()
 		return
 	api.fast_mode = !api.fast_mode
@@ -4376,13 +4610,17 @@ func _execute_slash_command(cmd: Dictionary, args_str: String = "") -> void:
 			if str(cap_t.get("mode", ApiClient.REASONING_HYBRID)) == ApiClient.REASONING_NONE:
 				show_toast("🔒 Модель работает без размышлений — переключение заблокировано")
 			else:
-				api.fast_mode = false
-				_user_preferred_fast_mode = false
-				_update_fast_mode_btn_ui()
-				_sync_status_controls_popup_state()
-				if settings_drawer != null:
-					settings_drawer.save_settings()
-				show_toast("🧠 Включён режим с размышлениями")
+				var t_arg: String = args_str.strip_edges().to_lower()
+				if t_arg == "default" or t_arg == "auto":
+					_set_reasoning_effort_selection("")
+				elif t_arg != "":
+					var ne_t: String = ApiClient.normalize_effort_name(t_arg)
+					if ne_t != "":
+						_set_reasoning_effort_selection(ne_t)
+					else:
+						show_toast("Укажите уровень: /think low | medium | high | minimal | xhigh | off")
+				else:
+					_set_reasoning_effort_selection(api.reasoning_effort)
 		"fast":
 			var cap_f: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
 			if str(cap_f.get("mode", ApiClient.REASONING_HYBRID)) == ApiClient.REASONING_ONLY:
@@ -4507,13 +4745,10 @@ func execute_builtin_command_for_agent(cmd_name: String, args_str: String = "") 
 			var cap_at: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
 			if str(cap_at.get("mode", ApiClient.REASONING_HYBRID)) == ApiClient.REASONING_NONE:
 				return {"is_error": true, "output": "Модель зафиксирована в режиме без размышлений."}
-			api.fast_mode = false
-			_user_preferred_fast_mode = false
-			_update_fast_mode_btn_ui()
-			_sync_status_controls_popup_state()
-			if settings_drawer != null:
-				settings_drawer.save_settings()
-			return {"is_error": false, "output": "Включён режим с размышлениями (🧠 Мысли)."}
+			var at_arg: String = ApiClient.normalize_effort_name(args_str) if args_str.strip_edges() != "" else api.reasoning_effort
+			_set_reasoning_effort_selection(at_arg, true)
+			var eff_out: String = api.get_effective_reasoning_effort()
+			return {"is_error": false, "output": "Режим размышлений обновлён: %s." % ApiClient.format_reasoning_effort_ru(eff_out)}
 		"fast":
 			var cap_af: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
 			if str(cap_af.get("mode", ApiClient.REASONING_HYBRID)) == ApiClient.REASONING_ONLY:
@@ -5379,10 +5614,15 @@ func _build_status_controls_state() -> Dictionary:
 	var cap: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name) if api != null else {}
 	var cap_mode: String = str(cap.get("mode", ApiClient.REASONING_HYBRID))
 	var cap_reason: String = str(cap.get("reason", ""))
-	var is_locked: bool = (cap_mode == ApiClient.REASONING_ONLY or cap_mode == ApiClient.REASONING_NONE)
-	var cap_tip: String = "Переключить быстрый режим / размышления"
+	var eff_opts_s: Array[String] = api.get_model_reasoning_effort_options(api.base_url, api.model_name) if api != null else []
+	var has_efforts_s: bool = not eff_opts_s.is_empty()
+	var eff_now_s: String = api.get_effective_reasoning_effort() if api != null else ""
+	var is_locked: bool = (cap_mode == ApiClient.REASONING_NONE) or (cap_mode == ApiClient.REASONING_ONLY and not has_efforts_s)
+	var cap_tip: String = "Выбрать уровень размышлений" if has_efforts_s else "Переключить быстрый режим / размышления"
 	if cap_mode == ApiClient.REASONING_NONE:
 		cap_tip = "🔒 Зафиксировано моделью: без размышлений" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nДля сброса нажмите «Обновить модели» у провайдера."
+	elif cap_mode == ApiClient.REASONING_ONLY and has_efforts_s:
+		cap_tip = "🧠 Уровень размышлений: %s (модель всегда размышляет; нажмите для выбора уровня)" % ApiClient.format_reasoning_effort_ru(eff_now_s)
 	elif cap_mode == ApiClient.REASONING_ONLY:
 		cap_tip = "🔒 Зафиксировано моделью: только с размышлениями" + (" (" + cap_reason + ")" if cap_reason != "" else "") + "\nДля сброса нажмите «Обновить модели» у провайдера."
 	var st_cnt: Dictionary = _count_context_stats() if is_chat else {"main_on": 0, "temp_on": 0}
@@ -5391,6 +5631,8 @@ func _build_status_controls_state() -> Dictionary:
 		"fast_mode": api.fast_mode if api != null else false,
 		"reasoning_locked": is_locked,
 		"reasoning_tooltip": cap_tip,
+		"reasoning_has_efforts": has_efforts_s,
+		"reasoning_effort_label": ApiClient.format_reasoning_effort_ru(eff_now_s) if (has_efforts_s and eff_now_s != "" and eff_now_s != "none") else "",
 		"web_search": web_search_manager != null and web_search_manager.enabled,
 		"is_quest_only": is_quest_only,
 		"is_chat": is_chat,

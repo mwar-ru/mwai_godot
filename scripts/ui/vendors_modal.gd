@@ -967,7 +967,7 @@ func _build_vendor_detail_view(v_dict: Dictionary, pal: Dictionary, is_narrow: b
     metadata:
       context_length: 131072
       max_output_tokens: 16384
-      reasoning_mode: "always"     # "always" | "none" | "hybrid"
+      reasoning_mode: "always"\n    reasoning_effort: "medium"\n    reasoning_efforts: ["low", "medium", "high"]     # "always" | "none" | "hybrid"
       reasoning_effort: "medium"   # "none" | "low" | "medium" | "high"
     cmd: llama-server -m model.gguf -c 131072 --port ${PORT}
 
