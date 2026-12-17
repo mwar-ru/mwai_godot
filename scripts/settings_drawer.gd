@@ -518,10 +518,14 @@ func build_ui() -> void:
 		_make_hub_row(root_vbox, "💾", "Сессия и песочница", sess_sub, "session")
 
 		var upd_node_h: Node = get_node_or_null("/root/UpdateManager")
-		var has_upd_h: bool = bool(upd_node_h.get("has_update")) if upd_node_h != null else false
-		var lat_v_h: String = str(upd_node_h.get("latest_version")) if upd_node_h != null else ""
+		var rel_h_var: Variant = upd_node_h.get("last_release_info") if upd_node_h != null else {}
+		var rel_h: Dictionary = (rel_h_var as Dictionary) if (rel_h_var is Dictionary) else {}
+		var lat_v_h: String = str(rel_h.get("version", rel_h.get("tag", ""))).strip_edges().trim_prefix("v").trim_prefix("V")
+		var has_upd_h: bool = (not rel_h.is_empty()) and lat_v_h != "" and lat_v_h != "<null>"
+		if has_upd_h and upd_node_h != null and upd_node_h.has_method("compare_semver"):
+			has_upd_h = int(upd_node_h.call("compare_semver", lat_v_h, ver_str)) > 0
 		var auto_u_h: bool = bool(upd_node_h.get("auto_check_updates")) if upd_node_h != null else true
-		var upd_sub: String = ("Доступно обновление v%s!" % lat_v_h) if (has_upd_h and lat_v_h != "") else ("Установлена v%s · автопроверка %s" % [ver_str, "вкл" if auto_u_h else "выкл"])
+		var upd_sub: String = ("Доступно обновление v%s!" % lat_v_h) if has_upd_h else ("Установлена v%s · автопроверка %s" % [ver_str, "вкл" if auto_u_h else "выкл"])
 		_make_hub_row(root_vbox, "🚀", "Обновления", upd_sub, "updates", has_upd_h)
 
 	elif _current_page == "model_context":
@@ -569,7 +573,7 @@ func build_ui() -> void:
 		compress_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		compress_btn.disabled = not compress_context_available
 		compress_btn.tooltip_text = compress_context_tooltip
-		CommonStyle.apply_accent_button_style(compress_btn, compress_context_available, 8, 10, 4)
+		CommonStyle.apply_accent_button_style(compress_btn, false, 8, 10, 4)
 		compress_btn.pressed.connect(func():
 			close()
 			compress_context_requested.emit()
@@ -1790,7 +1794,7 @@ func build_ui() -> void:
 				sec_perm.add_child(git_push_cb)
 
 				var git_loc_cb: CheckBox = CheckBox.new()
-				git_loc_cb.text = "Автономный запуск локальных команд сборки в проекте"
+				git_loc_cb.text = "Автономный запуск локальных команд (PowerShell / Bash)"
 				git_loc_cb.button_pressed = git_manager.allow_local_commands
 				git_loc_cb.add_theme_font_size_override("font_size", small_f)
 				git_loc_cb.toggled.connect(func(v: bool):
@@ -1800,7 +1804,7 @@ func build_ui() -> void:
 				sec_perm.add_child(git_loc_cb)
 
 				var perm_hint: Label = Label.new()
-				perm_hint.text = "При включённых галочках агент работает полностью автономно (спрашивая подтверждение только на переименование/смену репо). При выключенных — покажет кнопки «Разрешить» или «Отклонить (подготовить скрипт)»."
+				perm_hint.text = "При сборке через GitHub Actions CI локальные команды НЕ нужны — держите их выключенными (команды оболочки ОС выполняются с правами пользователя без песочницы). При выключенных галочках агент покажет точную команду и кнопки «Разрешить / Отклонить». Смена адреса репозитория и доступ к чужим репо заблокированы всегда."
 				perm_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 				perm_hint.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 				perm_hint.add_theme_color_override("font_color", pal["text_muted"])
@@ -2104,9 +2108,13 @@ func build_ui() -> void:
 
 		var upd_node: Node = get_node_or_null("/root/UpdateManager")
 		var cached_rel_var: Variant = upd_node.get("last_release_info") if upd_node != null else {}
-		if cached_rel_var is Dictionary and not (cached_rel_var as Dictionary).is_empty():
-			var rel_d: Dictionary = cached_rel_var as Dictionary
-			var new_tag: String = str(rel_d.get("tag", rel_d.get("version", "")))
+		var rel_d: Dictionary = (cached_rel_var as Dictionary) if (cached_rel_var is Dictionary) else {}
+		var new_tag: String = str(rel_d.get("tag", rel_d.get("version", ""))).strip_edges()
+		var new_ver_clean: String = new_tag.trim_prefix("v").trim_prefix("V")
+		var show_rel_card: bool = (not rel_d.is_empty()) and new_ver_clean != "" and new_ver_clean != "<null>"
+		if show_rel_card and upd_node != null and upd_node.has_method("compare_semver"):
+			show_rel_card = int(upd_node.call("compare_semver", new_ver_clean, ver_str)) > 0
+		if show_rel_card:
 			var is_dl_100: bool = bool(upd_node.get("download_completed_100"))
 			var has_ready_apk: bool = upd_node != null and upd_node.has_method("has_ready_android_apk") and bool(upd_node.call("has_ready_android_apk"))
 

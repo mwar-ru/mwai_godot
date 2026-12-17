@@ -30,6 +30,7 @@ var _waiting_user_approval: bool = false
 var _step: int = 0
 var _step_budget: int = 0
 var _overflow_retries: int = 0
+var _intent_nudges: int = 0
 var _messages: Array = []
 var _traces: Array = []
 var _pending_narrative: String = ""
@@ -224,6 +225,8 @@ func clear_paused_state() -> void:
 	_active = false
 	_step = 0
 	_step_budget = max_steps_limit
+	_overflow_retries = 0
+	_intent_nudges = 0
 	_messages.clear()
 	_traces.clear()
 	_pending_narrative = ""
@@ -513,6 +516,7 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 	_messages.append(cur_u_msg)
 
 	_overflow_retries = 0
+	_intent_nudges = 0
 	_compact_agent_messages_if_needed()
 	var start_status: String = "🤖 Думаю (инструменты активны)..."
 	ui["live_status_label"].text = start_status
@@ -534,6 +538,7 @@ func _sync_live_traces(active_call: Dictionary = {}) -> void:
 
 func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 	_step += 1
+	_intent_nudges = 0
 	# Сохраняем промежуточные пояснения модели хронологически прямо перед вызовами инструментов этого шага
 	var step_note: String = mcp_manager.strip_mcp_call_blocks(narrative)
 	step_note = mcp_manager.strip_mcp_learn_blocks(step_note).strip_edges()
@@ -1135,6 +1140,53 @@ func _run_agent_slash_command(cmd_d: Dictionary, args_dict: Dictionary, extract_
 	results_blocks.append(str(s_fmt.get("agent_text", "")))
 	return s_err
 
+func _has_actionable_tools() -> bool:
+	if project_manager != null and project_manager.is_active:
+		return true
+	if git_manager != null and git_manager.enabled:
+		return true
+	if web_search_manager != null and web_search_manager.enabled:
+		return true
+	if mcp_manager != null and mcp_manager.has_active_tools():
+		return true
+	if custom_api_manager != null and custom_api_manager.has_active_apis():
+		return true
+	if slash_manager != null and slash_manager.has_agent_commands():
+		return true
+	return false
+
+func _looks_like_unexecuted_intent(raw_text: String) -> bool:
+	var txt: String = mcp_manager.strip_mcp_call_blocks(raw_text) if mcp_manager != null else raw_text
+	if mcp_manager != null:
+		txt = mcp_manager.strip_mcp_learn_blocks(txt)
+	txt = txt.strip_edges()
+	if txt.is_empty() or txt.length() > 320:
+		return false
+	if txt.contains("```") or txt.contains("?"):
+		return false
+	if txt.contains("\n- ") or txt.contains("\n* ") or txt.contains("\n1."):
+		return false
+	var lo: String = txt.to_lower()
+	var done_markers: Array[String] = ["готово", "выполнено", "завершено", "сделано", "исправлено", "добавлено", "обновлено", "done", "completed", "finished"]
+	for dm in done_markers:
+		if lo.contains(dm):
+			return false
+	if txt.ends_with(":") and txt.length() <= 220:
+		return true
+	var intent_markers: Array[String] = [
+		"проверю", "посмотрю", "изучу", "открою", "прочитаю", "ознакомлюсь",
+		"начну с", "сначала провер", "сначала посмотр", "сначала изуч",
+		"сейчас провер", "сейчас посмотр", "сейчас изуч", "сейчас запущ", "сейчас откро",
+		"давай провер", "давайте провер", "давайте посмотр", "перейду к", "приступлю к",
+		"выполню проверку", "проанализирую текущ",
+		"let me check", "let me inspect", "let me look", "let me read", "let me examine",
+		"i will check", "i'll check", "i'll inspect", "i'll look", "i'll start by", "let's check", "first, let me"
+	]
+	for im in intent_markers:
+		if lo.contains(im):
+			return true
+	return false
+
 func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) -> void:
 	if _canceled_by_user:
 		return
@@ -1203,6 +1255,26 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 			]
 		)
 		NarrativeManager.scroll_to_bottom(ui)
+		return
+
+	# Авто-подталкивание при «холостом намерении» (модель пообещала проверить/посмотреть, но забыла вызвать <mcp_call>)
+	if _intent_nudges < 2 and _has_actionable_tools() and _looks_like_unexecuted_intent(narrative):
+		_intent_nudges += 1
+		var stub_txt: String = mcp_manager.strip_mcp_call_blocks(narrative)
+		stub_txt = mcp_manager.strip_mcp_learn_blocks(stub_txt).strip_edges()
+		_messages.append({"role": "assistant", "content": stub_txt})
+		_messages.append({
+			"role": "user",
+			"content": "[AGENT_CONTINUE] Ты описал намерение выполнить действие («%s»), но не вызвал ни одного инструмента. Сразу вызови нужный инструмент в блоке <mcp_call>{\"server\":\"...\",\"tool\":\"...\",\"arguments\":{...}}</mcp_call> и выполни задачу до конца. Если инструменты не требуются, дай полноценный итоговый ответ пользователю." % stub_txt.substr(0, 160)
+		})
+		var nudge_st: String = "🤖 Модель описала намерение без вызова инструмента — автоматически продолжаю (%d/2)..." % _intent_nudges
+		ui["live_status_label"].text = nudge_st
+		if host != null and host.has_method("reset_live_stream_turn"):
+			host.call("reset_live_stream_turn", nudge_st)
+		elif host != null and host.has_method("set_live_stream_status"):
+			host.call("set_live_stream_status", nudge_st)
+		_compact_agent_messages_if_needed()
+		api.send_chat(_messages, host.get_tree(), false)
 		return
 
 	# Итоговый ответ: обрабатываем mcp_learn (самообучение) и очищаем скрытые блоки

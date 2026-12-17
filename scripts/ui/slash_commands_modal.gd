@@ -454,28 +454,40 @@ func _build_editor_card(parent: VBoxContainer, shell_info: Dictionary, main_f: i
 	syn_lbl.add_theme_color_override("font_color", pal["accent"])
 	sc_hdr.add_child(syn_lbl)
 
+	var is_dark_t: bool = ThemeManager.is_dark()
+	var acc_c: Color = pal["accent"]
 	_script_edit = CodeEdit.new()
 	_script_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_script_edit.custom_minimum_size = Vector2(0, 112)
 	_script_edit.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
 	_script_edit.gutters_draw_line_numbers = true
 	_script_edit.auto_brace_completion_enabled = true
-	_script_edit.highlight_current_line = true
+	_script_edit.highlight_current_line = false
 	_script_edit.syntax_highlighter = _create_shell_highlighter()
 	_script_edit.add_theme_font_size_override("font_size", main_f)
 	_script_edit.add_theme_color_override("font_color", pal["text"])
-	_script_edit.add_theme_color_override("caret_color", pal["accent"])
-	_script_edit.add_theme_color_override("background_color", pal["bg_subtle"])
+	_script_edit.add_theme_color_override("font_placeholder_color", pal["text_muted"])
+	_script_edit.add_theme_color_override("line_number_color", pal["text_muted"])
+	_script_edit.add_theme_color_override("caret_color", acc_c)
+	_script_edit.add_theme_color_override("background_color", Color(0, 0, 0, 0))
+	_script_edit.add_theme_color_override("current_line_color", Color(acc_c.r, acc_c.g, acc_c.b, 0.08 if is_dark_t else 0.06))
+	_script_edit.add_theme_color_override("word_highlighted_color", Color(acc_c.r, acc_c.g, acc_c.b, 0.14))
 	_script_edit.add_theme_stylebox_override("normal", CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 8, 8, 6))
-	_script_edit.add_theme_stylebox_override("focus", CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["accent"], 1, 8, 8, 6))
+	_script_edit.add_theme_stylebox_override("focus", CommonStyle.make_flat_stylebox(pal["bg_subtle"], acc_c, 1, 8, 8, 6))
 	if SlashCommandManager.get_os_shell_family() == "powershell":
 		_script_edit.placeholder_text = "# Пример (вызов функции из $PROFILE или скрипт PowerShell):\nllama-bg"
 	else:
 		_script_edit.placeholder_text = "# Пример (вызов функции из %s или скрипт Bash):\nmy-service-bg" % str(shell_info.get("profile_hint", "~/.bashrc"))
 	_script_edit.text = str(_draft.get("script", ""))
+	var sync_script_hl: Callable = func():
+		if _script_edit != null and is_instance_valid(_script_edit):
+			_script_edit.highlight_current_line = _script_edit.has_focus() and not _script_edit.text.is_empty()
+	_script_edit.focus_entered.connect(sync_script_hl)
+	_script_edit.focus_exited.connect(sync_script_hl)
 	_script_edit.text_changed.connect(func():
 		if _script_edit != null and is_instance_valid(_script_edit):
 			_draft["script"] = _script_edit.text
+			_script_edit.highlight_current_line = _script_edit.has_focus() and not _script_edit.text.is_empty()
 	)
 	vb.add_child(_script_edit)
 

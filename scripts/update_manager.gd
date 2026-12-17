@@ -147,7 +147,7 @@ func _process(_delta: float) -> void:
 			_retry_or_fail_download("Превышено время ожидания ответа от GitHub")
 
 func get_current_version() -> String:
-	return str(ProjectSettings.get_setting("application/config/version", "0.7.9")).strip_edges().trim_prefix("v")
+	return str(ProjectSettings.get_setting("application/config/version", "0.8.0")).strip_edges().trim_prefix("v")
 
 static func compare_semver(a: String, b: String) -> int:
 	var pa: Array[int] = _parse_semver(a)
@@ -372,6 +372,8 @@ func _on_api_completed(result: int, response_code: int, headers: PackedStringArr
 	_log("сравнение версий: latest=%s vs current=%s" % [latest, current])
 
 	if latest.is_empty() or compare_semver(latest, current) <= 0:
+		last_release_info.clear()
+		download_completed_100 = false
 		if _is_manual_check:
 			emit_signal("up_to_date", current)
 		return

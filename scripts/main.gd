@@ -6242,21 +6242,56 @@ func _count_visible_tree_rows(item: TreeItem, depth: int = 0) -> int:
 		ch = ch.get_next()
 	return total
 
-func _update_project_tree_adaptive_height() -> void:
+func _get_last_visible_tree_item(item: TreeItem, depth: int = 0) -> TreeItem:
+	if item == null or not is_instance_valid(item) or depth > 32:
+		return null
+	var last_found: TreeItem = null
+	var ch: TreeItem = item.get_first_child()
+	while ch != null and is_instance_valid(ch):
+		last_found = ch
+		if not ch.collapsed:
+			var nested: TreeItem = _get_last_visible_tree_item(ch, depth + 1)
+			if nested != null:
+				last_found = nested
+		ch = ch.get_next()
+	return last_found
+
+func _update_project_tree_adaptive_height(allow_deferred_refit: bool = true) -> void:
 	if _project_tree == null or not is_instance_valid(_project_tree):
 		return
-	var fs: int = maxi(11, ThemeManager.last_font_size - 3)
+	var fs: int = _project_tree.get_theme_font_size("font_size")
+	if fs <= 0:
+		fs = maxi(11, ThemeManager.last_font_size - 3)
 	var avail_h: float = get_viewport_rect().size.y
 	if ui.has("left_stage") and ui["left_stage"] is Control and is_instance_valid(ui["left_stage"]):
 		var ls_h: float = (ui["left_stage"] as Control).size.y
 		if ls_h > 120.0:
 			avail_h = ls_h
 	var max_ratio: float = 0.36 if _project_tree_pinned else 0.34
-	var max_h: float = clampf(floorf(avail_h * max_ratio), 140.0, 390.0)
+	var max_h: float = clampf(floorf(avail_h * max_ratio), 140.0, 420.0)
 	var root_it: TreeItem = _project_tree.get_root()
 	var row_cnt: int = _count_visible_tree_rows(root_it) if root_it != null else 4
-	var row_h: float = maxf(24.0, float(fs) + 12.0)
-	var desired_h: float = clampf(ceilf(float(maxi(2, row_cnt)) * row_h + 16.0), 76.0, max_h)
+	var fnt: Font = _project_tree.get_theme_font("font")
+	var fnt_h: float = ceilf(fnt.get_height(fs)) if fnt != null else ceilf(float(fs) * 1.45)
+	var v_sep: float = float(maxi(0, _project_tree.get_theme_constant("v_separation")))
+	var in_top: float = float(maxi(0, _project_tree.get_theme_constant("inner_item_margin_top")))
+	var in_bot: float = float(maxi(0, _project_tree.get_theme_constant("inner_item_margin_bottom")))
+	var sel_sb: StyleBox = _project_tree.get_theme_stylebox("selected")
+	var item_pad_v: float = (sel_sb.get_margin(SIDE_TOP) + sel_sb.get_margin(SIDE_BOTTOM)) if sel_sb != null else 4.0
+	var panel_sb: StyleBox = _project_tree.get_theme_stylebox("panel")
+	var panel_pad_v: float = (panel_sb.get_margin(SIDE_TOP) + panel_sb.get_margin(SIDE_BOTTOM)) if panel_sb != null else 10.0
+	var row_h: float = maxf(28.0, fnt_h + v_sep + in_top + in_bot + item_pad_v + 2.0)
+	var est_h: float = ceilf(float(maxi(2, row_cnt)) * row_h + panel_pad_v + 10.0)
+	var target_h: float = est_h
+	var last_it: TreeItem = _get_last_visible_tree_item(root_it) if root_it != null else null
+	if last_it != null and is_instance_valid(last_it):
+		var last_rect: Rect2 = _project_tree.get_item_area_rect(last_it)
+		if last_rect.size.y > 4.0:
+			var exact_bottom: float = last_rect.position.y + _project_tree.get_scroll().y + last_rect.size.y
+			if exact_bottom > 4.0:
+				var exact_h: float = ceilf(exact_bottom + panel_pad_v + v_sep + 10.0)
+				target_h = exact_h if not allow_deferred_refit else maxf(est_h, exact_h)
+	var desired_h: float = clampf(target_h, 76.0, max_h)
 	if absf(_project_tree.custom_minimum_size.y - desired_h) > 1.0:
 		_project_tree.custom_minimum_size = Vector2(0.0, desired_h)
 	if _project_tree_pin_btn != null and is_instance_valid(_project_tree_pin_btn):
@@ -6264,6 +6299,8 @@ func _update_project_tree_adaptive_height() -> void:
 		_project_tree_pin_btn.visible = can_pin
 		if not can_pin and _project_tree_pinned:
 			_project_tree_pinned = false
+	if allow_deferred_refit and _project_tree.visible:
+		call_deferred("_update_project_tree_adaptive_height", false)
 	call_deferred("_sync_feed_spacers")
 
 func _on_toggle_project_tree_pin() -> void:

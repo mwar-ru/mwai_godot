@@ -2,6 +2,19 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.8.0]
+### Fixed & Improved
+- **Settings Updates Status (`v<null>`)** (`scripts/settings_drawer.gd`, `scripts/update_manager.gd`):
+  - Fixed the Settings hub "Обновления" row showing `Доступно обновление v<null>!` on the latest version by reading `UpdateManager.last_release_info` with `compare_semver` validation instead of nonexistent `has_update`/`latest_version` properties, and cleared `last_release_info` when up to date.
+- **Settings "Compress Context" Button Styling** (`scripts/settings_drawer.gd`):
+  - Switched `🗜️ Сжать контекст` from permanent accent-active (`is_active=true`) styling to standard neutral action button styling (`is_active=false`).
+- **Slash Commands Shell Editor Placeholder Highlight** (`scripts/ui/slash_commands_modal.gd`):
+  - Removed the stray Godot default `current_line_color` bar and opaque inner `background_color` rectangle over the `llama-bg` placeholder in `_script_edit` (`CodeEdit`), added theme-aware placeholder/line-number/current-line colors, and restricted `highlight_current_line` to focused non-empty text.
+- **Exact Adaptive Project Tree Height** (`scripts/main.gd`):
+  - Measured true rendered `Tree` row metrics (`Font.get_height`, `v_separation`, `selected`/`panel` margins) plus a deferred exact refit via `get_item_area_rect()` on the last visible `TreeItem`, eliminating the persistent ~1-row vertical scrollbar when expanding folders below the height cap.
+- **Auto-Nudge on Intent-Only Agent Turns & Clearer Local Command Warning** (`scripts/mcp_agent_controller.gd`, `scripts/settings_drawer.gd`):
+  - Added `_looks_like_unexecuted_intent()` + automatic continuation nudge (up to 2 per turn) when a model announces an action without emitting any `<mcp_call>`, and clarified the local shell command safety hint in Projects & Git settings.
+
 ## [0.7.9]
 ### Fixed & Improved
 - **Context Overflow Prevention & Seamless Auto-Recovery** (`scripts/api_client.gd`, `scripts/mcp_agent_controller.gd`, `scripts/main.gd`):
