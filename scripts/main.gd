@@ -3415,7 +3415,7 @@ func _on_api_context_overflow(prompt_tokens: int, ctx_limit: int, raw_err: Strin
 					last_m["content"] = lc_s.substr(0, 1400) + "\n... [сокращено под лимит контекста] ...\n" + lc_s.substr(lc_s.length() - 1200)
 			_pending_plain_chat["messages"] = msgs
 			var toast_ov: String = "🗜️ Контекст (%d > %d) — сокращаю историю и повторяю запрос..." % [prompt_tokens, eff_ctx]
-			_show_toast(toast_ov, 4.0)
+			show_toast(toast_ov)
 			set_live_stream_status(toast_ov)
 			api.send_chat(msgs, get_tree(), false)
 			return

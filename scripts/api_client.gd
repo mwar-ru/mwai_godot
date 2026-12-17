@@ -2086,7 +2086,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 				var ovf_p: int = int(ovf.get("prompt_tokens", 0))
 				var ovf_ctx: int = int(ovf.get("ctx_limit", 0))
 				if ovf_ctx >= 1024:
-					_record_model_ctx_limit(base_url, model_name, ovf_ctx)
+					record_model_context_limit(base_url, model_name, ovf_ctx)
 				if ovf_p > 0:
 					calibrate_token_scale(ovf_p, effective_msgs)
 				if context_overflow_detected.get_connections().size() > 0:
