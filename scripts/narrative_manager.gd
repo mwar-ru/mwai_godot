@@ -604,11 +604,69 @@ static func _build_line_numbers_bbcode(line_cnt: int) -> String:
 		arr[i] = str(i + 1)
 	return "[right][code]" + "\n".join(arr) + "[/code][/right]"
 
-static func _update_gutter_numbers(gutter: Control, line_cnt: int, code_fs: int) -> void:
+static var _re_diff_hunk: RegEx = null
+
+static func _compute_diff_line_labels(code_text: String, lang: String) -> PackedStringArray:
+	var l_low: String = lang.strip_edges().to_lower()
+	if l_low != "diff" and l_low != "patch":
+		return PackedStringArray()
+	var lines: PackedStringArray = code_text.split("\n")
+	if _re_diff_hunk == null:
+		_re_diff_hunk = RegEx.create_from_string("^@@\\s*-(\\d+)(?:,\\d+)?\\s*\\+(\\d+)(?:,\\d+)?\\s*@@")
+	var has_hunk: bool = false
+	for raw_ln in lines:
+		if raw_ln.begins_with("@@") and _re_diff_hunk.search(raw_ln) != null:
+			has_hunk = true
+			break
+	if not has_hunk:
+		return PackedStringArray()
+	var out: PackedStringArray = PackedStringArray()
+	out.resize(lines.size())
+	var old_ln: int = 0
+	var new_ln: int = 0
+	var in_hunk: bool = false
+	for i in range(lines.size()):
+		var ln: String = lines[i]
+		if ln.begins_with("+++") or ln.begins_with("---") or ln.begins_with("diff --git") or ln.begins_with("index "):
+			out[i] = ""
+			in_hunk = false
+		elif ln.begins_with("@@"):
+			var hm: RegExMatch = _re_diff_hunk.search(ln)
+			if hm != null:
+				old_ln = int(hm.get_string(1))
+				new_ln = int(hm.get_string(2))
+				in_hunk = true
+			out[i] = "⋯"
+		elif ln.begins_with("... (diff"):
+			out[i] = "…"
+		elif ln.begins_with("\\ No newline"):
+			out[i] = ""
+		elif in_hunk:
+			if ln.begins_with("+"):
+				out[i] = str(new_ln)
+				new_ln += 1
+			elif ln.begins_with("-"):
+				out[i] = str(old_ln)
+				old_ln += 1
+			else:
+				out[i] = str(new_ln)
+				old_ln += 1
+				new_ln += 1
+		else:
+			out[i] = ""
+	return out
+
+static func _update_gutter_numbers(gutter: Control, line_cnt: int, code_fs: int, diff_labels: PackedStringArray = PackedStringArray()) -> void:
 	if gutter == null or not is_instance_valid(gutter):
 		return
 	var n: int = maxi(1, line_cnt)
 	var digits: int = maxi(2, str(n).length())
+	if not diff_labels.is_empty():
+		var max_lbl_len: int = 2
+		for lbl in diff_labels:
+			if lbl.length() > max_lbl_len:
+				max_lbl_len = lbl.length()
+		digits = maxi(digits, max_lbl_len)
 	var min_w: float = float(digits) * float(code_fs) * 0.66 + 12.0
 	gutter.custom_minimum_size = Vector2(min_w, gutter.custom_minimum_size.y)
 	gutter.queue_redraw()
@@ -633,7 +691,7 @@ static func _style_code_hscrollbar(hbar: HScrollBar, pal: Dictionary, dark: bool
 	hbar.add_theme_stylebox_override("grabber_highlight", gr_hl)
 	hbar.add_theme_stylebox_override("grabber_pressed", gr_hl)
 
-static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: int, dark: bool, pal: Dictionary, diff_line_types: PackedInt32Array = PackedInt32Array()) -> Dictionary:
+static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: int, dark: bool, pal: Dictionary, diff_line_types: PackedInt32Array = PackedInt32Array(), diff_line_labels: PackedStringArray = PackedStringArray()) -> Dictionary:
 	var code_row: HBoxContainer = HBoxContainer.new()
 	code_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	code_row.add_theme_constant_override("separation", 8)
@@ -641,13 +699,13 @@ static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: i
 	var mono_f: Font = ThemeManager.get_mono_font()
 	var mono_b: Font = ThemeManager.get_mono_bold_font()
 	var mono_i: Font = ThemeManager.get_mono_italic_font()
-	var diff_types_box: Dictionary = {"types": diff_line_types}
+	var diff_types_box: Dictionary = {"types": diff_line_types, "labels": diff_line_labels}
 
 	var gutter: Control = Control.new()
 	gutter.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	gutter.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	gutter.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_update_gutter_numbers(gutter, line_cnt, code_fs)
+	_update_gutter_numbers(gutter, line_cnt, code_fs, diff_line_labels)
 	code_row.add_child(gutter)
 
 	var sep: ColorRect = ColorRect.new()
@@ -735,6 +793,7 @@ static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: i
 			return
 		var lc: int = maxi(1, code_rtl.get_line_count())
 		var d_types: PackedInt32Array = diff_types_box.get("types", PackedInt32Array()) as PackedInt32Array
+		var d_labels: PackedStringArray = diff_types_box.get("labels", PackedStringArray()) as PackedStringArray
 		var asc: float = df.get_ascent(code_fs)
 		var fh: float = df.get_height(code_fs)
 		var total_h: float = float(code_rtl.get_content_height())
@@ -762,7 +821,9 @@ static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: i
 				elif dt == 3:
 					gutter.draw_rect(Rect2(0.0, ly, gutter.size.x + 8.0, rh), hdr_bg, true)
 			var base_y: float = ly + maxf(0.0, (lh - fh) * 0.5) + asc
-			gutter.draw_string(df, Vector2(0.0, base_y), str(li + 1), HORIZONTAL_ALIGNMENT_RIGHT, draw_w, code_fs, num_col)
+			var ln_lbl: String = d_labels[li] if li < d_labels.size() else str(li + 1)
+			if ln_lbl != "":
+				gutter.draw_string(df, Vector2(0.0, base_y), ln_lbl, HORIZONTAL_ALIGNMENT_RIGHT, draw_w, code_fs, num_col)
 	)
 
 	var hdr_hscroll: HScrollBar = HScrollBar.new()
@@ -954,7 +1015,8 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 		var code_fs: int = ThemeManager.get_code_font_size(font_size)
 		var code_bb: String = "[code]" + CommonStyle.highlight_code_bbcode(code_text, lang) + "[/code]"
 		var diff_lt: PackedInt32Array = _compute_diff_line_types(code_text, lang)
-		var cv: Dictionary = _build_numbered_code_view(code_bb, line_cnt, code_fs, dark, pal, diff_lt)
+		var diff_ll: PackedStringArray = _compute_diff_line_labels(code_text, lang)
+		var cv: Dictionary = _build_numbered_code_view(code_bb, line_cnt, code_fs, dark, pal, diff_lt, diff_ll)
 		body_wrap.add_child(cv["root"] as Control)
 		var hdr_hscroll: HScrollBar = cv["hdr_hscroll"] as HScrollBar
 		hdr_wrap.add_child(hdr_hscroll)
@@ -1205,11 +1267,15 @@ static func notify_user_scroll(ui: Dictionary, scrolled_up: bool = false) -> voi
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
 	if sc != null and is_instance_valid(sc):
 		sc.set_meta("_mw_scroll_gen", next_gen)
-	ui["_user_scrolling_until_ms"] = Time.get_ticks_msec() + (380 if scrolled_up else 180)
+	ui["_user_scrolling_until_ms"] = Time.get_ticks_msec() + (380 if scrolled_up else 140)
 	if ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
 		var lst: Dictionary = ui["_live_stream_state"] as Dictionary
 		if scrolled_up:
 			lst["auto_scroll"] = false
+		elif sc != null and is_instance_valid(sc):
+			var dist_b: float = maxf(0.0, get_max_scroll(sc) - float(sc.scroll_vertical))
+			if dist_b <= 56.0:
+				lst["auto_scroll"] = true
 
 static func capture_visible_scroll_anchor(ui: Dictionary) -> Dictionary:
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
@@ -1288,6 +1354,8 @@ static func _ensure_sort_children_hook(ui: Dictionary) -> void:
 	sc.gui_input.connect(func(ev: InputEvent):
 		if ev is InputEventMouseButton:
 			var mb: InputEventMouseButton = ev as InputEventMouseButton
+			if not mb.pressed:
+				return
 			if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 				NarrativeManager.notify_user_scroll(ui, true)
 			elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
@@ -1295,21 +1363,37 @@ static func _ensure_sort_children_hook(ui: Dictionary) -> void:
 		elif ev is InputEventScreenDrag:
 			var sd: InputEventScreenDrag = ev as InputEventScreenDrag
 			if (OS.has_feature("android") or OS.has_feature("ios")) or sd.device != -1:
-				NarrativeManager.notify_user_scroll(ui, sd.relative.y > 1.0)
+				if sd.relative.y > 3.0:
+					NarrativeManager.notify_user_scroll(ui, true)
+				elif sd.relative.y < -3.0:
+					NarrativeManager.notify_user_scroll(ui, false)
 		elif ev is InputEventPanGesture:
 			var pg: InputEventPanGesture = ev as InputEventPanGesture
-			NarrativeManager.notify_user_scroll(ui, pg.delta.y < -0.05)
+			if pg.delta.y < -0.15:
+				NarrativeManager.notify_user_scroll(ui, true)
+			elif pg.delta.y > 0.15:
+				NarrativeManager.notify_user_scroll(ui, false)
 	)
 	if ui.has("feed_vscrollbar") and ui["feed_vscrollbar"] is VScrollBar:
 		var fvb: VScrollBar = ui["feed_vscrollbar"] as VScrollBar
 		fvb.scrolling.connect(func():
+			if bool(ui.get("_syncing_feed_vbar", false)):
+				return
 			var dist_f: float = maxf(0.0, NarrativeManager.get_max_scroll(sc) - float(sc.scroll_vertical))
-			NarrativeManager.notify_user_scroll(ui, dist_f > 28.0)
+			NarrativeManager.notify_user_scroll(ui, dist_f > 56.0)
 		)
 		fvb.gui_input.connect(func(ev: InputEvent):
-			if ev is InputEventMouseButton or ev is InputEventScreenTouch or ev is InputEventScreenDrag:
+			if bool(ui.get("_syncing_feed_vbar", false)):
+				return
+			if ev is InputEventMouseButton:
+				var fmb: InputEventMouseButton = ev as InputEventMouseButton
+				if not fmb.pressed:
+					return
 				var dist_fg: float = maxf(0.0, NarrativeManager.get_max_scroll(sc) - float(sc.scroll_vertical))
-				NarrativeManager.notify_user_scroll(ui, dist_fg > 28.0)
+				NarrativeManager.notify_user_scroll(ui, dist_fg > 56.0)
+			elif ev is InputEventScreenDrag:
+				var dist_fd: float = maxf(0.0, NarrativeManager.get_max_scroll(sc) - float(sc.scroll_vertical))
+				NarrativeManager.notify_user_scroll(ui, dist_fd > 56.0)
 		)
 
 static func _on_messages_list_sorted(ui: Dictionary) -> void:
@@ -1341,6 +1425,15 @@ static func _on_messages_list_sorted(ui: Dictionary) -> void:
 		_apply_smart_scroll(sc, anchor, rest_b)
 		if ui.has("_sync_feed_vbar_cb") and ui["_sync_feed_vbar_cb"] is Callable:
 			(ui["_sync_feed_vbar_cb"] as Callable).call()
+
+	# 3) При активном автоскролле во время стриминга мгновенно прижимаем ленту к низу после перерасчёта высот
+	if now_ms >= int(ui.get("_user_scrolling_until_ms", 0)) and ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
+		var lst_s: Dictionary = ui["_live_stream_state"] as Dictionary
+		if bool(lst_s.get("auto_scroll", false)):
+			var max_s_live: float = get_max_scroll(sc)
+			if max_s_live > float(sc.scroll_vertical) + 1.0:
+				sc.scroll_vertical = int(roundf(max_s_live))
+				lst_s["last_pinned_v"] = sc.scroll_vertical
 
 static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, current_font_size: int, on_toggle_think: Callable, on_copy_text: Callable, on_toggle_context: Callable, on_toggle_temp_context: Callable, on_delete_message: Callable) -> Dictionary:
 	var pal: Dictionary = ThemeManager.get_palette()
@@ -1510,10 +1603,7 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			var a_rtl: RichTextLabel = _make_rich_label(formatted_narrative, current_font_size)
 			a_vbox.add_child(a_rtl)
 
-		if mcp_calls_var is Array and (mcp_calls_var as Array).size() > 0:
-			var web_srcs: Array[Dictionary] = _extract_web_sources(mcp_calls_var as Array)
-			if not web_srcs.is_empty():
-				a_vbox.add_child(_create_web_sources_panel(web_srcs, current_font_size))
+		# Источники веб-поиска отображаются прямо внутри карточки действия (web_search / web_fetch)
 
 		var saved_model: String = str(e.get("model", "")).strip_edges()
 		var saved_addr: String = str(e.get("address", "")).strip_edges()
@@ -2346,6 +2436,11 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	hdr_btn.text = "%s 🧩 MCP · %s → %s%s · %s%s" % ["▼" if is_open else "▶", srv_name, tool_name, extra_part, status_part, time_part]
 	vbox.add_child(hdr_btn)
 
+	if not is_running:
+		var mc_web_srcs: Array[Dictionary] = _extract_web_sources([mc])
+		if not mc_web_srcs.is_empty():
+			vbox.add_child(_create_web_sources_panel(mc_web_srcs, font_size))
+
 	var details: VBoxContainer = VBoxContainer.new()
 	details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	details.add_theme_constant_override("separation", 6)
@@ -2767,15 +2862,17 @@ static func _finalize_live_code_panel(code_info: Dictionary, code_text: String, 
 	st_live["lines"] = line_cnt
 	if code_rtl != null and is_instance_valid(code_rtl):
 		code_rtl.text = "[code]" + CommonStyle.highlight_code_bbcode(code_text, lang) + "[/code]"
+	var fin_diff_labels: PackedStringArray = _compute_diff_line_labels(code_text, lang)
 	var dt_box_v: Variant = code_info.get("diff_types_box", null)
 	if dt_box_v is Dictionary:
 		(dt_box_v as Dictionary)["types"] = _compute_diff_line_types(code_text, lang)
+		(dt_box_v as Dictionary)["labels"] = fin_diff_labels
 	var diff_bg_l: Variant = code_info.get("diff_bg", null)
 	if diff_bg_l is Control and is_instance_valid(diff_bg_l):
 		(diff_bg_l as Control).queue_redraw()
 	var gutter: Control = code_info.get("gutter", null) as Control
 	if gutter != null and is_instance_valid(gutter):
-		_update_gutter_numbers(gutter, line_cnt, int(code_info.get("code_fs", ThemeManager.get_code_font_size(int(code_info.get("font_size", 16))))))
+		_update_gutter_numbers(gutter, line_cnt, int(code_info.get("code_fs", ThemeManager.get_code_font_size(int(code_info.get("font_size", 16))))), fin_diff_labels)
 	var sync_f: Variant = code_info.get("sync_layout_fn", Callable())
 	if sync_f is Callable and (sync_f as Callable).is_valid():
 		(sync_f as Callable).call_deferred()
@@ -3313,13 +3410,13 @@ static func pin_live_stream_bottom_if_needed(ui: Dictionary) -> void:
 	if sc == null or not is_instance_valid(sc) or not sc.visible:
 		return
 	var max_sc: float = get_max_scroll(sc)
-	if max_sc > float(sc.scroll_vertical) + 2.0:
+	if max_sc > float(sc.scroll_vertical) + 1.0:
 		var target_v: int = int(roundf(max_sc))
 		var diff_v: float = max_sc - float(sc.scroll_vertical)
-		if diff_v <= 24.0 or diff_v >= 160.0:
+		if diff_v <= 40.0 or diff_v >= 140.0:
 			sc.scroll_vertical = target_v
 		else:
-			sc.scroll_vertical = int(roundf(lerpf(float(sc.scroll_vertical), max_sc, 0.55)))
+			sc.scroll_vertical = int(roundf(lerpf(float(sc.scroll_vertical), max_sc, 0.72)))
 	st["last_pinned_v"] = sc.scroll_vertical
 
 static func refresh_live_stream_theme(ui: Dictionary, current_font_size: int, on_copy_text: Callable = Callable()) -> void:
@@ -3570,9 +3667,18 @@ static func update_live_stream_card(ui: Dictionary, raw_text: String, status_tex
 			var st_lv: Dictionary = c_info2.get("st_live", {}) as Dictionary
 			if live_lines != int(st_lv.get("lines", 1)):
 				st_lv["lines"] = live_lines
+				var lv_lang: String = str(c_info2.get("lang", ""))
+				var lv_diff_labels: PackedStringArray = _compute_diff_line_labels(tail, lv_lang)
+				var lv_dt_box: Variant = c_info2.get("diff_types_box", null)
+				if lv_dt_box is Dictionary and not lv_diff_labels.is_empty():
+					(lv_dt_box as Dictionary)["types"] = _compute_diff_line_types(tail, lv_lang)
+					(lv_dt_box as Dictionary)["labels"] = lv_diff_labels
+					var lv_dbg: Variant = c_info2.get("diff_bg", null)
+					if lv_dbg is Control and is_instance_valid(lv_dbg):
+						(lv_dbg as Control).queue_redraw()
 				var g_ctrl: Control = c_info2.get("gutter", null) as Control
 				if g_ctrl != null and is_instance_valid(g_ctrl):
-					_update_gutter_numbers(g_ctrl, live_lines, int(c_info2.get("code_fs", ThemeManager.get_code_font_size(current_font_size))))
+					_update_gutter_numbers(g_ctrl, live_lines, int(c_info2.get("code_fs", ThemeManager.get_code_font_size(current_font_size))), lv_diff_labels)
 			var sf_lv: Variant = c_info2.get("sync_layout_fn", Callable())
 			if sf_lv is Callable and (sf_lv as Callable).is_valid():
 				(sf_lv as Callable).call_deferred()

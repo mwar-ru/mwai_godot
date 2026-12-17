@@ -25,8 +25,11 @@ var _active: bool = false
 var _paused: bool = false
 var _canceled_by_user: bool = false
 var max_steps_limit: int = 0
+signal _user_approval_resolved(approved: bool)
+var _waiting_user_approval: bool = false
 var _step: int = 0
 var _step_budget: int = 0
+var _overflow_retries: int = 0
 var _messages: Array = []
 var _traces: Array = []
 var _pending_narrative: String = ""
@@ -247,6 +250,79 @@ func clear_paused_state() -> void:
 	if _banner != null:
 		_banner.visible = false
 
+func _resolve_user_approval(approved: bool) -> void:
+	if _waiting_user_approval:
+		_waiting_user_approval = false
+		_user_approval_resolved.emit(approved)
+
+func _check_git_tool_approval_async(norm_tool: String, args_dict: Dictionary) -> Dictionary:
+	if git_manager == null or project_manager == null:
+		return {"needs": false}
+	var proj_dir: String = project_manager.active_project_dir
+
+	# 1) Жёсткая проверка границ репозитория и смены адреса remote (ВСЕГДА требует кнопки подтверждения, независимо от настроек)
+	var live_origin: String = ""
+	if host != null and norm_tool in ["git_push", "git_pull", "git_init_or_sync_remote", "github_create_repo", "github_set_repo_visibility", "github_rename_repo", "github_actions_status", "github_actions_wait", "github_actions_logs", "ci_fetch_artifact_images"]:
+		live_origin = await git_manager.get_live_origin_url_async(host.get_tree(), proj_dir)
+	var boundary: Dictionary = git_manager.check_repo_boundary(proj_dir, norm_tool, args_dict, live_origin)
+	if bool(boundary.get("blocked", false)):
+		return {
+			"needs": true,
+			"is_repo_boundary": true,
+			"severity": str(boundary.get("severity", "danger")),
+			"title": str(boundary.get("title", "🛑 Защита границ репозитория")),
+			"details": str(boundary.get("details", "")),
+			"allow_label": str(boundary.get("allow_label", "⚠️ Подтвердить и выполнить")),
+			"decline_label": str(boundary.get("decline_label", "🛑 Заблокировать"))
+		}
+
+	# 2) Ограниченные действия при отключённом allow_push
+	if not git_manager.allow_push and norm_tool in ["git_push", "github_create_repo", "github_set_repo_visibility"]:
+		var det_s: String = ""
+		if norm_tool == "git_push":
+			var rem_s: String = str(args_dict.get("remote", "origin")).strip_edges()
+			var ref_s: String = str(args_dict.get("ref", args_dict.get("branch", ""))).strip_edges()
+			det_s = "Агент хочет выполнить git push (%s%s). Опция «Разрешить push» сейчас выключена в настройках." % [rem_s, (" " + ref_s) if not ref_s.is_empty() else ""]
+		elif norm_tool == "github_create_repo":
+			var nm_s: String = str(args_dict.get("name", args_dict.get("repo", ""))).strip_edges()
+			var priv_s: String = "приватный" if bool(args_dict.get("private", true)) else "публичный"
+			det_s = "Агент хочет создать %s репозиторий «%s». Опция «Разрешить push и создание репо» сейчас выключена." % [priv_s, nm_s]
+		else:
+			var vis_s: String = str(args_dict.get("visibility", "private" if bool(args_dict.get("private", true)) else "public"))
+			det_s = "Агент хочет изменить видимость репозитория на «%s». Опция «Разрешить push» сейчас выключена." % vis_s
+		return {
+			"needs": true,
+			"title": "🔒 Разрешить действие Git / хостинга?",
+			"details": det_s
+		}
+
+	# 4) Локальные команды при отключённом allow_local_commands
+	if not git_manager.allow_local_commands and norm_tool == "project_run_command":
+		var cmd_s: String = str(args_dict.get("command", args_dict.get("cmd", ""))).strip_edges()
+		if cmd_s.length() > 240:
+			cmd_s = cmd_s.substr(0, 240) + "..."
+		return {
+			"needs": true,
+			"title": "🔒 Разрешить запуск локальной команды?",
+			"details": "Команда в папке проекта: %s\nОпция локальных команд сейчас выключена в настройках." % cmd_s
+		}
+
+	return {"needs": false}
+
+func _request_user_approval_async(req_info: Dictionary) -> bool:
+	if host == null or not host.has_method("show_agent_approval_prompt"):
+		return false
+	_waiting_user_approval = true
+	var wait_st: String = "🔒 Ожидаю подтверждения пользователя..."
+	if ui.has("live_status_label"):
+		ui["live_status_label"].text = wait_st
+	if host.has_method("set_live_stream_status"):
+		host.call("set_live_stream_status", wait_st)
+	host.call("show_agent_approval_prompt", req_info, func(ok_v: bool): _resolve_user_approval(ok_v))
+	var approved: bool = await _user_approval_resolved
+	_waiting_user_approval = false
+	return approved and not _canceled_by_user
+
 func on_stream_error() -> void:
 	clear_paused_state()
 	if host != null and host.has_method("clear_live_stream"):
@@ -283,6 +359,10 @@ func _on_cancel_pressed() -> void:
 
 func cancel_by_user() -> Dictionary:
 	_canceled_by_user = true
+	if _waiting_user_approval:
+		if host != null and host.has_method("hide_agent_approval_prompt"):
+			host.call("hide_agent_approval_prompt")
+		_resolve_user_approval(false)
 	return export_interrupted_snapshot()
 
 func set_banner_visible_for_mode(mode: String) -> void:
@@ -432,6 +512,8 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 		cur_u_msg["attachments"] = _user_attachments
 	_messages.append(cur_u_msg)
 
+	_overflow_retries = 0
+	_compact_agent_messages_if_needed()
 	var start_status: String = "🤖 Думаю (инструменты активны)..."
 	ui["live_status_label"].text = start_status
 	if host != null and host.has_method("begin_live_stream"):
@@ -447,6 +529,8 @@ func _sync_live_traces(active_call: Dictionary = {}) -> void:
 	if not active_call.is_empty():
 		combined.append(active_call)
 	host.call("update_live_stream_traces", combined)
+	if active_call.is_empty() and host.has_method("save_live_recovery_checkpoint"):
+		host.call("save_live_recovery_checkpoint", true)
 
 func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 	_step += 1
@@ -549,7 +633,39 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 					host.call("set_live_stream_status", msg)
 			var git_cancel_cb: Callable = func() -> bool:
 				return _canceled_by_user
-			var g_res: Dictionary = await git_manager.execute_tool_async(host.get_tree(), project_manager.active_project_dir, norm_git_tool, args_dict, git_status_cb, git_cancel_cb)
+			var exec_git_args: Dictionary = args_dict.duplicate(true)
+			exec_git_args.erase("_user_approved")
+			var appr_req: Dictionary = await _check_git_tool_approval_async(norm_git_tool, args_dict)
+			if _canceled_by_user:
+				return
+			if bool(appr_req.get("needs", false)):
+				var appr_ok: bool = await _request_user_approval_async(appr_req)
+				if _canceled_by_user:
+					return
+				if appr_ok:
+					exec_git_args["_user_approved"] = true
+					ui["live_status_label"].text = st_git
+					if host != null and host.has_method("set_live_stream_status"):
+						host.call("set_live_stream_status", st_git)
+				else:
+					var is_boundary_block: bool = bool(appr_req.get("is_repo_boundary", false))
+					var decl_msg: String = "🛑 Заблокировано пользователем: смена адреса репозитория или доступ к чужому репозиторию запрещены." if is_boundary_block else "Отклонено пользователем — агент подготовит готовый скрипт/инструкцию для ручного выполнения."
+					_traces.append({
+						"server_name": git_srv_label,
+						"tool_name": norm_git_tool,
+						"arguments": args_dict.duplicate(true),
+						"output": decl_msg,
+						"is_error": is_boundary_block,
+						"elapsed_ms": 1,
+						"expanded": false
+					})
+					_sync_live_traces()
+					if is_boundary_block:
+						results_blocks.append("Результат [%s / %s] (REPO_BOUNDARY_DENIED):\n[REPO_BOUNDARY_DENIED] Пользователь ЗАБЛОКИРОВАЛ обращение к репозиторию с несоответствующим именем или смену адреса репозитория в «%s» (аргументы: %s). НЕ пытайся обойти блокировку, не меняй remote origin и не обращайся к другим репозиториям — работай строго в рамках привязанного репозитория текущего проекта." % [git_srv_label, norm_git_tool, norm_git_tool, JSON.stringify(args_dict)])
+					else:
+						results_blocks.append("Результат [%s / %s] (USER_DECLINED):\n[USER_DECLINED_ACTION] Пользователь отклонил автоматическое выполнение действия «%s» (аргументы: %s). НЕ пытайся обойти запрет и не вызывай этот инструмент повторно — подготовь чистый готовый скрипт или пошаговые команды для ОС %s, чтобы пользователь выполнил их сам." % [git_srv_label, norm_git_tool, norm_git_tool, JSON.stringify(args_dict), OS.get_name()])
+					continue
+			var g_res: Dictionary = await git_manager.execute_tool_async(host.get_tree(), project_manager.active_project_dir, norm_git_tool, exec_git_args, git_status_cb, git_cancel_cb)
 			if _canceled_by_user:
 				return
 			var g_dt: int = maxi(1, Time.get_ticks_msec() - g_t0)
@@ -571,7 +687,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				"expanded": false
 			})
 			_sync_live_traces()
-			if g_ok and (norm_git_tool in ["git_branch", "git_pull", "git_restore", "project_run_command"]) and host != null and host.has_method("_refresh_project_tree_if_open"):
+			if g_ok and (norm_git_tool in ["git_branch", "git_pull", "git_restore", "git_repair_state", "project_run_command"]) and host != null and host.has_method("_refresh_project_tree_if_open"):
 				host.call("_refresh_project_tree_if_open")
 			if g_ok and g_res.has("image_paths") and g_res["image_paths"] is Array:
 				for ip_var in g_res["image_paths"]:
@@ -846,42 +962,121 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 	_compact_agent_messages_if_needed()
 	api.send_chat(_messages, host.get_tree(), false)
 
-func _compact_agent_messages_if_needed() -> void:
-	if api == null or _messages.size() < 8:
-		return
+func _compact_agent_messages_if_needed(force_target_tokens: int = 0) -> bool:
+	if api == null or _messages.size() < 3:
+		return false
 	var ctx_lim: int = int(api.call("get_model_context_limit")) if api.has_method("get_model_context_limit") else 128000
 	if ctx_lim <= 0:
 		ctx_lim = 128000
-	var threshold: int = int(float(ctx_lim) * 0.82)
-	if host != null and host.has_method("get_auto_compress_threshold_tokens"):
+	var reserve_tok: int = clampi(int(float(ctx_lim) * 0.14), 4096, 12288)
+	var safe_ceiling: int = maxi(4096, ctx_lim - reserve_tok)
+	var threshold: int = mini(safe_ceiling, int(float(ctx_lim) * 0.80))
+	if force_target_tokens > 0:
+		threshold = maxi(3072, mini(safe_ceiling, force_target_tokens))
+	elif host != null and host.has_method("get_auto_compress_threshold_tokens"):
 		var cfg_thr: int = int(host.call("get_auto_compress_threshold_tokens"))
 		if cfg_thr > 0:
-			threshold = mini(threshold, cfg_thr)
-	var cur_est: int = ApiClient.estimate_messages_tokens(_messages)
-	if cur_est < threshold:
-		return
-	# Compact older intermediate tool-result turns while keeping system prompt, initial request, and last 6 turns intact
-	var keep_tail: int = 6
-	var end_idx: int = _messages.size() - keep_tail
+			threshold = mini(safe_ceiling, mini(threshold, cfg_thr))
+	var start_est: int = ApiClient.estimate_messages_tokens(_messages)
+	if start_est < threshold:
+		return false
 	var compacted_any: bool = false
-	for i in range(2, end_idx):
+	var keep_tail_1: int = mini(4, maxi(1, _messages.size() - 1))
+	var end_idx_1: int = maxi(1, _messages.size() - keep_tail_1)
+	for i in range(1, end_idx_1):
 		var m_var: Variant = _messages[i]
 		if not (m_var is Dictionary):
 			continue
-		var m: Dictionary = m_var
+		var m: Dictionary = m_var as Dictionary
 		var c_str: String = str(m.get("content", ""))
 		if m.has("attachments") and c_str.begins_with("[MCP_TOOL_RESULTS]"):
 			m.erase("attachments")
 			compacted_any = true
-		if c_str.length() > 700:
+		if c_str.length() > 480:
 			if c_str.begins_with("[MCP_TOOL_RESULTS]"):
-				m["content"] = c_str.substr(0, 520) + "\n... [промежуточный вывод инструмента сокращён для экономии контекста]"
+				m["content"] = c_str.substr(0, 380) + "\n... [вывод инструмента сокращён для экономии контекста]"
 			else:
-				m["content"] = c_str.substr(0, 520) + "\n... [сокращено]"
+				m["content"] = c_str.substr(0, 420) + "\n... [сокращено]"
 			compacted_any = true
+	var cur_est: int = ApiClient.estimate_messages_tokens(_messages)
+	if cur_est >= threshold and _messages.size() > 5:
+		var keep_tail_2: int = mini(3, _messages.size() - 2)
+		var cut_end: int = _messages.size() - keep_tail_2
+		var digest_lines: Array[String] = []
+		for i in range(1, cut_end):
+			var mv2: Variant = _messages[i]
+			if not (mv2 is Dictionary):
+				continue
+			var md2: Dictionary = mv2 as Dictionary
+			var role2: String = str(md2.get("role", "user"))
+			var txt2: String = str(md2.get("content", "")).strip_edges().replace("\n", " ")
+			if txt2.length() > 180:
+				txt2 = txt2.substr(0, 180) + "..."
+			if txt2 != "":
+				digest_lines.append("[%s] %s" % [role2, txt2])
+		if digest_lines.size() > 14:
+			var kept_d: Array[String] = []
+			for di in range(4):
+				kept_d.append(digest_lines[di])
+			kept_d.append("... (пропущено %d промежуточных шагов) ..." % (digest_lines.size() - 12))
+			for di in range(digest_lines.size() - 8, digest_lines.size()):
+				kept_d.append(digest_lines[di])
+			digest_lines = kept_d
+		var new_msgs: Array = [_messages[0]]
+		if not digest_lines.is_empty():
+			new_msgs.append({"role": "system", "content": "[СЖАТАЯ ИСТОРИЯ ПРЕДЫДУЩИХ ШАГОВ]\n" + "\n".join(digest_lines)})
+		for ti in range(cut_end, _messages.size()):
+			new_msgs.append(_messages[ti])
+		_messages = new_msgs
+		compacted_any = true
+		cur_est = ApiClient.estimate_messages_tokens(_messages)
+	if cur_est >= threshold:
+		var target_tok: int = int(float(threshold) * 0.85)
+		for i in range(_messages.size() - 1, 0, -1):
+			if cur_est < target_tok:
+				break
+			var mv3: Variant = _messages[i]
+			if not (mv3 is Dictionary):
+				continue
+			var md3: Dictionary = mv3 as Dictionary
+			var c3: String = str(md3.get("content", ""))
+			if md3.has("attachments") and i < _messages.size() - 1:
+				md3.erase("attachments")
+				compacted_any = true
+			if c3.length() > 1600:
+				var excess_tok: int = maxi(500, cur_est - target_tok)
+				var trim_chars: int = excess_tok * 2
+				var new_len: int = maxi(1000, c3.length() - trim_chars)
+				if new_len < c3.length():
+					var head_n: int = int(float(new_len) * 0.45)
+					var tail_n: int = maxi(300, new_len - head_n)
+					md3["content"] = c3.substr(0, head_n) + "\n... [середина сокращена для укладки в контекст модели] ...\n" + c3.substr(c3.length() - tail_n)
+					compacted_any = true
+					cur_est = ApiClient.estimate_messages_tokens(_messages)
 	if compacted_any and _on_toast.is_valid():
 		var after_est: int = ApiClient.estimate_messages_tokens(_messages)
-		_on_toast.call("🗜️ Рабочий контекст агента уплотнён (%d → %d tok)" % [cur_est, after_est])
+		_on_toast.call("🗜️ Контекст агента автоматически уплотнён (%d → %d tok)" % [start_est, after_est])
+	return compacted_any
+
+func handle_context_overflow_retry(prompt_tokens: int, ctx_limit: int) -> bool:
+	if not _active or _canceled_by_user or api == null or host == null:
+		return false
+	if _overflow_retries >= 2:
+		return false
+	_overflow_retries += 1
+	var eff_ctx: int = ctx_limit if ctx_limit >= 2048 else (int(api.call("get_model_context_limit")) if api.has_method("get_model_context_limit") else 32768)
+	var ratio: float = 0.68 if _overflow_retries == 1 else 0.50
+	var target_tok: int = maxi(3072, int(float(eff_ctx) * ratio))
+	_compact_agent_messages_if_needed(target_tok)
+	var st_ovf: String = "🗜️ Контекст (%d > %d) сжат — продолжаю (попытка %d/2)..." % [prompt_tokens, eff_ctx, _overflow_retries]
+	if ui.has("live_status_label"):
+		ui["live_status_label"].text = st_ovf
+	if host.has_method("set_live_stream_status"):
+		host.call("set_live_stream_status", st_ovf)
+	if _on_toast.is_valid():
+		_on_toast.call(st_ovf)
+	api.send_chat(_messages, host.get_tree(), false)
+	return true
 
 func _run_agent_slash_command(cmd_d: Dictionary, args_dict: Dictionary, extract_dict: Dictionary, results_blocks: Array[String]) -> bool:
 	var c_name: String = str(cmd_d.get("name", ""))
@@ -943,6 +1138,7 @@ func _run_agent_slash_command(cmd_d: Dictionary, args_dict: Dictionary, extract_
 func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) -> void:
 	if _canceled_by_user:
 		return
+	_overflow_retries = 0
 	if thinking.strip_edges() != "":
 		_thinking = (_thinking + "\n\n" + thinking.strip_edges()).strip_edges()
 	var step_cont: int = int(stats_data.get("content_tokens", 0))
@@ -1073,6 +1269,8 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 	var used_mcp_sound: bool = _traces.size() > 0
 	var used_thinking_sound: bool = _thinking.strip_edges() != "" or _acc_thinking_tokens > 0
 	story.chat_story_log.append(entry)
+	if host != null and host.has_method("clear_live_recovery_checkpoint"):
+		host.call("clear_live_recovery_checkpoint")
 	if not _no_context and not _use_temp_context and host.has_method("_recalculate_chat_context_tokens"):
 		host.call("_recalculate_chat_context_tokens")
 	clear_paused_state()
@@ -1095,6 +1293,28 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		host.call_deferred("_maybe_auto_compress_context")
 	if host != null and host.has_method("_dispatch_next_queued_request"):
 		host.call_deferred("_dispatch_next_queued_request")
+
+func peek_live_snapshot() -> Dictionary:
+	if not _active and not _paused and _traces.is_empty() and _thinking.strip_edges() == "" and _pending_narrative.strip_edges() == "":
+		return {}
+	return {
+		"user_text": _user_text,
+		"user_timestamp": _user_timestamp,
+		"attachments": FileAttachmentManager.strip_heavy_fields_for_history(_user_attachments),
+		"traces": _traces.duplicate(true),
+		"mcp_calls": _traces.duplicate(true),
+		"thinking": _thinking,
+		"partial_narrative": _pending_narrative,
+		"no_context": _no_context,
+		"temp_context": _use_temp_context,
+		"acc_content_tokens": _acc_content_tokens,
+		"acc_thinking_tokens": _acc_thinking_tokens,
+		"acc_total_tokens": _acc_total_tokens,
+		"acc_content_time": _acc_content_time,
+		"acc_thinking_time": _acc_thinking_time,
+		"acc_total_time": _acc_total_time,
+		"acc_steps": maxi(1, _acc_steps)
+	}
 
 func export_interrupted_snapshot() -> Dictionary:
 	if not _active and not _paused and _traces.is_empty() and _thinking.strip_edges() == "" and _pending_narrative.strip_edges() == "":

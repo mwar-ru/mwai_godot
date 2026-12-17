@@ -536,6 +536,32 @@ func overwrite_agents_md_with_default() -> Dictionary:
 	refresh_agents_docs_index()
 	return {"ok": true, "path": target}
 
+func needs_agents_md_update() -> Dictionary:
+	if not is_active or active_project_dir == "":
+		return {"needs": false, "reason": ""}
+	var existing_txt: String = ""
+	for cand in ["AGENTS.md", "agents.md", "CLAUDE.md"]:
+		var r: Dictionary = resolve_safe_path(cand)
+		if bool(r.get("ok", false)) and FileAccess.file_exists(str(r["abs_path"])):
+			existing_txt = _read_text_file_safe(str(r["abs_path"]), 24000)
+			break
+	if existing_txt.strip_edges() == "":
+		return {"needs": true, "reason": "Файл AGENTS.md отсутствует — нажмите, чтобы создать актуальный шаблон через ИИ."}
+	var low: String = existing_txt.to_lower()
+	var missing_parts: Array[String] = []
+	if not ("project_edit_file" in low) and not ("project_write_file" in low):
+		missing_parts.append("правила правки файлов")
+	if git_manager != null and git_manager.enabled and not ("git_commit" in low) and not ("github_actions" in low) and not ("ci_fetch_artifact_images" in low):
+		missing_parts.append("раздел Git/CI")
+	if not ("project_generate_icon" in low) and not ("ci_fetch_artifact_images" in low):
+		missing_parts.append("новые инструменты")
+	if missing_parts.is_empty():
+		return {"needs": false, "reason": ""}
+	return {
+		"needs": true,
+		"reason": "AGENTS.md создан в старой версии или вручную (нет: %s). Нажмите, чтобы аккуратно объединить его с актуальным шаблоном без потери ваших правил." % ", ".join(missing_parts)
+	}
+
 func build_agents_merge_user_prompt() -> String:
 	var existing_name: String = "AGENTS.md"
 	var existing_txt: String = ""
@@ -814,7 +840,9 @@ static func build_unified_diff(rel_path: String, old_text: String, new_text: Str
 				a_cnt += 1
 			if kt2 != "-":
 				b_cnt += 1
-		out.append("@@ -%d,%d +%d,%d @@" % [a_start, a_cnt, b_start, b_cnt])
+		var b_end_ln: int = b_start + maxi(0, b_cnt - 1)
+		var rng_hint: String = ("  стр. %d–%d" % [b_start, b_end_ln]) if b_cnt > 1 else (("  стр. %d" % b_start) if b_cnt == 1 else ("  удал. со стр. %d" % a_start))
+		out.append("@@ -%d,%d +%d,%d @@%s" % [a_start, a_cnt, b_start, b_cnt, rng_hint])
 		for k3 in range(hr.x, hr.y + 1):
 			if emitted >= max_diff_lines:
 				out.append("... (diff сокращён: показано %d строк; всего +%d / -%d)" % [max_diff_lines, added, removed])

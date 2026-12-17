@@ -25,7 +25,10 @@ const GIT_GITHUB_TOOLS: Array = [
 	"git_branch",
 	"git_tag",
 	"git_init_or_sync_remote",
+	"git_repair_state",
 	"github_create_repo",
+	"github_set_repo_visibility",
+	"github_rename_repo",
 	"github_actions_status",
 	"github_actions_wait",
 	"github_actions_logs",
@@ -101,8 +104,14 @@ static func normalize_git_tool_name(tool_name: String) -> String:
 			return "git_tag"
 		"init", "git_init", "sync_remote":
 			return "git_init_or_sync_remote"
+		"repair", "repair_git", "git_repair", "git_abort_rebase", "git_fix_state", "git_clean_lock":
+			return "git_repair_state"
 		"create_repo", "create_repository", "github_create_repository", "git_host_create_repo", "host_create_repo":
 			return "github_create_repo"
+		"set_repo_visibility", "repo_visibility", "git_set_repo_visibility", "make_repo_public", "make_repo_private":
+			return "github_set_repo_visibility"
+		"rename_repo", "git_rename_repo", "rename_repository":
+			return "github_rename_repo"
 		"actions_status", "ci_status", "workflow_status", "github_actions", "pipeline_status":
 			return "github_actions_status"
 		"actions_wait", "wait_actions", "wait_ci", "github_wait_actions", "ci_wait", "pipeline_wait":
@@ -261,6 +270,313 @@ func get_workflow_hint(p_id: String = "") -> String:
 			return ".gitlab-ci.yml (GitLab CI)"
 		_:
 			return "локальный Git / произвольный remote"
+
+
+func get_token_permissions_guide(p_id: String = "") -> String:
+	var p: String = p_id.strip_edges().to_lower() if not p_id.strip_edges().is_empty() else get_active_provider()
+	match p:
+		PROVIDER_GITHUB:
+			return "GitHub PAT (рекомендуется Classic PAT с правами: repo + workflow).\n• Для git push, создания репо, смены public/private и переименования:\n  - Classic PAT: галочки repo и workflow.\n  - Fine-grained PAT: Contents (Read & write), Actions (Read & write), Workflows (Read & write), Administration (Read & write — нужно для создания, public/private и переименования)."
+		PROVIDER_GITEA:
+			return "Gitea / Forgejo Access Token:\n• Настройки → Приложения → Создать токен.\n• Нужные права: write:repository (код, push, создание, видимость, переименование) и read:user."
+		PROVIDER_GITLAB:
+			return "GitLab Personal Access Token:\n• User Settings → Access Tokens.\n• Нужные права: api (создание, push, CI, видимость public/private, переименование) или write_repository + read_api для базовой работы."
+		_:
+			return "Режим «Только локальный Git»: токен API не нужен. Используется локальный git CLI и ваши системные SSH-ключи или Credential Manager."
+
+
+func _extract_host_from_url(url: String) -> String:
+	var u: String = url.strip_edges()
+	if u.is_empty():
+		return ""
+	var rx_http: RegEx = RegEx.new()
+	rx_http.compile("^https?://(?:[^/@]+@)?([^/]+)")
+	var m1: RegExMatch = rx_http.search(u)
+	if m1 != null:
+		return m1.get_string(1).strip_edges().to_lower()
+	var rx_ssh: RegEx = RegEx.new()
+	rx_ssh.compile("^(?:ssh://)?(?:[^@]+@)?([^:/]+)")
+	var m2: RegExMatch = rx_ssh.search(u)
+	if m2 != null:
+		return m2.get_string(1).strip_edges().to_lower()
+	return ""
+
+
+func _normalize_repo_id(raw: String) -> String:
+	var s: String = raw.strip_edges()
+	if s.is_empty():
+		return ""
+	var from_url: String = _extract_owner_repo_from_url(s)
+	if not from_url.is_empty():
+		s = from_url
+	while s.begins_with("/"):
+		s = s.substr(1)
+	while s.ends_with("/"):
+		s = s.substr(0, s.length() - 1)
+	if s.to_lower().ends_with(".git"):
+		s = s.substr(0, s.length() - 4)
+	return s.strip_edges().to_lower()
+
+
+func _normalize_remote_url(raw: String) -> String:
+	var s: String = raw.strip_edges()
+	if s.is_empty():
+		return ""
+	var rx_cred: RegEx = RegEx.new()
+	rx_cred.compile("^(https?://)[^/@]+@")
+	s = rx_cred.sub(s, "$1", false)
+	while s.ends_with("/"):
+		s = s.substr(0, s.length() - 1)
+	if s.to_lower().ends_with(".git"):
+		s = s.substr(0, s.length() - 4)
+	return s.to_lower()
+
+
+func get_live_origin_url_async(tree: SceneTree, project_dir: String) -> String:
+	var norm_proj: String = normalize_path(project_dir)
+	if norm_proj.is_empty() or not is_desktop_supported() or tree == null:
+		return ""
+	var r: Dictionary = await _run_git_async(tree, norm_proj, ["remote", "get-url", "origin"], false, 8.0)
+	if bool(r.get("ok", false)):
+		return str(r.get("output", "")).strip_edges()
+	return ""
+
+
+func get_bound_project_repo_info(project_dir: String, live_origin_url: String = "") -> Dictionary:
+	var pcfg: Dictionary = get_project_config(project_dir)
+	var cfg_url: String = str(pcfg.get("remote_url", "")).strip_edges()
+	var cfg_repo: String = str(pcfg.get("github_repo", "")).strip_edges()
+	if cfg_repo.is_empty() and not cfg_url.is_empty():
+		cfg_repo = _extract_owner_repo_from_url(cfg_url)
+	var live_url: String = live_origin_url.strip_edges()
+	var live_repo: String = _extract_owner_repo_from_url(live_url) if not live_url.is_empty() else ""
+	var eff_repo: String = cfg_repo if not cfg_repo.is_empty() else live_repo
+	var eff_url: String = cfg_url if not cfg_url.is_empty() else live_url
+	return {
+		"configured_repo": cfg_repo,
+		"configured_url": cfg_url,
+		"live_origin_url": live_url,
+		"live_origin_repo": live_repo,
+		"effective_repo": eff_repo,
+		"effective_url": eff_url,
+		"has_binding": (not eff_repo.is_empty()) or (not eff_url.is_empty()),
+	}
+
+
+func is_repo_match(bound_repo: String, candidate_repo: String) -> bool:
+	var c: String = _normalize_repo_id(candidate_repo)
+	if c.is_empty():
+		return true
+	var b: String = _normalize_repo_id(bound_repo)
+	if b.is_empty():
+		return false
+	if c == b:
+		return true
+	if not c.contains("/") and b.contains("/"):
+		var b_slug: String = b.substr(b.rfind("/") + 1)
+		if c == b_slug:
+			return true
+	return false
+
+
+func is_remote_url_match(bound_url: String, bound_repo: String, candidate_url: String) -> bool:
+	var cu: String = candidate_url.strip_edges()
+	if cu.is_empty():
+		return true
+	var bu: String = bound_url.strip_edges()
+	var cand_repo: String = _normalize_repo_id(cu)
+	var cand_host: String = _extract_host_from_url(cu)
+	if not bu.is_empty():
+		if _normalize_remote_url(cu) == _normalize_remote_url(bu):
+			return true
+		var bound_host: String = _extract_host_from_url(bu)
+		var bound_r: String = _normalize_repo_id(bu)
+		if not bound_host.is_empty() and not cand_host.is_empty() and bound_host != cand_host:
+			return false
+		if not bound_r.is_empty() and not cand_repo.is_empty() and bound_r == cand_repo:
+			return true
+		return false
+	if not bound_repo.strip_edges().is_empty():
+		if cand_repo.is_empty() or not is_repo_match(bound_repo, cand_repo):
+			return false
+		var active_host: String = _extract_host_from_url(get_active_base_url())
+		if not active_host.is_empty() and not cand_host.is_empty() and cand_host != active_host:
+			return false
+		return true
+	return false
+
+
+func is_repo_override_different(project_dir: String, requested_repo: String, live_origin_url: String = "") -> bool:
+	var req: String = requested_repo.strip_edges()
+	if req.is_empty():
+		return false
+	var info: Dictionary = get_bound_project_repo_info(project_dir, live_origin_url)
+	var eff: String = str(info.get("effective_repo", ""))
+	if eff.is_empty():
+		return true
+	return not is_repo_match(eff, req)
+
+
+func _is_shell_cmd_touching_remote(cmd: String) -> bool:
+	var s: String = cmd.strip_edges()
+	if s.is_empty():
+		return false
+	var rx_remote: RegEx = RegEx.new()
+	rx_remote.compile("(?i)(?:\\bgit\\s+(?:-C\\s+\\S+\\s+|--git-dir(?:=|\\s+)\\S+\\s+|--work-tree(?:=|\\s+)\\S+\\s+)*(?:remote\\s+(?:set-url|add|remove|rm|rename)|config\\b[^\\n]*remote\\.|(?:push|pull|fetch)\\s+[^\\n]*(?:https?://|ssh://|git@))|\\bgh\\s+repo\\b)")
+	return rx_remote.search(s) != null
+
+
+func check_repo_boundary(project_dir: String, tool_name: String, args: Dictionary, live_origin_url: String = "") -> Dictionary:
+	var clean_tool: String = normalize_git_tool_name(tool_name)
+	var info: Dictionary = get_bound_project_repo_info(project_dir, live_origin_url)
+	var cfg_repo: String = str(info.get("configured_repo", ""))
+	var cfg_url: String = str(info.get("configured_url", ""))
+	var live_url: String = str(info.get("live_origin_url", ""))
+	var eff_repo: String = str(info.get("effective_repo", ""))
+	var eff_url: String = str(info.get("effective_url", ""))
+	var has_binding: bool = bool(info.get("has_binding", false))
+	var bound_label: String = eff_repo if not eff_repo.is_empty() else (eff_url if not eff_url.is_empty() else "(не привязан)")
+
+	# 1) Переименование репозитория ВСЕГДА требует явного подтверждения кнопкой
+	if clean_tool == "github_rename_repo":
+		var new_nm: String = str(args.get("new_name", args.get("name", ""))).strip_edges()
+		var req_r: String = str(args.get("repo", "")).strip_edges()
+		var mismatch_note: String = ""
+		if not req_r.is_empty() and is_repo_override_different(project_dir, req_r, live_origin_url):
+			mismatch_note = "\n⚠️ ВНИМАНИЕ: указан репозиторий «%s», который НЕ совпадает с репозиторием проекта «%s»!" % [req_r, bound_label]
+		return {
+			"blocked": true,
+			"severity": "danger",
+			"title": "🛑 Подтвердите переименование репозитория",
+			"details": "Агент хочет переименовать репозиторий «%s» → «%s» и изменить адрес origin.%s" % [req_r if not req_r.is_empty() else bound_label, new_nm, mismatch_note],
+			"allow_label": "⚠️ Разрешить переименование",
+			"decline_label": "🛑 Заблокировать",
+		}
+
+	# 2) Создание нового репозитория поверх привязанного или с именем, отличным от имени проекта
+	if clean_tool == "github_create_repo":
+		var create_nm: String = str(args.get("name", args.get("repo", args.get("repo_name", "")))).strip_edges()
+		if has_binding:
+			return {
+				"blocked": true,
+				"severity": "danger",
+				"title": "🛑 Подтвердите смену/создание репозитория",
+				"details": "У проекта уже привязан репозиторий «%s». Агент предлагает создать новый репозиторий «%s» и переключить на него проект." % [bound_label, create_nm],
+				"allow_label": "⚠️ Разрешить создание и смену",
+				"decline_label": "🛑 Заблокировать",
+			}
+		var derived_slug: String = derive_repo_name_for_project(project_dir)
+		if not create_nm.is_empty() and not derived_slug.is_empty() and sanitize_repo_name(create_nm).to_lower() != derived_slug.to_lower():
+			return {
+				"blocked": true,
+				"severity": "danger",
+				"title": "🛑 Подтвердите имя нового репозитория",
+				"details": "Ожидаемое имя по папке проекта: «%s», но агент предлагает создать репозиторий с другим именем «%s»." % [derived_slug, create_nm],
+				"allow_label": "⚠️ Создать «%s»" % create_nm,
+				"decline_label": "🛑 Заблокировать",
+			}
+
+	# 3) Привязка или смена адреса репозитория через git_init_or_sync_remote
+	if clean_tool == "git_init_or_sync_remote":
+		var req_url: String = str(args.get("remote_url", "")).strip_edges()
+		var req_slug: String = str(args.get("repo_name", args.get("name", ""))).strip_edges()
+		if not req_url.is_empty():
+			if not has_binding:
+				return {
+					"blocked": true,
+					"severity": "danger",
+					"title": "🛑 Подтвердите привязку адреса репозитория",
+					"details": "У проекта ещё не привязан репозиторий. Агент пытается привязать remote origin к адресу:\n%s" % req_url,
+					"allow_label": "⚠️ Разрешить привязку",
+					"decline_label": "🛑 Заблокировать",
+				}
+			if not is_remote_url_match(eff_url, eff_repo, req_url):
+				return {
+					"blocked": true,
+					"severity": "danger",
+					"title": "🛑 Заблокирована смена адреса репозитория",
+					"details": "Текущий репозиторий проекта: «%s»\nАгент пытается переключить remote origin на другой адрес:\n%s\nБез вашего явного подтверждения смена адреса невозможна." % [bound_label, req_url],
+					"allow_label": "⚠️ Разрешить смену адреса",
+					"decline_label": "🛑 Заблокировать",
+				}
+		if not req_slug.is_empty() and not eff_repo.is_empty() and not is_repo_match(eff_repo, req_slug):
+			return {
+				"blocked": true,
+				"severity": "danger",
+				"title": "🛑 Несоответствующее имя репозитория",
+				"details": "Репозиторий проекта: «%s», но агент передал repo_name=«%s» для инициализации Git." % [bound_label, req_slug],
+				"allow_label": "⚠️ Разрешить",
+				"decline_label": "🛑 Заблокировать",
+			}
+
+	# 4) git_push / git_pull: только привязанный origin, никаких прямых URL и проверка совпадения локального origin с конфигом проекта
+	if clean_tool in ["git_push", "git_pull"]:
+		var rem: String = str(args.get("remote", "origin")).strip_edges()
+		if rem.is_empty():
+			rem = "origin"
+		if rem != "origin":
+			return {
+				"blocked": true,
+				"severity": "danger",
+				"title": "🛑 Заблокирован %s в сторонний remote" % clean_tool,
+				"details": "Разрешён только привязанный origin проекта («%s»). Агент пытается выполнить %s с remote=«%s»." % [bound_label, clean_tool, rem],
+				"allow_label": "⚠️ Разрешить разово",
+				"decline_label": "🛑 Заблокировать",
+			}
+		if (not cfg_repo.is_empty() or not cfg_url.is_empty()) and not live_url.is_empty():
+			if not is_remote_url_match(cfg_url, cfg_repo, live_url):
+				return {
+					"blocked": true,
+					"severity": "danger",
+					"title": "🛑 Несовпадение локального origin с репозиторием проекта",
+					"details": "В настройках проекта указан репозиторий «%s», но локальный git origin указывает на:\n%s\nОперация %s остановлена до вашего подтверждения." % [cfg_repo if not cfg_repo.is_empty() else cfg_url, live_url, clean_tool],
+					"allow_label": "⚠️ Разрешить %s" % clean_tool,
+					"decline_label": "🛑 Заблокировать",
+				}
+		var ref_chk: String = str(args.get("ref", args.get("branch", ""))).strip_edges()
+		if ref_chk.begins_with("-") or ref_chk.contains("http://") or ref_chk.contains("https://") or ref_chk.contains("git@"):
+			return {
+				"blocked": true,
+				"severity": "danger",
+				"title": "🛑 Подозрительный параметр %s" % clean_tool,
+				"details": "Агент передал нестандартный параметр ветки/ссылки «%s» в %s." % [ref_chk, clean_tool],
+				"allow_label": "⚠️ Разрешить",
+				"decline_label": "🛑 Заблокировать",
+			}
+
+	# 5) Все API / CI инструменты: жёсткая проверка соответствия имени репозитория проекту
+	if clean_tool in ["github_set_repo_visibility", "github_actions_status", "github_actions_wait", "github_actions_logs", "ci_fetch_artifact_images"]:
+		var req_api_repo: String = str(args.get("repo", "")).strip_edges()
+		if not req_api_repo.is_empty() and is_repo_override_different(project_dir, req_api_repo, live_origin_url):
+			var det_txt: String = ""
+			if not has_binding:
+				det_txt = "У текущего проекта не привязан репозиторий, но агент вызывает «%s» для «%s».\nДоступ к произвольным репозиториям токена заблокирован без вашего подтверждения." % [clean_tool, req_api_repo]
+			else:
+				det_txt = "Репозиторий проекта: «%s»\nАгент пытается вызвать «%s» для ДРУГОГО репозитория: «%s».\nДоступ к репозиториям с несоответствующим именем заблокирован без вашего подтверждения." % [bound_label, clean_tool, req_api_repo]
+			return {
+				"blocked": true,
+				"severity": "danger",
+				"title": "🛑 Заблокирован доступ к чужому репозиторию",
+				"details": det_txt,
+				"allow_label": "⚠️ Разрешить разовый доступ",
+				"decline_label": "🛑 Заблокировать",
+			}
+
+	# 6) Локальные команды: перехват попыток сменить remote или запушить по прямому URL даже при allow_local_commands=true
+	if clean_tool == "project_run_command":
+		var cmd_txt: String = str(args.get("command", args.get("cmd", ""))).strip_edges()
+		if _is_shell_cmd_touching_remote(cmd_txt):
+			var prev_cmd: String = cmd_txt.substr(0, 240) + ("..." if cmd_txt.length() > 240 else "")
+			return {
+				"blocked": true,
+				"severity": "danger",
+				"title": "🛑 Команда затрагивает адрес удалённого репозитория",
+				"details": "Агент пытается выполнить команду, изменяющую remote или обращающуюся к внешнему Git-адресу:\n%s" % prev_cmd,
+				"allow_label": "⚠️ Разрешить команду",
+				"decline_label": "🛑 Заблокировать",
+			}
+
+	return {"blocked": false}
 
 
 func load_config() -> void:
@@ -588,6 +904,8 @@ func _resolve_owner_repo_async(tree: SceneTree, project_dir: String, override_re
 			var detected: String = _extract_owner_repo_from_url(str(r.get("output", "")))
 			if not detected.is_empty():
 				return detected
+	if not project_dir.strip_edges().is_empty():
+		return ""
 	return default_github_repo.strip_edges()
 
 
@@ -952,7 +1270,7 @@ func build_agent_system_prompt(project_dir: String, compact: bool = false) -> St
 	var pcfg: Dictionary = get_project_config(project_dir)
 	var eff_git: String = resolve_effective_git_dir(project_dir)
 	var root_ext: String = normalize_path(external_git_root)
-	var push_note: String = "РАЗРЕШЁН (allow_push=true — можно создавать репо, пушить коммиты и теги)" if allow_push else "ОТКЛЮЧЁН в настройках (только локальные коммиты/ветки, без push и создания репо)"
+	var push_note: String = "РАЗРЕШЁН (allow_push=true — можно пушить, создавать репо и менять public/private автономно)" if allow_push else "ТРЕБУЕТ ПОДТВЕРЖДЕНИЯ ПОЛЬЗОВАТЕЛЯ (allow_push=false — вызови инструмент, приложение покажет пользователю кнопки подтверждения; при отказе подготовь скрипт/инструкцию вручную)"
 	var repo_hint: String = str(pcfg.get("github_repo", "")).strip_edges()
 	var git_loc_note: String = ""
 	if not eff_git.is_empty():
@@ -962,12 +1280,10 @@ func build_agent_system_prompt(project_dir: String, compact: bool = false) -> St
 	else:
 		git_loc_note = "стандартный .git внутри папки проекта"
 
-	var local_cmd_note: String = "project_run_command (опционально включён)" if allow_local_commands else ("отключены — проверка сборки ведётся через CI (" + prov_lbl + ")")
+	var local_cmd_note: String = "project_run_command (РАЗРЕШЁН автономно)" if allow_local_commands else ("по подтверждению пользователя — проверка сборки по умолчанию через CI (" + prov_lbl + "), но при необходимости можно вызвать project_run_command: приложение спросит разрешение у пользователя")
 
 	if compact:
-		var t_list: String = "git_status, git_diff, git_log, git_commit, git_push, git_pull, git_restore, git_branch, git_tag, git_init_or_sync_remote, github_create_repo, github_actions_status, github_actions_wait, github_actions_logs"
-		if allow_local_commands:
-			t_list += ", project_run_command"
+		var t_list: String = "git_status, git_diff, git_log, git_commit, git_push, git_pull, git_restore, git_branch, git_tag, git_init_or_sync_remote, git_repair_state, github_create_repo, github_set_repo_visibility, github_rename_repo, github_actions_status, github_actions_wait, github_actions_logs, ci_fetch_artifact_images, project_run_command"
 		return "\n\n[GIT_HOST_TOOLS] Провайдер: %s (CI: %s). Инструменты (server=\"git\"): %s. Push/Create: %s. Git-хранилище: %s." % [prov_lbl, wf_hint, t_list, push_note, git_loc_note]
 
 	var lines: Array[String] = [
@@ -995,16 +1311,19 @@ func build_agent_system_prompt(project_dir: String, compact: bool = false) -> St
 		"12. github_actions_status (алиас: ci_status) {\"repo\": \"\", \"limit\": 5, \"run_id\": 0} — мгновенный статус последних сборок CI (%s)." % prov_lbl,
 		"13. github_actions_wait (алиас: ci_wait) {\"repo\": \"\", \"run_id\": 0, \"branch\": \"\", \"timeout_sec\": 300} — ДОЖДАТЬСЯ завершения сборки CI после push! Если сборка упадёт — инструмент сам вернёт хвост лога упавшего job'а.",
 		"14. github_actions_logs (алиас: ci_logs) {\"repo\": \"\", \"job_id\": 123456, \"tail_lines\": 180} — прочитать лог конкретного job'а CI.",
-		"15. ci_fetch_artifact_images (алиас: ci_screenshots) {\"repo\": \"\", \"run_id\": 0, \"artifact_name\": \"\", \"max_images\": 4} — скачать PNG/JPG/WebP скриншоты из артефакта сборки CI (GitHub Actions / GitLab CI) и прикрепить их прямо в визуальный контекст для проверки вёрстки и UI.",
+		"15. ci_fetch_artifact_images (алиас: ci_screenshots) {\"repo\": \"\", \"run_id\": 0, \"artifact_name\": \"\", \"max_images\": 4} — скачать PNG/JPG/WebP скриншоты из артефакта сборки CI и прикрепить их в визуальный контекст.",
+		"16. git_repair_state {\"action\": \"abort_and_clean|sync_branch_to_remote\", \"branch\": \"main\"} — безопасно починить зависший rebase/merge/index.lock (в том числе во внешнем --git-dir) или синхронизировать detached HEAD с origin/<branch>. Не требует локальных shell-команд!",
+		"17. github_set_repo_visibility {\"visibility\": \"public|private\", \"repo\": \"\"} — переключить видимость репозитория (public/private) на %s." % prov_lbl,
+		"18. github_rename_repo {\"new_name\": \"new-repo-name\", \"repo\": \"\"} — переименовать репозиторий на %s и обновить origin (ВСЕГДА требует подтверждения пользователя!)." % prov_lbl,
+		"19. project_run_command {\"command\": \"...\", \"timeout_sec\": 60} — выполнить команду сборки/теста в папке проекта (автономно при allow_local_commands=true, иначе запросит подтверждение у пользователя).",
 	]
-	if allow_local_commands:
-		lines.append("15. project_run_command {\"command\": \"...\", \"timeout_sec\": 60} — (опционально) выполнить команду сборки/теста внутри папки проекта.")
 	lines.append("")
-	lines.append("СТАНДАРТНЫЙ АВТОНОМНЫЙ ЦИКЛ РАЗРАБОТКИ (CI по умолчанию):")
-	lines.append("- Если проект новый и пользователь назвал имя репозитория — вызови github_create_repo, сразу получишь готовый Git и origin.")
-	lines.append("- Создай/отредактируй файлы проекта (включая %s при необходимости CI)." % wf_hint)
-	lines.append("- Сделай git_commit → git_push → github_actions_wait.")
-	lines.append("- Если сборка CI упала, проанализируй возвращённый лог ошибки, исправь код, снова сделай git_commit → git_push → github_actions_wait и доведи сборку до зелёного статуса!")
+	lines.append("СТАНДАРТНЫЙ АВТОНОМНЫЙ ЦИКЛ И БЕЗОПАСНОСТЬ:")
+	lines.append("- ЖЁСТКАЯ ЗАЩИТА РЕПОЗИТОРИЯ: ты привязан строго к репозиторию активного проекта. Доступ к репозиториям с другим именем, привязка/смена remote_url, git push/pull в не-origin и github_rename_repo ЗАБЛОКИРОВАНЫ на уровне приложения и невозможны без явного нажатия кнопки подтверждения пользователем.")
+	lines.append("- Если локальный Git (в т.ч. внешний .git) застрял в rebase/merge/lock или detached HEAD — вызови git_repair_state вместо ручных shell-команд.")
+	lines.append("- Если нужно действие, требующее разрешения (push/create/visibility при allow_push=false, локальная команда при allow_local_commands=false, или переименование/смена репо) — просто вызови соответствующий инструмент: приложение покажет пользователю кнопки подтверждения / блокировки.")
+	lines.append("- Если пользователь нажал «Отклонить» / «Заблокировать» ([USER_DECLINED_ACTION] или [REPO_BOUNDARY_DENIED]) — НЕ пытайся обойти запрет; при [USER_DECLINED_ACTION] подготовь команды для ручного выполнения, при [REPO_BOUNDARY_DENIED] оставайся строго в рамках текущего репозитория проекта.")
+	lines.append("- Стандартный цикл: правки → git_commit → git_push → github_actions_wait → анализ лога при падении → исправление до зелёной сборки.")
 	lines.append("- НИКОГДА не записывай токены/пароли в файлы проекта, workflow или URL remote — авторизация происходит автоматически.")
 	return "\n".join(lines)
 
@@ -1014,6 +1333,15 @@ func execute_tool_async(tree: SceneTree, project_dir: String, tool_name: String,
 		return {"ok": false, "error": "Интеграция Git / хостинга выключена в настройках."}
 	var clean_tool: String = normalize_git_tool_name(tool_name)
 	var norm_proj: String = normalize_path(project_dir)
+
+	# Defense-in-depth: жёсткая проверка границ репозитория и адреса remote прямо перед выполнением
+	if clean_tool in ["git_push", "git_pull", "git_init_or_sync_remote", "github_create_repo", "github_set_repo_visibility", "github_rename_repo", "github_actions_status", "github_actions_wait", "github_actions_logs", "ci_fetch_artifact_images", "project_run_command"]:
+		var live_orig: String = ""
+		if clean_tool != "project_run_command":
+			live_orig = await get_live_origin_url_async(tree, norm_proj)
+		var sec_chk: Dictionary = check_repo_boundary(norm_proj, clean_tool, args, live_orig)
+		if bool(sec_chk.get("blocked", false)) and not bool(args.get("_user_approved", false)):
+			return {"ok": false, "error": "🛑 Доступ заблокирован защитой границ репозитория: " + str(sec_chk.get("details", "несоответствующий репозиторий или попытка смены адреса без явного подтверждения пользователя."))}
 
 	match clean_tool:
 		"git_status":
@@ -1036,8 +1364,14 @@ func execute_tool_async(tree: SceneTree, project_dir: String, tool_name: String,
 			return await _tool_git_tag(tree, norm_proj, args)
 		"git_init_or_sync_remote":
 			return await _tool_git_init_or_sync_remote(tree, norm_proj, args)
+		"git_repair_state":
+			return await _tool_git_repair_state(tree, norm_proj, args)
 		"github_create_repo":
 			return await _tool_create_repo(tree, norm_proj, args)
+		"github_set_repo_visibility":
+			return await _tool_set_repo_visibility(tree, norm_proj, args)
+		"github_rename_repo":
+			return await _tool_rename_repo(tree, norm_proj, args)
 		"github_actions_status":
 			return await _tool_ci_status(tree, norm_proj, args)
 		"github_actions_wait":
@@ -1125,8 +1459,8 @@ func _tool_git_commit(tree: SceneTree, project_dir: String, args: Dictionary) ->
 func _tool_git_push(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
 	if project_dir.is_empty():
 		return {"ok": false, "error": "Не открыта папка проекта."}
-	if not allow_push:
-		return {"ok": false, "error": "Отправка на сервер (git push) отключена в настройках безопасности. Включите опцию «Разрешить агенту git push, теги и создание репо» в настройках Проектов и Git."}
+	if not allow_push and not bool(args.get("_user_approved", false)):
+		return {"ok": false, "error": "Отправка на сервер (git push) отключена в настройках безопасности и не была подтверждена пользователем."}
 
 	var remote: String = str(args.get("remote", "origin")).strip_edges()
 	if remote.is_empty():
@@ -1308,8 +1642,12 @@ func _tool_create_repo(tree: SceneTree, project_dir: String, args: Dictionary) -
 	var prov_lbl: String = get_provider_label(prov)
 	if prov == PROVIDER_GENERIC:
 		return {"ok": false, "error": "Создание репозитория через API недоступно в режиме «Только Git». Используйте git_init_or_sync_remote с готовым URL."}
-	if not allow_push:
-		return {"ok": false, "error": "Создание репозитория отключено. Включите опцию «Разрешить агенту git push, теги и создание репо» в настройках."}
+	var user_ok: bool = bool(args.get("_user_approved", false))
+	if not allow_push and not user_ok:
+		return {"ok": false, "error": "Создание репозитория отключено в настройках и не было подтверждено пользователем."}
+	var existing_cfg_repo: String = resolve_github_repo(project_dir)
+	if not existing_cfg_repo.is_empty() and not user_ok:
+		return {"ok": false, "error": "У проекта уже задан репозиторий «%s». Замена или создание нового репозитория требует подтверждения пользователя." % existing_cfg_repo}
 	var tok: String = get_active_token()
 	if tok.is_empty():
 		return {"ok": false, "error": "Для создания репозитория на %s укажите токен доступа в настройках." % prov_lbl}
@@ -1381,6 +1719,7 @@ func _tool_create_repo(tree: SceneTree, project_dir: String, args: Dictionary) -
 				"remote_url": clone_url,
 				"repo_name": repo_name,
 				"branch": branch,
+				"_user_approved": true,
 			})
 			if bool(init_res.get("ok", false)):
 				msg_lines.append(str(init_res.get("text", "")))
@@ -1388,6 +1727,205 @@ func _tool_create_repo(tree: SceneTree, project_dir: String, args: Dictionary) -
 				msg_lines.append("⚠ Локальная инициализация Git: " + str(init_res.get("error", "")))
 
 	return {"ok": true, "text": "\n".join(msg_lines)}
+
+
+func _remove_dir_recursive_safe(dir_path: String, allowed_parent: String) -> bool:
+	var norm_d: String = normalize_path(dir_path)
+	var norm_p: String = normalize_path(allowed_parent)
+	if norm_d.is_empty() or norm_p.is_empty() or not norm_d.begins_with(norm_p + "/"):
+		return false
+	if not DirAccess.dir_exists_absolute(norm_d):
+		return false
+	var da: DirAccess = DirAccess.open(norm_d)
+	if da == null:
+		return false
+	da.list_dir_begin()
+	var entry: String = da.get_next()
+	while entry != "":
+		if entry != "." and entry != "..":
+			var full_p: String = norm_d + "/" + entry
+			if da.current_is_dir():
+				_remove_dir_recursive_safe(full_p, norm_p)
+			else:
+				DirAccess.remove_absolute(full_p)
+		entry = da.get_next()
+	da.list_dir_end()
+	return DirAccess.remove_absolute(norm_d) == OK
+
+
+func _tool_git_repair_state(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
+	if project_dir.is_empty():
+		return {"ok": false, "error": "Не открыта папка проекта."}
+	if not is_desktop_supported():
+		return {"ok": false, "error": "Восстановление локального Git поддерживается только на Desktop."}
+	var action: String = str(args.get("action", "abort_and_clean")).strip_edges().to_lower()
+	var pcfg: Dictionary = get_project_config(project_dir)
+	var target_branch: String = str(args.get("branch", pcfg.get("default_branch", "main"))).strip_edges()
+	if target_branch.is_empty():
+		target_branch = "main"
+
+	var actual_git_dir: String = resolve_effective_git_dir(project_dir)
+	if actual_git_dir.is_empty() or not DirAccess.dir_exists_absolute(actual_git_dir):
+		var rev_g: Dictionary = await _run_git_async(tree, project_dir, ["rev-parse", "--absolute-git-dir"], false, 15.0)
+		if bool(rev_g.get("ok", false)):
+			actual_git_dir = normalize_path(str(rev_g.get("output", "")).strip_edges())
+		elif DirAccess.dir_exists_absolute(project_dir + "/.git"):
+			actual_git_dir = normalize_path(project_dir + "/.git")
+
+	var notes: Array[String] = []
+	if action == "sync_branch_to_remote":
+		var por: Dictionary = await _run_git_async(tree, project_dir, ["status", "--porcelain"], false, 15.0)
+		if bool(por.get("ok", false)) and not str(por.get("output", "")).strip_edges().is_empty():
+			return {"ok": false, "error": "Рабочая папка содержит незакоммиченные изменения. Сначала сделайте git_commit или откатите ненужные файлы, чтобы не потерять правки."}
+		var fr: Dictionary = await _run_git_async(tree, project_dir, ["fetch", "origin"], true, 60.0)
+		if not bool(fr.get("ok", false)):
+			return {"ok": false, "error": "Не удалось выполнить git fetch origin: " + str(fr.get("output", ""))}
+		var co: Dictionary = await _run_git_async(tree, project_dir, ["checkout", "-B", target_branch, "origin/" + target_branch], false, 30.0)
+		if not bool(co.get("ok", false)):
+			return {"ok": false, "error": "Не удалось переключить ветку %s на origin/%s: %s" % [target_branch, target_branch, str(co.get("output", ""))]}
+		notes.append("✓ Ветка %s синхронизирована с origin/%s (detached HEAD устранён)." % [target_branch, target_branch])
+	else:
+		for abort_cmd in [["rebase", "--abort"], ["merge", "--abort"], ["cherry-pick", "--abort"]]:
+			var ar: Dictionary = await _run_git_async(tree, project_dir, abort_cmd, false, 15.0)
+			if bool(ar.get("ok", false)):
+				notes.append("✓ Выполнено git %s" % " ".join(abort_cmd))
+		if not actual_git_dir.is_empty() and DirAccess.dir_exists_absolute(actual_git_dir):
+			for state_dir in ["rebase-merge", "rebase-apply"]:
+				var sd_path: String = actual_git_dir + "/" + state_dir
+				if DirAccess.dir_exists_absolute(sd_path):
+					if _remove_dir_recursive_safe(sd_path, actual_git_dir):
+						notes.append("✓ Удалён зависший каталог %s" % state_dir)
+			for state_file in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "AUTO_MERGE", "index.lock", "HEAD.lock", "ORIG_HEAD.lock"]:
+				var sf_path: String = actual_git_dir + "/" + state_file
+				if FileAccess.file_exists(sf_path):
+					if DirAccess.remove_absolute(sf_path) == OK:
+						notes.append("✓ Удалён зависший файл %s" % state_file)
+		if notes.is_empty():
+			notes.append("Зависших состояний rebase/merge/lock не обнаружено.")
+
+	var st_after: Dictionary = await _run_git_async(tree, project_dir, ["status", "--short", "--branch"], false, 15.0)
+	if bool(st_after.get("ok", false)):
+		notes.append("Текущий git status:\n" + str(st_after.get("output", "")).strip_edges())
+	return {"ok": true, "text": "\n".join(notes)}
+
+
+func _tool_set_repo_visibility(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
+	var prov: String = get_active_provider()
+	var prov_lbl: String = get_provider_label(prov)
+	if prov == PROVIDER_GENERIC:
+		return {"ok": false, "error": "Смена видимости репозитория через API недоступна в режиме «Только Git»."}
+	if not allow_push and not bool(args.get("_user_approved", false)):
+		return {"ok": false, "error": "Изменение видимости репозитория отключено в настройках (allow_push=false) и не подтверждено пользователем."}
+	var tok: String = get_active_token()
+	if tok.is_empty():
+		return {"ok": false, "error": "Для смены видимости репозитория на %s укажите токен доступа в настройках." % prov_lbl}
+
+	var vis_str: String = str(args.get("visibility", "")).strip_edges().to_lower()
+	var is_private: bool = true
+	if vis_str == "public":
+		is_private = false
+	elif vis_str == "private":
+		is_private = true
+	elif args.has("private"):
+		is_private = bool(args.get("private", true))
+	else:
+		return {"ok": false, "error": "Укажите параметр visibility: \"public\" или \"private\"."}
+
+	var owner_repo: String = await _resolve_owner_repo_async(tree, project_dir, str(args.get("repo", "")))
+	if owner_repo.is_empty():
+		return {"ok": false, "error": "Не удалось определить репозиторий (owner/repo). Укажите его в настройках проекта."}
+
+	var base: String = get_active_base_url()
+	var api_url: String = ""
+	var method: int = HTTPClient.METHOD_PATCH
+	var payload: Dictionary = {}
+	if prov == PROVIDER_GITHUB:
+		api_url = "https://api.github.com/repos/%s" % owner_repo
+		payload = {"private": is_private}
+	elif prov == PROVIDER_GITEA:
+		if base.is_empty():
+			return {"ok": false, "error": "Укажите URL сервера Gitea / Forgejo в настройках."}
+		api_url = "%s/api/v1/repos/%s" % [base, owner_repo]
+		payload = {"private": is_private}
+	elif prov == PROVIDER_GITLAB:
+		method = HTTPClient.METHOD_PUT
+		api_url = "%s/api/v4/projects/%s" % [base, owner_repo.uri_encode()]
+		payload = {"visibility": "private" if is_private else "public"}
+
+	var res: Dictionary = await _http_request_async(tree, api_url, method, JSON.stringify(payload), true)
+	if not bool(res.get("ok", false)):
+		var st_c: int = int(res.get("status", 0))
+		var perm_hint: String = ""
+		if st_c == 403 or st_c == 404:
+			perm_hint = "\n💡 Проверьте права токена: " + get_token_permissions_guide(prov)
+		return {"ok": false, "error": "Не удалось изменить видимость %s на %s: %s%s" % [owner_repo, prov_lbl, str(res.get("error", "")), perm_hint]}
+	return {"ok": true, "text": "✓ Репозиторий %s на %s теперь %s." % [owner_repo, prov_lbl, "приватный (private)" if is_private else "публичный (public)"]}
+
+
+func _tool_rename_repo(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
+	var prov: String = get_active_provider()
+	var prov_lbl: String = get_provider_label(prov)
+	if prov == PROVIDER_GENERIC:
+		return {"ok": false, "error": "Переименование репозитория через API недоступно в режиме «Только Git»."}
+	if not bool(args.get("_user_approved", false)):
+		return {"ok": false, "error": "Переименование репозитория ВСЕГДА требует явного подтверждения пользователя."}
+	var tok: String = get_active_token()
+	if tok.is_empty():
+		return {"ok": false, "error": "Для переименования репозитория на %s укажите токен доступа в настройках." % prov_lbl}
+
+	var raw_new: String = str(args.get("new_name", args.get("name", ""))).strip_edges()
+	var new_slug: String = sanitize_repo_name(raw_new)
+	if raw_new.is_empty() or new_slug.is_empty():
+		return {"ok": false, "error": "Укажите корректное новое имя репозитория в параметре new_name."}
+
+	var owner_repo: String = await _resolve_owner_repo_async(tree, project_dir, str(args.get("repo", "")))
+	if owner_repo.is_empty():
+		return {"ok": false, "error": "Не удалось определить текущий репозиторий (owner/repo)."}
+
+	var base: String = get_active_base_url()
+	var api_url: String = ""
+	var method: int = HTTPClient.METHOD_PATCH
+	var payload: Dictionary = {}
+	if prov == PROVIDER_GITHUB:
+		api_url = "https://api.github.com/repos/%s" % owner_repo
+		payload = {"name": new_slug}
+	elif prov == PROVIDER_GITEA:
+		if base.is_empty():
+			return {"ok": false, "error": "Укажите URL сервера Gitea / Forgejo в настройках."}
+		api_url = "%s/api/v1/repos/%s" % [base, owner_repo]
+		payload = {"name": new_slug}
+	elif prov == PROVIDER_GITLAB:
+		method = HTTPClient.METHOD_PUT
+		api_url = "%s/api/v4/projects/%s" % [base, owner_repo.uri_encode()]
+		payload = {"name": new_slug, "path": new_slug}
+
+	var res: Dictionary = await _http_request_async(tree, api_url, method, JSON.stringify(payload), true)
+	if not bool(res.get("ok", false)):
+		var st_c: int = int(res.get("status", 0))
+		var perm_hint: String = ""
+		if st_c == 403 or st_c == 404:
+			perm_hint = "\n💡 Проверьте права токена: " + get_token_permissions_guide(prov)
+		return {"ok": false, "error": "Не удалось переименовать %s на %s: %s%s" % [owner_repo, prov_lbl, str(res.get("error", "")), perm_hint]}
+
+	var parsed: Variant = JSON.parse_string(str(res.get("body", "")))
+	var new_full: String = owner_repo.substr(0, owner_repo.rfind("/") + 1) + new_slug if owner_repo.contains("/") else new_slug
+	var new_clone: String = "%s/%s.git" % [base, new_full]
+	if parsed is Dictionary:
+		var pd: Dictionary = parsed as Dictionary
+		new_full = str(pd.get("full_name", pd.get("path_with_namespace", new_full)))
+		new_clone = str(pd.get("clone_url", pd.get("http_url_to_repo", new_clone)))
+
+	var out_lines: Array[String] = ["✓ Репозиторий переименован: %s → %s" % [owner_repo, new_full]]
+	if not project_dir.is_empty():
+		var pcfg: Dictionary = get_project_config(project_dir)
+		pcfg["github_repo"] = new_full
+		pcfg["remote_url"] = new_clone
+		set_project_config(project_dir, pcfg)
+		if is_desktop_supported():
+			var sr: Dictionary = await _run_git_async(tree, project_dir, ["remote", "set-url", "origin", new_clone], false, 15.0)
+			if bool(sr.get("ok", false)):
+				out_lines.append("✓ Обновлён локальный remote origin → " + new_clone)
+	return {"ok": true, "text": "\n".join(out_lines)}
 
 
 func _tool_ci_status(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
@@ -1855,8 +2393,8 @@ func _tool_ci_logs(tree: SceneTree, project_dir: String, args: Dictionary) -> Di
 
 
 func _tool_project_run_command(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
-	if not allow_local_commands:
-		return {"ok": false, "error": "Локальные команды сборки отключены в настройках (по умолчанию проверка выполняется через CI). Включите опцию в настройках Проектов и Git, если нужна локальная сборка."}
+	if not allow_local_commands and not bool(args.get("_user_approved", false)):
+		return {"ok": false, "error": "Локальные команды сборки отключены в настройках и не были подтверждены пользователем."}
 	if not is_desktop_supported():
 		return {"ok": false, "error": "Локальные команды поддерживаются только на Desktop."}
 	if project_dir.is_empty() or not DirAccess.dir_exists_absolute(project_dir):

@@ -22,6 +22,9 @@ var slash_modal: SlashCommandsModal
 var _pending_post_agent_action: String = ""
 var _user_preferred_fast_mode: bool = true
 const MODEL_EFFORT_PREFS_PATH: String = "user://model_reasoning_efforts.json"
+const LIVE_RECOVERY_CHECKPOINT_PATH: String = "user://live_recovery_checkpoint.json"
+var _live_checkpoint_last_ms: int = 0
+var _last_crash_recovered: bool = false
 var _model_effort_prefs: Dictionary = {}
 var _reasoning_effort_backdrop: Control = null
 var _reasoning_effort_popup: PanelContainer = null
@@ -147,6 +150,13 @@ var _project_banner_badge: Label = null
 var _project_banner_agents_btn: Button = null
 var _project_banner_switch_btn: Button = null
 var _project_banner_exit_btn: Button = null
+var _approval_banner: PanelContainer = null
+var _approval_title_lbl: Label = null
+var _approval_details_lbl: Label = null
+var _approval_allow_btn: Button = null
+var _approval_decline_btn: Button = null
+var _approval_callback: Callable = Callable()
+var _approval_severity: String = "warn"
 var _project_tree_wrap: PanelContainer = null
 var _project_tree_pin_btn: Button = null
 var _project_tree: Tree = null
@@ -388,6 +398,8 @@ func _finish_startup_async() -> void:
 		api.model_reasoning_capability_updated.connect(_on_model_reasoning_capability_updated)
 	if api.has_signal("reasoning_efforts_discovered"):
 		api.reasoning_efforts_discovered.connect(_on_api_reasoning_efforts_discovered)
+	if api.has_signal("context_overflow_detected"):
+		api.context_overflow_detected.connect(_on_api_context_overflow)
 	settings_drawer.set_mcp_managers(mcp_manager, custom_api_manager)
 	web_search_manager.enabled = settings_drawer.web_search_enabled
 	settings_drawer.open_vendors_requested.connect(_on_open_vendors_pressed)
@@ -529,6 +541,7 @@ func _finish_startup_async() -> void:
 	project_picker_modal.project_selected.connect(_enter_project_mode)
 	project_picker_modal.exit_project_requested.connect(_exit_project_mode)
 	_setup_project_banner()
+	_setup_approval_banner()
 	image_viewer_modal = ImageViewerModal.new()
 	add_child(image_viewer_modal)
 	image_viewer_modal.open_external_requested.connect(_on_open_attachment_path_external)
@@ -584,10 +597,18 @@ func _finish_startup_async() -> void:
 			set_mode(initial_mode)
 	else:
 		set_mode(initial_mode)
+	var recovered_crash: bool = false
 	if initial_mode == "chat" and not restore_sandbox_on_start and project_manager != null:
 		var restore_proj_dir: String = project_manager.get_restore_project_dir()
 		if restore_proj_dir != "":
 			_enter_project_mode(restore_proj_dir, true)
+			recovered_crash = _last_crash_recovered
+		else:
+			recovered_crash = _recover_crash_checkpoint_if_any()
+	elif initial_mode == "chat" and not restore_sandbox_on_start:
+		recovered_crash = _recover_crash_checkpoint_if_any()
+	if recovered_crash:
+		pending_to_resume.clear()
 	ui["_initial_snap_until_ms"] = Time.get_ticks_msec() + 650
 	if ui.has("_feed_render_job") and ui["_feed_render_job"] is Dictionary:
 		(ui["_feed_render_job"] as Dictionary)["ready_at_ms"] = Time.get_ticks_msec() + 450
@@ -720,12 +741,16 @@ func _bind_events() -> void:
 			_kb_anim_lock_until_ms = 0
 			ui["_kb_anim_lock_until_ms"] = 0
 			_syncing_feed_vbar = true
+			ui["_syncing_feed_vbar"] = true
 			m_sc_w.scroll_vertical = int(roundf(v))
 			_kb_locked_bottom_y = float(m_sc_w.scroll_vertical) + m_sc_w.size.y - _last_bot_reserve_h
 			_syncing_feed_vbar = false
+			ui["_syncing_feed_vbar"] = false
 			if is_generating and m_sc_w.visible:
 				var dist_gen_f: float = maxf(0.0, NarrativeManager.get_max_scroll(m_sc_w) - float(m_sc_w.scroll_vertical))
 				_user_scrolled_up_during_gen = (dist_gen_f > 140.0)
+				if dist_gen_f <= 56.0 and ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
+					(ui["_live_stream_state"] as Dictionary)["auto_scroll"] = true
 			if _tray_has_unread_response:
 				_check_clear_tray_unread_on_view()
 			if _startup_settle_done:
@@ -1711,6 +1736,7 @@ func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, cus
 		}
 		begin_live_stream(text, "Подготовка инструментов...", "chat", req_atts)
 		mcp_agent.start_chat(text, _pending_user_timestamp, req_no_ctx, req_tmp_ctx, req_atts)
+		save_live_recovery_checkpoint(true)
 	else:
 		if mcp_agent != null:
 			mcp_agent.clear_paused_state()
@@ -1723,8 +1749,11 @@ func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, cus
 			"no_context": req_no_ctx,
 			"temp_context": req_tmp_ctx,
 			"est_prev_ctx": int(built["est_prev_ctx"]),
-			"est_msg": int(built["est_msg"])
+			"est_msg": int(built["est_msg"]),
+			"messages": (built["messages"] as Array).duplicate(true),
+			"overflow_retried": false
 		}
+		save_live_recovery_checkpoint(true)
 		api.send_chat(built["messages"], get_tree(), false)
 
 func _submit_input() -> void:
@@ -1996,6 +2025,7 @@ func _on_stream_canceled(partial_narrative: String, partial_thinking: String, st
 			"assistant_temp_context": has_real_content and c_tmp_ctx
 		}
 		story.chat_story_log.append(entry_c)
+		clear_live_recovery_checkpoint()
 		_pending_user_timestamp = ""
 		story.pending_user_action = ""
 		if not c_no_ctx and not c_tmp_ctx:
@@ -2139,6 +2169,7 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		if not gen_files.is_empty():
 			show_toast("Сохранено сгенерированных файлов: %d" % gen_files.size())
 		var pc_has_think: bool = thinking.strip_edges() != "" or th_tok > 0
+		clear_live_recovery_checkpoint()
 		_notify_ai_event(SoundManager.SOUND_CHAT_THINKING if pc_has_think else SoundManager.SOUND_CHAT_REPLY, final_nar_text)
 		_trigger_auto_save()
 		if not pc_no_ctx and not pc_tmp_ctx:
@@ -2312,6 +2343,7 @@ func _on_stream_error(msg: String) -> void:
 			"assistant_temp_context": false
 		}
 		story.chat_story_log.append(err_entry)
+		clear_live_recovery_checkpoint()
 		_ctx_stats_frame = -1
 		_pending_user_timestamp = ""
 		story.pending_user_action = ""
@@ -2504,11 +2536,13 @@ func _sync_compress_button_state() -> void:
 func get_auto_compress_threshold_tokens() -> int:
 	if settings_drawer == null or not settings_drawer.auto_compress_enabled:
 		return 0
-	if settings_drawer.auto_compress_mode == "tokens":
-		return clampi(settings_drawer.auto_compress_tokens, 4000, 1000000)
 	var ctx_lim: int = _get_active_context_limit()
+	var reserve_tok: int = clampi(int(float(ctx_lim) * 0.14), 4096, 12288)
+	var safe_max: int = maxi(2048, ctx_lim - reserve_tok)
+	if settings_drawer.auto_compress_mode == "tokens":
+		return mini(safe_max, clampi(settings_drawer.auto_compress_tokens, 4000, 1000000))
 	var pct: int = clampi(settings_drawer.auto_compress_percent, 30, 95)
-	return maxi(2000, int(round(float(ctx_lim) * float(pct) / 100.0)))
+	return mini(safe_max, maxi(2000, int(round(float(ctx_lim) * float(pct) / 100.0))))
 
 func _maybe_auto_compress_context() -> void:
 	if settings_drawer == null or not settings_drawer.auto_compress_enabled:
@@ -3006,12 +3040,14 @@ func _sync_feed_vscrollbar_values() -> void:
 	if not has_scroll:
 		return
 	_syncing_feed_vbar = true
+	ui["_syncing_feed_vbar"] = true
 	f_vb.min_value = nat_vb.min_value
 	f_vb.max_value = max_v
 	f_vb.page = page_v
 	f_vb.step = nat_vb.step
 	f_vb.value = nat_vb.value
 	_syncing_feed_vbar = false
+	ui["_syncing_feed_vbar"] = false
 
 func _sync_feed_spacers() -> void:
 	var ls_c: Control = ui.get("left_stage", null) as Control
@@ -3358,6 +3394,32 @@ func _apply_model_reasoning_mode(show_notice: bool = false) -> void:
 func _on_model_reasoning_capability_updated(_cap: String, _reason: String) -> void:
 	_apply_model_reasoning_mode(true)
 	_sync_status_controls_popup_state()
+
+func _on_api_context_overflow(prompt_tokens: int, ctx_limit: int, raw_err: String) -> void:
+	var eff_ctx: int = ctx_limit if ctx_limit >= 1024 else _get_active_context_limit()
+	if mcp_agent != null and mcp_agent.is_active() and mcp_agent.has_method("handle_context_overflow_retry"):
+		if bool(mcp_agent.call("handle_context_overflow_retry", prompt_tokens, eff_ctx)):
+			return
+	if not _pending_plain_chat.is_empty() and not bool(_pending_plain_chat.get("overflow_retried", false)):
+		var pm_var: Variant = _pending_plain_chat.get("messages", [])
+		if pm_var is Array and (pm_var as Array).size() > 2:
+			_pending_plain_chat["overflow_retried"] = true
+			var msgs: Array = (pm_var as Array).duplicate(true)
+			var target_tok: int = maxi(3072, int(float(eff_ctx) * 0.68))
+			while msgs.size() > 2 and ApiClient.estimate_messages_tokens(msgs) > target_tok:
+				msgs.remove_at(1)
+			if ApiClient.estimate_messages_tokens(msgs) > target_tok and msgs.size() >= 2 and msgs[msgs.size() - 1] is Dictionary:
+				var last_m: Dictionary = msgs[msgs.size() - 1] as Dictionary
+				var lc_s: String = str(last_m.get("content", ""))
+				if lc_s.length() > 3000:
+					last_m["content"] = lc_s.substr(0, 1400) + "\n... [сокращено под лимит контекста] ...\n" + lc_s.substr(lc_s.length() - 1200)
+			_pending_plain_chat["messages"] = msgs
+			var toast_ov: String = "🗜️ Контекст (%d > %d) — сокращаю историю и повторяю запрос..." % [prompt_tokens, eff_ctx]
+			_show_toast(toast_ov, 4.0)
+			set_live_stream_status(toast_ov)
+			api.send_chat(msgs, get_tree(), false)
+			return
+	_on_stream_error("HTTP 400 (контекст %d > %d): %s" % [prompt_tokens, eff_ctx, raw_err])
 
 func _on_api_reasoning_efforts_discovered(supported_efforts: Array, suggested_effort: String, _bad_effort: String) -> void:
 	if api == null:
@@ -4401,9 +4463,11 @@ func _on_token_received(delta: String) -> void:
 			NarrativeManager.update_live_stream_card(ui, _live_stream_clean_text.substr(0, _live_stream_shown_len), _live_stream_status, layout.current_font_size, Callable(self, "_on_live_code_copied"), true)
 			if story.current_mode == "chat":
 				NarrativeManager.pin_live_stream_bottom_if_needed(ui)
+		save_live_recovery_checkpoint(false)
 
 func _on_thinking_token_received(delta: String) -> void:
 	_live_thinking_pending += delta
+	save_live_recovery_checkpoint(false)
 
 func _on_open_vendors_pressed() -> void:
 	if settings_drawer != null and settings_drawer.is_open:
@@ -5189,6 +5253,7 @@ func _apply_theme_to_ui() -> void:
 	if project_picker_modal != null:
 		project_picker_modal.apply_theme()
 	_style_project_banner()
+	_style_approval_banner()
 	_refresh_idle_status()
 	if layout != null:
 		layout.apply_floating_bar_styles()
@@ -5998,6 +6063,7 @@ func _setup_project_banner() -> void:
 	if left_vbox == null:
 		return
 	_project_banner = PanelContainer.new()
+	ui["project_banner"] = _project_banner
 	_project_banner.visible = false
 	_project_banner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_project_banner.clip_children = CanvasItem.CLIP_CHILDREN_ONLY
@@ -6164,15 +6230,15 @@ func _can_pin_project_tree() -> bool:
 	var is_mob_port: bool = layout != null and layout.is_mobile_view and get_viewport_rect().size.x < get_viewport_rect().size.y
 	return (avail_h >= 620.0) and not is_mob_port
 
-func _count_visible_tree_rows(item: TreeItem) -> int:
-	if item == null:
+func _count_visible_tree_rows(item: TreeItem, depth: int = 0) -> int:
+	if item == null or not is_instance_valid(item) or depth > 32:
 		return 0
 	var total: int = 0
 	var ch: TreeItem = item.get_first_child()
-	while ch != null:
+	while ch != null and is_instance_valid(ch):
 		total += 1
 		if not ch.collapsed:
-			total += _count_visible_tree_rows(ch)
+			total += _count_visible_tree_rows(ch, depth + 1)
 		ch = ch.get_next()
 	return total
 
@@ -6210,6 +6276,163 @@ func _on_toggle_project_tree_pin() -> void:
 	_update_project_tree_adaptive_height()
 	_sync_feed_spacers()
 	show_toast("📌 Дерево проекта закреплено" if _project_tree_pinned else "📌 Дерево проекта откреплено")
+
+func _setup_approval_banner() -> void:
+	if not ui.has("left_vbox") or _approval_banner != null:
+		return
+	var left_vbox: VBoxContainer = ui["left_vbox"] as VBoxContainer
+	if left_vbox == null:
+		return
+	_approval_banner = PanelContainer.new()
+	ui["approval_banner"] = _approval_banner
+	_approval_banner.visible = false
+	_approval_banner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+	var vb: VBoxContainer = VBoxContainer.new()
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vb.add_theme_constant_override("separation", 6)
+	_approval_banner.add_child(vb)
+
+	_approval_title_lbl = Label.new()
+	_approval_title_lbl.text = "🔒 Требуется подтверждение действия"
+	_approval_title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vb.add_child(_approval_title_lbl)
+
+	_approval_details_lbl = Label.new()
+	_approval_details_lbl.text = ""
+	_approval_details_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vb.add_child(_approval_details_lbl)
+
+	var btn_row: HBoxContainer = HBoxContainer.new()
+	btn_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_row.add_theme_constant_override("separation", 8)
+	vb.add_child(btn_row)
+
+	_approval_allow_btn = Button.new()
+	_approval_allow_btn.text = "✅ Разрешить и выполнить"
+	_approval_allow_btn.focus_mode = Control.FOCUS_NONE
+	_approval_allow_btn.custom_minimum_size = Vector2(0, 32)
+	_approval_allow_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_approval_allow_btn.pressed.connect(func(): _finish_agent_approval_prompt(true))
+	btn_row.add_child(_approval_allow_btn)
+
+	_approval_decline_btn = Button.new()
+	_approval_decline_btn.text = "❌ Отклонить (подготовить скрипт)"
+	_approval_decline_btn.focus_mode = Control.FOCUS_NONE
+	_approval_decline_btn.custom_minimum_size = Vector2(0, 32)
+	_approval_decline_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_approval_decline_btn.pressed.connect(func(): _finish_agent_approval_prompt(false))
+	btn_row.add_child(_approval_decline_btn)
+
+	var insert_idx: int = left_vbox.get_child_count()
+	if _project_banner != null and _project_banner.get_parent() == left_vbox:
+		insert_idx = _project_banner.get_index()
+	elif ui.has("bottom_dock_panel") and ui["bottom_dock_panel"].get_parent() == left_vbox:
+		insert_idx = ui["bottom_dock_panel"].get_index()
+	left_vbox.add_child(_approval_banner)
+	left_vbox.move_child(_approval_banner, insert_idx)
+	_style_approval_banner()
+
+func _style_approval_banner() -> void:
+	if _approval_banner == null or not is_instance_valid(_approval_banner):
+		return
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var is_danger: bool = (_approval_severity == "danger")
+	var warn_c: Color = (Color("#f87171") if dark else Color("#dc2626")) if is_danger else (Color("#f59e0b") if dark else Color("#d97706"))
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	if is_danger:
+		sb.bg_color = Color(0.22, 0.07, 0.08, 0.97) if dark else Color(1.0, 0.94, 0.94, 0.98)
+	else:
+		sb.bg_color = Color(0.18, 0.14, 0.06, 0.96) if dark else Color(1.0, 0.98, 0.92, 0.98)
+	sb.border_color = Color(warn_c.r, warn_c.g, warn_c.b, 0.85 if is_danger else 0.72)
+	sb.set_border_width_all(2 if is_danger else 1)
+	sb.set_corner_radius_all(12)
+	sb.content_margin_left = 12
+	sb.content_margin_right = 12
+	sb.content_margin_top = 9
+	sb.content_margin_bottom = 9
+	_approval_banner.add_theme_stylebox_override("panel", sb)
+	var fs: int = maxi(12, int(layout.current_font_size) - 2) if layout != null else 13
+	if _approval_title_lbl != null:
+		_approval_title_lbl.add_theme_font_size_override("font_size", fs + 1)
+		_approval_title_lbl.add_theme_color_override("font_color", warn_c)
+	if _approval_details_lbl != null:
+		_approval_details_lbl.add_theme_font_size_override("font_size", fs)
+		_approval_details_lbl.add_theme_color_override("font_color", pal["text"])
+	if _approval_allow_btn != null:
+		var ok_c: Color = (Color("#d97706") if dark else Color("#b45309")) if is_danger else (Color("#16a34a") if dark else Color("#15803d"))
+		var ab_sb: StyleBoxFlat = StyleBoxFlat.new()
+		ab_sb.bg_color = ok_c
+		ab_sb.set_corner_radius_all(8)
+		ab_sb.content_margin_left = 12
+		ab_sb.content_margin_right = 12
+		ab_sb.content_margin_top = 4
+		ab_sb.content_margin_bottom = 4
+		_approval_allow_btn.add_theme_stylebox_override("normal", ab_sb)
+		var ab_hv: StyleBoxFlat = ab_sb.duplicate() as StyleBoxFlat
+		ab_hv.bg_color = ok_c.lightened(0.12)
+		_approval_allow_btn.add_theme_stylebox_override("hover", ab_hv)
+		_approval_allow_btn.add_theme_stylebox_override("pressed", ab_hv)
+		_approval_allow_btn.add_theme_color_override("font_color", Color.WHITE)
+		_approval_allow_btn.add_theme_font_size_override("font_size", fs)
+	if _approval_decline_btn != null:
+		var db_sb: StyleBoxFlat = StyleBoxFlat.new()
+		db_sb.bg_color = pal["bg_input"]
+		db_sb.border_color = pal["border"]
+		db_sb.set_border_width_all(1)
+		db_sb.set_corner_radius_all(8)
+		db_sb.content_margin_left = 12
+		db_sb.content_margin_right = 12
+		db_sb.content_margin_top = 4
+		db_sb.content_margin_bottom = 4
+		_approval_decline_btn.add_theme_stylebox_override("normal", db_sb)
+		var db_hv: StyleBoxFlat = db_sb.duplicate() as StyleBoxFlat
+		db_hv.border_color = pal["accent"]
+		_approval_decline_btn.add_theme_stylebox_override("hover", db_hv)
+		_approval_decline_btn.add_theme_stylebox_override("pressed", db_hv)
+		_approval_decline_btn.add_theme_color_override("font_color", pal["text"])
+		_approval_decline_btn.add_theme_font_size_override("font_size", fs)
+
+func show_agent_approval_prompt(info: Dictionary, cb: Callable) -> void:
+	if _approval_banner == null:
+		_setup_approval_banner()
+	if _approval_banner == null:
+		if cb.is_valid():
+			cb.call(false)
+		return
+	_approval_callback = cb
+	_approval_severity = str(info.get("severity", "warn"))
+	var title_s: String = str(info.get("title", "🔒 Требуется подтверждение действия"))
+	var det_s: String = str(info.get("details", ""))
+	var allow_s: String = str(info.get("allow_label", "✅ Разрешить и выполнить"))
+	var decline_s: String = str(info.get("decline_label", "❌ Отклонить (подготовить скрипт)"))
+	if _approval_title_lbl != null:
+		_approval_title_lbl.text = title_s
+	if _approval_details_lbl != null:
+		_approval_details_lbl.text = det_s
+	if _approval_allow_btn != null:
+		_approval_allow_btn.text = allow_s
+	if _approval_decline_btn != null:
+		_approval_decline_btn.text = decline_s
+	_style_approval_banner()
+	_approval_banner.visible = true
+	_notify_ai_event(SoundManager.SOUND_CHAT_REPLY, title_s)
+
+func hide_agent_approval_prompt() -> void:
+	_approval_callback = Callable()
+	_approval_severity = "warn"
+	if _approval_banner != null and is_instance_valid(_approval_banner):
+		_approval_banner.visible = false
+
+func _finish_agent_approval_prompt(approved: bool) -> void:
+	var cb: Callable = _approval_callback
+	_approval_callback = Callable()
+	_approval_severity = "warn"
+	if _approval_banner != null and is_instance_valid(_approval_banner):
+		_approval_banner.visible = false
+	if cb.is_valid():
+		cb.call(approved)
 
 func _style_project_banner() -> void:
 	if _project_banner == null:
@@ -6363,32 +6586,45 @@ func _populate_project_tree_dir(parent_item: TreeItem, abs_dir: String, rel_dir:
 		empty_it.set_metadata(0, {"empty": true})
 
 func _on_project_tree_item_collapsed(item: TreeItem) -> void:
-	if item == null:
+	if item == null or not is_instance_valid(item):
+		return
+	# КРИТИЧНО для Godot 4: нельзя вызывать free() или перестраивать TreeItem синхронно
+	# внутри сигнала item_collapsed (вызывается из C++ Tree::propagate_mouse_event) — это вызывает нативный крэш.
+	call_deferred("_handle_project_tree_collapse_deferred", item)
+
+func _handle_project_tree_collapse_deferred(item: TreeItem) -> void:
+	if _project_tree == null or not is_instance_valid(_project_tree):
+		return
+	if item == null or not is_instance_valid(item):
 		return
 	if item.collapsed:
 		_update_project_tree_adaptive_height()
 		return
 	var mv: Variant = item.get_metadata(0)
 	if not (mv is Dictionary):
+		_update_project_tree_adaptive_height()
 		return
-	var md: Dictionary = mv as Dictionary
-	if not bool(md.get("is_dir", false)) or bool(md.get("loaded", false)):
-		return
-	md["loaded"] = true
-	item.set_metadata(0, md)
-	var ch: TreeItem = item.get_first_child()
-	while ch != null:
-		var nxt: TreeItem = ch.get_next()
-		ch.free()
-		ch = nxt
-	_populate_project_tree_dir(item, str(md.get("abs", "")), str(md.get("rel", "")))
+	var md: Dictionary = (mv as Dictionary).duplicate()
+	if bool(md.get("is_dir", false)) and not bool(md.get("loaded", false)):
+		md["loaded"] = true
+		item.set_metadata(0, md)
+		var old_children: Array[TreeItem] = []
+		var ch: TreeItem = item.get_first_child()
+		while ch != null and is_instance_valid(ch):
+			old_children.append(ch)
+			ch = ch.get_next()
+		for old_ch in old_children:
+			if is_instance_valid(old_ch):
+				item.remove_child(old_ch)
+				old_ch.call_deferred("free")
+		_populate_project_tree_dir(item, str(md.get("abs", "")), str(md.get("rel", "")))
 	_update_project_tree_adaptive_height()
 
 func _on_project_tree_item_activated() -> void:
-	if _project_tree == null:
+	if _project_tree == null or not is_instance_valid(_project_tree):
 		return
 	var sel: TreeItem = _project_tree.get_selected()
-	if sel == null:
+	if sel == null or not is_instance_valid(sel):
 		return
 	var mv: Variant = sel.get_metadata(0)
 	if not (mv is Dictionary):
@@ -6398,7 +6634,7 @@ func _on_project_tree_item_activated() -> void:
 		return
 	if bool(md.get("is_dir", false)):
 		sel.collapsed = not sel.collapsed
-		_on_project_tree_item_collapsed(sel)
+		call_deferred("_handle_project_tree_collapse_deferred", sel)
 	else:
 		var abs_p: String = str(md.get("abs", ""))
 		if abs_p != "":
@@ -6488,12 +6724,23 @@ func _update_project_banner() -> void:
 		_project_tree_wrap.visible = _project_tree_expanded
 	if _project_banner_badge != null:
 		var docs_n: int = project_manager.loaded_agents_files.size()
-		if docs_n > 0:
-			_project_banner_badge.text = "· AGENTS.md (%d)" % docs_n
-			_project_banner_badge.tooltip_text = "Загруженные инструкции: " + ", ".join(project_manager.loaded_agents_files)
+		if docs_n == 1:
+			_project_banner_badge.text = "· 📄 AGENTS.md"
+			_project_banner_badge.tooltip_text = "Загруженная инструкция проекта: " + str(project_manager.loaded_agents_files[0])
+			_project_banner_badge.visible = true
+		elif docs_n > 1:
+			_project_banner_badge.text = "· 📄 AGENTS.md +%d док." % (docs_n - 1)
+			_project_banner_badge.tooltip_text = "Загруженные инструкции (%d шт.): %s" % [docs_n, ", ".join(project_manager.loaded_agents_files)]
 			_project_banner_badge.visible = true
 		else:
 			_project_banner_badge.visible = false
+	if _project_banner_agents_btn != null:
+		var upd_info: Dictionary = project_manager.needs_agents_md_update() if project_manager.has_method("needs_agents_md_update") else {"needs": false, "reason": ""}
+		var needs_upd: bool = bool(upd_info.get("needs", false))
+		_project_banner_agents_btn.visible = needs_upd
+		if needs_upd:
+			_project_banner_agents_btn.text = "⇄ Обновить AGENTS.md"
+			_project_banner_agents_btn.tooltip_text = str(upd_info.get("reason", "Объединить AGENTS.md с актуальным шаблоном через ИИ"))
 	_style_project_banner()
 	if _project_tree_expanded:
 		_update_project_tree_adaptive_height()
@@ -6511,12 +6758,163 @@ func _on_apply_generated_file_pressed(file_dict: Dictionary, btn: Button = null)
 	else:
 		show_toast("❌ " + str(res.get("error", "Не удалось перезаписать исходный файл")))
 
+func save_live_recovery_checkpoint(force: bool = false) -> void:
+	if not is_generating:
+		return
+	var origin_mode: String = _active_gen_mode if _active_gen_mode != "" else (story.current_mode if story != null else "chat")
+	if origin_mode != "chat":
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	if not force and (now_ms - _live_checkpoint_last_ms) < 3500:
+		return
+	_live_checkpoint_last_ms = now_ms
+
+	var agent_snap: Dictionary = {}
+	if mcp_agent != null and mcp_agent.has_method("peek_live_snapshot"):
+		agent_snap = mcp_agent.peek_live_snapshot()
+	var u_txt: String = str(_pending_plain_chat.get("user_text", agent_snap.get("user_text", story.pending_user_action if story != null else ""))).strip_edges()
+	var u_ts: String = str(_pending_plain_chat.get("user_timestamp", _pending_plain_chat.get("user_ts", agent_snap.get("user_timestamp", _pending_user_timestamp)))).strip_edges()
+	var p_nar: String = _live_stream_text.strip_edges()
+	if p_nar == "" and agent_snap.has("partial_narrative"):
+		p_nar = str(agent_snap.get("partial_narrative", "")).strip_edges()
+	var p_think: String = (ui["live_thinking_box"] as RichTextLabel).get_parsed_text().strip_edges() if (ui.has("live_thinking_box") and ui["live_thinking_box"] is RichTextLabel) else ""
+	if _live_thinking_pending.strip_edges() != "":
+		p_think = (p_think + _live_thinking_pending).strip_edges()
+	if agent_snap.has("thinking") and str(agent_snap.get("thinking", "")).strip_edges() != "":
+		var snap_th: String = str(agent_snap.get("thinking", "")).strip_edges()
+		if p_think == "":
+			p_think = snap_th
+		elif not p_think.begins_with(snap_th) and not snap_th.ends_with(p_think):
+			p_think = snap_th + "\n\n" + p_think
+	var traces_v: Variant = agent_snap.get("mcp_calls", agent_snap.get("traces", []))
+	var cp_traces: Array = (traces_v as Array).duplicate(true) if traces_v is Array else []
+	if u_txt == "" and p_nar == "" and p_think == "" and cp_traces.is_empty():
+		return
+
+	var cp_atts_v: Variant = _pending_plain_chat.get("attachments", agent_snap.get("attachments", []))
+	var cp_atts: Array = FileAttachmentManager.strip_heavy_fields_for_history(cp_atts_v as Array) if cp_atts_v is Array else []
+	var is_proj: bool = project_manager != null and project_manager.is_active and project_manager.active_project_dir != ""
+	var cp_data: Dictionary = {
+		"scope": "project" if is_proj else "chat",
+		"project_dir": project_manager.active_project_dir if is_proj else "",
+		"user_text": u_txt,
+		"user_timestamp": u_ts if u_ts != "" else _format_now_timestamp(),
+		"attachments": cp_atts,
+		"partial_narrative": p_nar,
+		"thinking": p_think,
+		"mcp_calls": cp_traces,
+		"stats": {
+			"content_tokens": int(agent_snap.get("acc_content_tokens", 0)),
+			"thinking_tokens": int(agent_snap.get("acc_thinking_tokens", 0)),
+			"total_tokens": maxi(int(agent_snap.get("acc_content_tokens", 0)) + int(agent_snap.get("acc_thinking_tokens", 0)), int(agent_snap.get("acc_total_tokens", 0))),
+			"total_time": float(agent_snap.get("acc_total_time", 0.0)),
+			"thinking_time": float(agent_snap.get("acc_thinking_time", 0.0)),
+			"content_time": float(agent_snap.get("acc_content_time", 0.0)),
+			"agent_steps": int(agent_snap.get("acc_steps", 1))
+		},
+		"model": api.model_name if api != null else "",
+		"address": api.base_url if api != null else "",
+		"no_context": bool(_pending_plain_chat.get("no_context", agent_snap.get("no_context", no_context_mode))),
+		"temp_context": bool(_pending_plain_chat.get("temp_context", agent_snap.get("temp_context", temp_context_mode))),
+		"saved_at": _format_now_timestamp()
+	}
+	var f: FileAccess = FileAccess.open(LIVE_RECOVERY_CHECKPOINT_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(cp_data))
+		f.flush()
+		f.close()
+
+func clear_live_recovery_checkpoint() -> void:
+	_live_checkpoint_last_ms = 0
+	if FileAccess.file_exists(LIVE_RECOVERY_CHECKPOINT_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(LIVE_RECOVERY_CHECKPOINT_PATH))
+
+func _recover_crash_checkpoint_if_any() -> bool:
+	_last_crash_recovered = false
+	if story == null or not FileAccess.file_exists(LIVE_RECOVERY_CHECKPOINT_PATH):
+		return false
+	var f: FileAccess = FileAccess.open(LIVE_RECOVERY_CHECKPOINT_PATH, FileAccess.READ)
+	if f == null:
+		return false
+	var raw_txt: String = f.get_as_text()
+	f.close()
+	var parsed: Variant = JSON.parse_string(raw_txt)
+	if not (parsed is Dictionary):
+		clear_live_recovery_checkpoint()
+		return false
+	var cp: Dictionary = parsed as Dictionary
+	var cp_scope: String = str(cp.get("scope", "chat"))
+	var is_proj: bool = project_manager != null and project_manager.is_active and project_manager.active_project_dir != ""
+	if cp_scope == "project":
+		if not is_proj:
+			return false
+		var cp_dir: String = ProjectModeManager.normalize_dir_path(str(cp.get("project_dir", "")))
+		var cur_dir: String = ProjectModeManager.normalize_dir_path(project_manager.active_project_dir)
+		var same_p: bool = (cp_dir.to_lower() == cur_dir.to_lower()) if OS.get_name() == "Windows" else (cp_dir == cur_dir)
+		if not same_p:
+			return false
+	elif is_proj:
+		return false
+
+	var cp_action: String = str(cp.get("user_text", "")).strip_edges()
+	var cp_nar: String = NarrativeManager.heal_partial_markdown(str(cp.get("partial_narrative", "")).strip_edges())
+	var cp_think: String = str(cp.get("thinking", "")).strip_edges()
+	var cp_calls_v: Variant = cp.get("mcp_calls", [])
+	var cp_calls: Array = (cp_calls_v as Array).duplicate(true) if cp_calls_v is Array else []
+	if cp_action == "" and cp_nar == "" and cp_think == "" and cp_calls.is_empty():
+		clear_live_recovery_checkpoint()
+		return false
+
+	var banner_txt: String = "[color=#fbbf24]⚠️ Сессия была аварийно завершена — восстановлены выполненные шаги (%d) и частичный ответ из автосохранения. Нажмите «▶ Продолжить с места обрыва», чтобы модель продолжила без повторения сделанной работы.[/color]" % cp_calls.size()
+	var combined_nar: String = (cp_nar + "\n\n" + banner_txt) if cp_nar != "" else banner_txt
+	var cp_no_ctx: bool = bool(cp.get("no_context", false))
+	var cp_tmp_ctx: bool = bool(cp.get("temp_context", false))
+	var cp_stats_v: Variant = cp.get("stats", {})
+	var cp_stats: Dictionary = (cp_stats_v as Dictionary).duplicate(true) if cp_stats_v is Dictionary else {}
+	var cp_atts_v: Variant = cp.get("attachments", [])
+	var cp_atts: Array = (cp_atts_v as Array).duplicate(true) if cp_atts_v is Array else []
+	var rec_entry: Dictionary = {
+		"action": cp_action,
+		"attachments": cp_atts,
+		"user_timestamp": str(cp.get("user_timestamp", _format_now_timestamp())),
+		"narrative": combined_nar,
+		"thinking": cp_think,
+		"thinking_expanded": false,
+		"mcp_calls": cp_calls,
+		"stats": cp_stats,
+		"interrupted_error": true,
+		"recovered_from_crash": true,
+		"timestamp": str(cp.get("saved_at", _format_now_timestamp())),
+		"model": str(cp.get("model", api.model_name if api != null else "")),
+		"address": str(cp.get("address", api.base_url if api != null else "")),
+		"user_in_context": (not cp_no_ctx) and (not cp_tmp_ctx),
+		"assistant_in_context": false,
+		"user_temp_context": cp_tmp_ctx,
+		"assistant_temp_context": false
+	}
+	story.chat_story_log.append(rec_entry)
+	var rec_tot: int = int(cp_stats.get("total_tokens", 0))
+	if rec_tot > 0:
+		story.chat_tokens += rec_tot
+	clear_live_recovery_checkpoint()
+	_ctx_stats_frame = -1
+	if not cp_no_ctx and not cp_tmp_ctx:
+		_recalculate_chat_context_tokens()
+	rebuild_narrative()
+	update_smartbar_ui()
+	_trigger_auto_save()
+	_last_crash_recovered = true
+	show_toast("♻️ Восстановлен ответ после аварийного закрытия (шагов: %d)" % cp_calls.size())
+	return true
+
 func _strip_interruption_banners(raw_nar: String) -> String:
 	var out: String = raw_nar
 	for marker in [
 		"\n\n> ⏹️ _Ответ остановлен пользователем_",
 		"> ⏹️ _Генерация ответа остановлена пользователем_",
-		"\n\n[color=#fbbf24]⚠️ Ответ прерван:[/color]"
+		"\n\n[color=#fbbf24]⚠️ Ответ прерван:[/color]",
+		"\n\n[color=#fbbf24]⚠️ Сессия была аварийно завершена",
+		"[color=#fbbf24]⚠️ Сессия была аварийно завершена"
 	]:
 		var idx: int = out.find(marker)
 		if idx >= 0:
@@ -6722,6 +7120,7 @@ func _enter_project_mode(dir_path: String, silent: bool = false) -> void:
 		set_mode("chat")
 	layout.apply_mode_visibility("chat", false, false, false)
 	rebuild_narrative()
+	_recover_crash_checkpoint_if_any()
 	_update_project_banner()
 	_update_no_context_btn_ui()
 	_update_temp_context_btn_ui()

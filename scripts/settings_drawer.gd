@@ -44,6 +44,9 @@ var _current_page: String = "hub" # "hub" | "model_context" | "search_tools" | "
 var _web_search_key_visible: bool = false
 var _web_search_status: String = ""
 var _git_section_expanded: bool = true
+var _git_creds_expanded: bool = false
+var _git_paths_expanded: bool = false
+var _git_author_expanded: bool = false
 var _git_guide_expanded: bool = false
 var _git_token_visible: bool = false
 var _git_test_status: String = ""
@@ -1459,76 +1462,19 @@ func build_ui() -> void:
 						s_bot.add_child(rst_btn)
 
 	elif _current_page == "projects_git":
-		if project_manager != null:
-			var sec_proj: VBoxContainer = _make_section_card(root_vbox, "📁 Контексты проектов")
-			var proj_hint: Label = Label.new()
-			proj_hint.text = "Папка хранения чатов и реестра режима «Ведение проекта» (можно указать облачную папку вроде OneDrive):"
-			proj_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			proj_hint.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
-			proj_hint.add_theme_color_override("font_color", pal["text_muted"])
-			sec_proj.add_child(proj_hint)
-
-			var proj_edit: LineEdit = LineEdit.new()
-			proj_edit.text = project_manager.get_contexts_root_dir()
-			proj_edit.placeholder_text = project_manager.get_default_contexts_root_dir()
-			proj_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			proj_edit.custom_minimum_size = Vector2(0, 34)
-			proj_edit.add_theme_font_size_override("font_size", small_f)
-			proj_edit.text_submitted.connect(func(new_p: String):
-				project_contexts_dir_changed.emit(new_p.strip_edges())
-			)
-			_proj_ctx_edit = proj_edit
-			sec_proj.add_child(proj_edit)
-
-			var proj_btns: HBoxContainer = HBoxContainer.new()
-			proj_btns.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			proj_btns.add_theme_constant_override("separation", 6)
-
-			var browse_proj_btn: Button = Button.new()
-			browse_proj_btn.text = "📂 Обзор"
-			browse_proj_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			browse_proj_btn.custom_minimum_size = Vector2(0, 34)
-			browse_proj_btn.clip_text = true
-			browse_proj_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-			browse_proj_btn.add_theme_font_size_override("font_size", small_f)
-			CommonStyle.apply_accent_button_style(browse_proj_btn, false, 8, 8, 4)
-			browse_proj_btn.pressed.connect(_open_project_contexts_dir_picker)
-			proj_btns.add_child(browse_proj_btn)
-
-			var apply_proj_btn: Button = Button.new()
-			apply_proj_btn.text = "✓ Применить"
-			apply_proj_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			apply_proj_btn.custom_minimum_size = Vector2(0, 34)
-			apply_proj_btn.clip_text = true
-			apply_proj_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-			apply_proj_btn.add_theme_font_size_override("font_size", small_f)
-			CommonStyle.apply_accent_button_style(apply_proj_btn, true, 8, 8, 4)
-			apply_proj_btn.pressed.connect(func():
-				project_contexts_dir_changed.emit(proj_edit.text.strip_edges())
-			)
-			proj_btns.add_child(apply_proj_btn)
-
-			var reset_proj_btn: Button = Button.new()
-			reset_proj_btn.text = "↺ Сброс"
-			reset_proj_btn.tooltip_text = "Вернуть папку по умолчанию: " + project_manager.get_default_contexts_root_dir()
-			reset_proj_btn.custom_minimum_size = Vector2(76, 34)
-			reset_proj_btn.add_theme_font_size_override("font_size", small_f)
-			CommonStyle.apply_accent_button_style(reset_proj_btn, false, 8, 8, 4)
-			reset_proj_btn.pressed.connect(func():
-				project_contexts_dir_changed.emit("")
-			)
-			proj_btns.add_child(reset_proj_btn)
-			sec_proj.add_child(proj_btns)
-
+		var has_active_proj: bool = project_manager != null and project_manager.is_active and project_manager.active_project_dir != ""
 		if git_manager != null:
 			var cur_prov: String = str(git_manager.provider).strip_edges().to_lower()
 			if not (cur_prov in [GitGithubManager.PROVIDER_GITHUB, GitGithubManager.PROVIDER_GITEA, GitGithubManager.PROVIDER_GITLAB, GitGithubManager.PROVIDER_GENERIC]):
 				cur_prov = GitGithubManager.PROVIDER_GITHUB
 			var cur_prov_label: String = git_manager.get_provider_label(cur_prov)
+			var has_tok: bool = git_manager.get_provider_token(cur_prov).strip_edges() != ""
+			var is_configured: bool = git_manager.enabled and (cur_prov == GitGithubManager.PROVIDER_GENERIC or has_tok)
 
-			var sec_git: VBoxContainer = _make_section_card(root_vbox, "🔀 Git и хостинг (%s)" % cur_prov_label)
+			# ===== 1. ПОДКЛЮЧЕНИЕ GIT И ХОСТИНГА (ПОШАГОВОЕ ИЛИ КОМПАКТНОЕ) =====
+			var sec_git: VBoxContainer = _make_section_card(root_vbox, "🔀 Git и хостинг")
 			var git_en_cb: CheckBox = CheckBox.new()
-			git_en_cb.text = "Включить инструменты Git и хостинга в режиме проекта"
+			git_en_cb.text = "Включить интеграцию Git и облачного CI"
 			git_en_cb.button_pressed = git_manager.enabled
 			git_en_cb.add_theme_font_size_override("font_size", small_f)
 			git_en_cb.toggled.connect(func(v: bool):
@@ -1538,359 +1484,244 @@ func build_ui() -> void:
 			)
 			sec_git.add_child(git_en_cb)
 
-			var git_push_cb: CheckBox = CheckBox.new()
-			git_push_cb.text = "Разрешить агенту git push, теги и создание репо"
-			git_push_cb.button_pressed = git_manager.allow_push
-			git_push_cb.add_theme_font_size_override("font_size", small_f)
-			git_push_cb.toggled.connect(func(v: bool):
-				git_manager.allow_push = v
-				git_manager.save_config()
-			)
-			sec_git.add_child(git_push_cb)
+			if not git_manager.enabled:
+				var dis_hint: Label = Label.new()
+				dis_hint.text = "Включите, чтобы агент мог коммитить, отправлять код (push) и проверять сборки CI."
+				dis_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				dis_hint.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+				dis_hint.add_theme_color_override("font_color", pal["text_muted"])
+				sec_git.add_child(dis_hint)
+			else:
+				var show_wizard: bool = (not is_configured) or _git_creds_expanded
+				if not show_wizard:
+					# Компактная строка статуса, когда всё уже настроено
+					var conn_lbl: Label = Label.new()
+					conn_lbl.text = "✅ Подключено: %s" % cur_prov_label
+					conn_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+					conn_lbl.add_theme_font_size_override("font_size", small_f)
+					conn_lbl.add_theme_color_override("font_color", Color("#34d399") if ThemeManager.is_dark() else Color("#15803d"))
+					sec_git.add_child(conn_lbl)
 
-			var git_loc_cb: CheckBox = CheckBox.new()
-			git_loc_cb.text = "Локальные команды сборки в проекте (опц., по умолч. облачный CI)"
-			git_loc_cb.button_pressed = git_manager.allow_local_commands
-			git_loc_cb.add_theme_font_size_override("font_size", small_f)
-			git_loc_cb.toggled.connect(func(v: bool):
-				git_manager.allow_local_commands = v
-				git_manager.save_config()
-			)
-			sec_git.add_child(git_loc_cb)
+					var quick_row: HBoxContainer = HBoxContainer.new()
+					quick_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					quick_row.add_theme_constant_override("separation", 6)
 
-			# Выбор провайдера Git-хостинга (GitHub / Gitea / GitLab / Только Git)
-			var prov_lbl: Label = Label.new()
-			prov_lbl.text = "Провайдер хостинга и CI (токены хранятся отдельно для каждого):"
-			prov_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			prov_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
-			prov_lbl.add_theme_color_override("font_color", pal["text_muted"])
-			sec_git.add_child(prov_lbl)
-
-			var prov_grid: GridContainer = GridContainer.new()
-			prov_grid.columns = 2
-			prov_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			prov_grid.add_theme_constant_override("h_separation", 6)
-			prov_grid.add_theme_constant_override("v_separation", 6)
-			sec_git.add_child(prov_grid)
-
-			var prov_defs: Array = [
-				{"id": GitGithubManager.PROVIDER_GITHUB, "label": "🐙 GitHub"},
-				{"id": GitGithubManager.PROVIDER_GITEA, "label": "🍵 Gitea / Forgejo"},
-				{"id": GitGithubManager.PROVIDER_GITLAB, "label": "🦊 GitLab"},
-				{"id": GitGithubManager.PROVIDER_GENERIC, "label": "🔧 Только Git"},
-			]
-			for pd in prov_defs:
-				var pid: String = str(pd["id"])
-				var p_btn: Button = Button.new()
-				p_btn.text = str(pd["label"])
-				p_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				p_btn.custom_minimum_size = Vector2(0, 32)
-				p_btn.add_theme_font_size_override("font_size", small_f)
-				CommonStyle.apply_accent_button_style(p_btn, cur_prov == pid, 8, 6, 4)
-				p_btn.pressed.connect(func():
-					if git_manager.provider != pid:
-						git_manager.provider = pid
-						git_manager.save_config()
-						_git_test_status = ""
+					var q_test_btn: Button = Button.new()
+					q_test_btn.text = "🔍 Проверить"
+					q_test_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					q_test_btn.custom_minimum_size = Vector2(0, 32)
+					q_test_btn.add_theme_font_size_override("font_size", small_f)
+					CommonStyle.apply_accent_button_style(q_test_btn, false, 8, 8, 3)
+					q_test_btn.pressed.connect(func():
+						_git_test_status = "⏳ Проверяю Git и %s..." % cur_prov_label
 						_rebuild_preserving_scroll()
-				)
-				prov_grid.add_child(p_btn)
+						var active_p: String = project_manager.active_project_dir if has_active_proj else ""
+						var t_res: Dictionary = await git_manager.test_connection_async(get_tree(), active_p)
+						_git_test_status = str(t_res.get("summary", ""))
+						_rebuild_preserving_scroll()
+					)
+					quick_row.add_child(q_test_btn)
 
-			var git_guide_btn: Button = Button.new()
-			git_guide_btn.text = "▲ Скрыть инструкцию по настройке" if _git_guide_expanded else "📖 Инструкция: настройка %s ▼" % cur_prov_label
-			git_guide_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			git_guide_btn.custom_minimum_size = Vector2(0, 30)
-			git_guide_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
-			CommonStyle.apply_accent_button_style(git_guide_btn, false, 8, 8, 3)
-			git_guide_btn.pressed.connect(func():
-				_git_guide_expanded = not _git_guide_expanded
-				_rebuild_preserving_scroll()
-			)
-			sec_git.add_child(git_guide_btn)
-
-			if _git_guide_expanded:
-				var guide_panel: PanelContainer = PanelContainer.new()
-				guide_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				var gp_sb: StyleBoxFlat = StyleBoxFlat.new()
-				gp_sb.bg_color = pal["bg_subtle"]
-				gp_sb.border_color = pal["border"]
-				gp_sb.set_border_width_all(1)
-				gp_sb.set_corner_radius_all(8)
-				gp_sb.content_margin_left = 10
-				gp_sb.content_margin_right = 10
-				gp_sb.content_margin_top = 8
-				gp_sb.content_margin_bottom = 8
-				guide_panel.add_theme_stylebox_override("panel", gp_sb)
-				var gp_vb: VBoxContainer = VBoxContainer.new()
-				gp_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				gp_vb.add_theme_constant_override("separation", 6)
-				guide_panel.add_child(gp_vb)
-
-				var guide_text: String = ""
-				var tok_open_url: String = ""
-				var tok_open_lbl: String = ""
-				var cur_burl: String = git_manager.get_provider_base_url(cur_prov).strip_edges().trim_suffix("/")
-				if cur_prov == GitGithubManager.PROVIDER_GITHUB:
-					guide_text = "Настройте 1 раз — дальше агент сам создаёт репо, пушит и ждёт сборки GitHub Actions:\n\n1. Установите Git (git --version) и укажите user.name + user.email ниже.\n2. Создайте GitHub Personal Access Token (PAT):\n• Classic PAT (рекомендуется): отметьте галочки repo (код, пуш, создание репо) и workflow (файлы .github/workflows и CI).\n• Или Fine-grained PAT: Administration (R/W), Contents (R/W), Actions (R/W), Workflows (R/W).\n3. Общая папка внешних .git (по желанию): укажите одну папку — для каждого проекта создастся <имя_репо>.git внутри неё.\n4. Нажмите «🔍 Проверить» и убедитесь, что Git и токен подтверждены."
-					tok_open_url = "https://github.com/settings/tokens/new?scopes=repo,workflow"
-					tok_open_lbl = "🌐 Создать токен на GitHub (repo + workflow)"
-				elif cur_prov == GitGithubManager.PROVIDER_GITEA:
-					guide_text = "Настройка Gitea / Forgejo (свой сервер или облачный инстанс):\n\n1. Укажите базовый URL вашего сервера ниже (например, https://git.example.com).\n2. В Gitea/Forgejo откройте Настройки → Приложения (Settings → Applications) → Создать новый токен:\n• Выдайте права: write:repository, read:user (и write:organization при работе в организациях).\n3. Агент поддерживает создание репозиториев, git push с токеном и проверку Gitea Actions (.gitea/workflows или .github/workflows).\n4. Нажмите «🔍 Проверить» для проверки соединения и API."
-					if cur_burl != "":
-						tok_open_url = cur_burl + "/user/settings/applications"
-						tok_open_lbl = "🌐 Открыть токены на сервере Gitea"
-				elif cur_prov == GitGithubManager.PROVIDER_GITLAB:
-					guide_text = "Настройка GitLab (gitlab.com или self-hosted):\n\n1. Укажите URL сервера (по умолчанию https://gitlab.com).\n2. В GitLab откройте Preferences → Access Tokens → Add new token:\n• Отметьте права api и write_repository.\n3. Агент поддерживает создание проектов, git push, чтение пайплайнов GitLab CI (.gitlab-ci.yml) и логов упавших jobs.\n4. Нажмите «🔍 Проверить» для проверки доступа."
-					var gl_base: String = cur_burl if cur_burl != "" else "https://gitlab.com"
-					tok_open_url = gl_base + "/-/user_settings/personal_access_tokens"
-					tok_open_lbl = "🌐 Открыть Access Tokens в GitLab"
+					var q_cfg_btn: Button = Button.new()
+					q_cfg_btn.text = "⚙️ Провайдер / токен ▾"
+					q_cfg_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					q_cfg_btn.custom_minimum_size = Vector2(0, 32)
+					q_cfg_btn.add_theme_font_size_override("font_size", small_f)
+					CommonStyle.apply_accent_button_style(q_cfg_btn, false, 8, 8, 3)
+					q_cfg_btn.pressed.connect(func():
+						_git_creds_expanded = true
+						_rebuild_preserving_scroll()
+					)
+					quick_row.add_child(q_cfg_btn)
+					sec_git.add_child(quick_row)
 				else:
-					guide_text = "Режим «Только Git» (без REST API хостинга):\n\n• Работают все локальные Git-инструменты: status, diff, log, commit, branch, tag, restore, pull и push по вашему remote URL (SSH или настроенному credential helper).\n• Инструменты создания репо и облачного CI-API отключены."
+					# Шаг 1: Выбор провайдера (компактный выпадающий список)
+					var step1_lbl: Label = Label.new()
+					step1_lbl.text = "Шаг 1. Выберите провайдера хостинга:"
+					step1_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+					step1_lbl.add_theme_color_override("font_color", pal["text_muted"])
+					sec_git.add_child(step1_lbl)
 
-				var guide_lbl: Label = Label.new()
-				guide_lbl.text = guide_text
-				guide_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-				guide_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
-				guide_lbl.add_theme_color_override("font_color", pal["text"])
-				gp_vb.add_child(guide_lbl)
-
-				if tok_open_url != "":
-					var open_tok_btn: Button = Button.new()
-					open_tok_btn.text = tok_open_lbl
-					open_tok_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-					open_tok_btn.custom_minimum_size = Vector2(0, 30)
-					open_tok_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
-					CommonStyle.apply_accent_button_style(open_tok_btn, false, 7, 8, 3)
-					open_tok_btn.pressed.connect(func():
-						OS.shell_open(tok_open_url)
+					var prov_defs: Array = [
+						{"id": GitGithubManager.PROVIDER_GITHUB, "label": "🐙 GitHub"},
+						{"id": GitGithubManager.PROVIDER_GITEA, "label": "🍵 Gitea / Forgejo"},
+						{"id": GitGithubManager.PROVIDER_GITLAB, "label": "🦊 GitLab"},
+						{"id": GitGithubManager.PROVIDER_GENERIC, "label": "🔧 Только локальный Git"},
+					]
+					var prov_opt: OptionButton = OptionButton.new()
+					prov_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					prov_opt.custom_minimum_size = Vector2(0, 34)
+					prov_opt.add_theme_font_size_override("font_size", small_f)
+					var sel_prov_idx: int = 0
+					for pi in range(prov_defs.size()):
+						var pd: Dictionary = prov_defs[pi] as Dictionary
+						prov_opt.add_item(str(pd["label"]), pi)
+						if str(pd["id"]) == cur_prov:
+							sel_prov_idx = pi
+					prov_opt.selected = sel_prov_idx
+					prov_opt.item_selected.connect(func(idx: int):
+						if idx >= 0 and idx < prov_defs.size():
+							var np: String = str((prov_defs[idx] as Dictionary)["id"])
+							if git_manager.provider != np:
+								git_manager.provider = np
+								git_manager.save_config()
+								_git_test_status = ""
+								_rebuild_preserving_scroll()
 					)
-					gp_vb.add_child(open_tok_btn)
-				sec_git.add_child(guide_panel)
+					sec_git.add_child(prov_opt)
 
-			var git_exp_btn: Button = Button.new()
-			git_exp_btn.text = "▲ Скрыть поля подключения и .git" if _git_section_expanded else "▼ Показать поля подключения и .git"
-			git_exp_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			git_exp_btn.custom_minimum_size = Vector2(0, 30)
-			git_exp_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
-			CommonStyle.apply_accent_button_style(git_exp_btn, false, 8, 8, 3)
-			git_exp_btn.pressed.connect(func():
-				_git_section_expanded = not _git_section_expanded
-				_rebuild_preserving_scroll()
-			)
-			sec_git.add_child(git_exp_btn)
+					# Шаг 2: Поля только для выбранного провайдера
+					var g_url_le: LineEdit = null
+					var g_tok_le: LineEdit = null
+					if cur_prov != GitGithubManager.PROVIDER_GENERIC:
+						var step2_lbl: Label = Label.new()
+						step2_lbl.text = "Шаг 2. Доступ к %s (токен хранится отдельно для каждого провайдера):" % cur_prov_label
+						step2_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+						step2_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+						step2_lbl.add_theme_color_override("font_color", pal["text_muted"])
+						sec_git.add_child(step2_lbl)
 
-			if _git_section_expanded:
-				var g_url_le: LineEdit = null
-				if cur_prov == GitGithubManager.PROVIDER_GITEA or cur_prov == GitGithubManager.PROVIDER_GITLAB:
-					g_url_le = LineEdit.new()
-					g_url_le.text = git_manager.get_provider_base_url(cur_prov)
-					g_url_le.placeholder_text = "URL сервера Gitea (например, https://git.example.com)" if cur_prov == GitGithubManager.PROVIDER_GITEA else "URL сервера GitLab (по умолч. https://gitlab.com)"
-					g_url_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-					g_url_le.custom_minimum_size = Vector2(0, 32)
-					g_url_le.add_theme_font_size_override("font_size", small_f)
-					sec_git.add_child(g_url_le)
+					if cur_prov == GitGithubManager.PROVIDER_GITEA or cur_prov == GitGithubManager.PROVIDER_GITLAB:
+						g_url_le = LineEdit.new()
+						g_url_le.text = git_manager.get_provider_base_url(cur_prov)
+						g_url_le.placeholder_text = "URL сервера Gitea (например, https://git.example.com)" if cur_prov == GitGithubManager.PROVIDER_GITEA else "URL сервера GitLab (по умолч. https://gitlab.com)"
+						g_url_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+						g_url_le.custom_minimum_size = Vector2(0, 32)
+						g_url_le.add_theme_font_size_override("font_size", small_f)
+						sec_git.add_child(g_url_le)
 
-				var g_tok_le: LineEdit = null
-				if cur_prov != GitGithubManager.PROVIDER_GENERIC:
-					var tok_row: HBoxContainer = HBoxContainer.new()
-					tok_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-					tok_row.add_theme_constant_override("separation", 6)
-					g_tok_le = LineEdit.new()
-					g_tok_le.text = git_manager.get_provider_token(cur_prov)
-					g_tok_le.secret = not _git_token_visible
-					if cur_prov == GitGithubManager.PROVIDER_GITHUB:
-						g_tok_le.placeholder_text = "GitHub Token PAT (ghp_... / github_pat_...)"
-					elif cur_prov == GitGithubManager.PROVIDER_GITEA:
-						g_tok_le.placeholder_text = "Gitea / Forgejo Access Token"
-					else:
-						g_tok_le.placeholder_text = "GitLab Personal Access Token (glpat-...)"
-					g_tok_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-					g_tok_le.custom_minimum_size = Vector2(0, 32)
-					g_tok_le.add_theme_font_size_override("font_size", small_f)
-					tok_row.add_child(g_tok_le)
-					var tok_eye: Button = Button.new()
-					tok_eye.text = "🙈" if _git_token_visible else "👁"
-					tok_eye.custom_minimum_size = Vector2(36, 32)
-					CommonStyle.apply_accent_button_style(tok_eye, false, 7, 4, 2)
-					tok_eye.pressed.connect(func():
-						_git_token_visible = not _git_token_visible
+					if cur_prov != GitGithubManager.PROVIDER_GENERIC:
+						var tok_row: HBoxContainer = HBoxContainer.new()
+						tok_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+						tok_row.add_theme_constant_override("separation", 6)
+						g_tok_le = LineEdit.new()
+						g_tok_le.text = git_manager.get_provider_token(cur_prov)
 						g_tok_le.secret = not _git_token_visible
+						if cur_prov == GitGithubManager.PROVIDER_GITHUB:
+							g_tok_le.placeholder_text = "GitHub Token PAT (ghp_... / github_pat_...)"
+						elif cur_prov == GitGithubManager.PROVIDER_GITEA:
+							g_tok_le.placeholder_text = "Gitea / Forgejo Access Token"
+						else:
+							g_tok_le.placeholder_text = "GitLab Personal Access Token (glpat-...)"
+						g_tok_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+						g_tok_le.custom_minimum_size = Vector2(0, 32)
+						g_tok_le.add_theme_font_size_override("font_size", small_f)
+						tok_row.add_child(g_tok_le)
+						var tok_eye: Button = Button.new()
 						tok_eye.text = "🙈" if _git_token_visible else "👁"
+						tok_eye.custom_minimum_size = Vector2(36, 32)
+						CommonStyle.apply_accent_button_style(tok_eye, false, 7, 4, 2)
+						tok_eye.pressed.connect(func():
+							_git_token_visible = not _git_token_visible
+							g_tok_le.secret = not _git_token_visible
+							tok_eye.text = "🙈" if _git_token_visible else "👁"
+						)
+						tok_row.add_child(tok_eye)
+						sec_git.add_child(tok_row)
+
+					var guide_btn: Button = Button.new()
+					guide_btn.text = "▲ Скрыть права токена" if _git_guide_expanded else "📖 Какие права нужны токену (%s)?" % cur_prov_label
+					guide_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					guide_btn.custom_minimum_size = Vector2(0, 28)
+					guide_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+					CommonStyle.apply_accent_button_style(guide_btn, false, 7, 8, 2)
+					guide_btn.pressed.connect(func():
+						_git_guide_expanded = not _git_guide_expanded
+						_rebuild_preserving_scroll()
 					)
-					tok_row.add_child(tok_eye)
-					sec_git.add_child(tok_row)
+					sec_git.add_child(guide_btn)
 
-					var tok_note: Label = Label.new()
-					tok_note.text = "Токен хранится только локально (user://git_github_config.json) и никогда не попадает в .git/config или файлы проекта."
-					tok_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-					tok_note.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
-					tok_note.add_theme_color_override("font_color", pal["text_muted"])
-					sec_git.add_child(tok_note)
+					if _git_guide_expanded:
+						var guide_panel: PanelContainer = PanelContainer.new()
+						guide_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+						var gp_sb: StyleBoxFlat = StyleBoxFlat.new()
+						gp_sb.bg_color = Color(pal["bg_input"].r, pal["bg_input"].g, pal["bg_input"].b, 0.85)
+						gp_sb.border_color = pal["border"]
+						gp_sb.set_border_width_all(1)
+						gp_sb.set_corner_radius_all(8)
+						gp_sb.content_margin_left = 10
+						gp_sb.content_margin_right = 10
+						gp_sb.content_margin_top = 8
+						gp_sb.content_margin_bottom = 8
+						guide_panel.add_theme_stylebox_override("panel", gp_sb)
+						var gp_vb: VBoxContainer = VBoxContainer.new()
+						gp_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+						gp_vb.add_theme_constant_override("separation", 6)
+						guide_panel.add_child(gp_vb)
+						var guide_lbl: Label = Label.new()
+						guide_lbl.text = git_manager.get_token_permissions_guide(cur_prov)
+						guide_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+						guide_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+						guide_lbl.add_theme_color_override("font_color", pal["text"])
+						gp_vb.add_child(guide_lbl)
+						var tok_url: String = git_manager.get_token_settings_url(cur_prov)
+						if cur_prov == GitGithubManager.PROVIDER_GITHUB:
+							tok_url = "https://github.com/settings/tokens/new?scopes=repo,workflow"
+						if tok_url != "":
+							var open_tok_btn: Button = Button.new()
+							open_tok_btn.text = "🌐 Создать токен (%s)" % cur_prov_label
+							open_tok_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+							open_tok_btn.custom_minimum_size = Vector2(0, 28)
+							open_tok_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+							CommonStyle.apply_accent_button_style(open_tok_btn, false, 7, 8, 2)
+							open_tok_btn.pressed.connect(func(): OS.shell_open(tok_url))
+							gp_vb.add_child(open_tok_btn)
+						sec_git.add_child(guide_panel)
 
-				var g_name_le: LineEdit = LineEdit.new()
-				g_name_le.text = git_manager.user_name
-				g_name_le.placeholder_text = "Git user.name (например, Ivan Ivanov)"
-				g_name_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				g_name_le.custom_minimum_size = Vector2(0, 32)
-				g_name_le.add_theme_font_size_override("font_size", small_f)
-				sec_git.add_child(g_name_le)
-
-				var g_mail_le: LineEdit = LineEdit.new()
-				g_mail_le.text = git_manager.user_email
-				g_mail_le.placeholder_text = "Git user.email (например, user@example.com)"
-				g_mail_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				g_mail_le.custom_minimum_size = Vector2(0, 32)
-				g_mail_le.add_theme_font_size_override("font_size", small_f)
-				sec_git.add_child(g_mail_le)
-
-				var ext_root_lbl: Label = Label.new()
-				ext_root_lbl.text = "Общая папка внешних .git (пусто = .git внутри каждого проекта):"
-				ext_root_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-				ext_root_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
-				ext_root_lbl.add_theme_color_override("font_color", pal["text_muted"])
-				sec_git.add_child(ext_root_lbl)
-
-				var ext_row: HBoxContainer = HBoxContainer.new()
-				ext_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				ext_row.add_theme_constant_override("separation", 6)
-				var g_ext_root_le: LineEdit = LineEdit.new()
-				g_ext_root_le.text = git_manager.external_git_root
-				g_ext_root_le.placeholder_text = "Например: C:\\GitRepos — внутри создастся <repo>.git"
-				g_ext_root_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				g_ext_root_le.custom_minimum_size = Vector2(0, 32)
-				g_ext_root_le.add_theme_font_size_override("font_size", small_f)
-				_git_root_edit_ref = g_ext_root_le
-				ext_row.add_child(g_ext_root_le)
-				var ext_pick: Button = Button.new()
-				ext_pick.text = "📂"
-				ext_pick.tooltip_text = "Выбрать общую папку для внешних .git-хранилищ"
-				ext_pick.custom_minimum_size = Vector2(36, 32)
-				CommonStyle.apply_accent_button_style(ext_pick, false, 7, 4, 2)
-				ext_pick.pressed.connect(_open_git_root_picker)
-				ext_row.add_child(ext_pick)
-				sec_git.add_child(ext_row)
-
-				var has_active_proj: bool = project_manager != null and project_manager.is_active and project_manager.active_project_dir != ""
-				var p_git_dir_le: LineEdit = null
-				var p_remote_le: LineEdit = null
-				var p_repo_le: LineEdit = null
-				var p_branch_le: LineEdit = null
-				if has_active_proj:
-					var pcfg: Dictionary = git_manager.get_project_config(project_manager.active_project_dir)
-					var p_hdr: Label = Label.new()
-					p_hdr.text = "Текущий проект: %s (опц. переопределение)" % project_manager.get_active_project_name()
-					p_hdr.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-					p_hdr.add_theme_font_size_override("font_size", small_f)
-					p_hdr.add_theme_color_override("font_color", pal["accent"])
-					sec_git.add_child(p_hdr)
-
-					var auto_repo_n: String = git_manager.derive_repo_name_for_project(project_manager.active_project_dir)
-					var auto_gh: String = git_manager.resolve_github_repo(project_manager.active_project_dir)
-					var eff_gd: String = git_manager.resolve_effective_git_dir(project_manager.active_project_dir)
-					var p_auto_lbl: Label = Label.new()
-					p_auto_lbl.text = "Авто: репо = %s | .git = %s" % [auto_gh if auto_gh != "" else auto_repo_n, eff_gd if eff_gd != "" else "(в папке проекта)"]
-					p_auto_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-					p_auto_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
-					p_auto_lbl.add_theme_color_override("font_color", pal["text_muted"])
-					sec_git.add_child(p_auto_lbl)
-
-					var gd_row: HBoxContainer = HBoxContainer.new()
-					gd_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-					gd_row.add_theme_constant_override("separation", 6)
-					p_git_dir_le = LineEdit.new()
-					p_git_dir_le.text = str(pcfg.get("git_dir", ""))
-					p_git_dir_le.placeholder_text = "Переопределить .git (пусто = авто из общей папки / проекта)"
-					p_git_dir_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-					p_git_dir_le.custom_minimum_size = Vector2(0, 32)
-					p_git_dir_le.add_theme_font_size_override("font_size", small_f)
-					_git_dir_edit_ref = p_git_dir_le
-					gd_row.add_child(p_git_dir_le)
-					var gd_pick: Button = Button.new()
-					gd_pick.text = "📂"
-					gd_pick.tooltip_text = "Выбрать внешнюю папку Git-репозитория для этого проекта"
-					gd_pick.custom_minimum_size = Vector2(36, 32)
-					CommonStyle.apply_accent_button_style(gd_pick, false, 7, 4, 2)
-					gd_pick.pressed.connect(_open_git_dir_picker)
-					gd_row.add_child(gd_pick)
-					sec_git.add_child(gd_row)
-
-					p_remote_le = LineEdit.new()
-					p_remote_le.text = str(pcfg.get("remote_url", ""))
-					p_remote_le.placeholder_text = "Remote URL origin (авто при git_init / create_repo)"
-					p_remote_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-					p_remote_le.custom_minimum_size = Vector2(0, 32)
-					p_remote_le.add_theme_font_size_override("font_size", small_f)
-					sec_git.add_child(p_remote_le)
-
-					var pr_row: HBoxContainer = HBoxContainer.new()
-					pr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-					pr_row.add_theme_constant_override("separation", 6)
-					p_repo_le = LineEdit.new()
-					p_repo_le.text = str(pcfg.get("github_repo", ""))
-					p_repo_le.placeholder_text = "Репозиторий проекта (owner/repo, авто из origin)"
-					p_repo_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-					p_repo_le.custom_minimum_size = Vector2(0, 32)
-					p_repo_le.add_theme_font_size_override("font_size", small_f)
-					pr_row.add_child(p_repo_le)
-					p_branch_le = LineEdit.new()
-					p_branch_le.text = str(pcfg.get("default_branch", "main"))
-					p_branch_le.placeholder_text = "main"
-					p_branch_le.custom_minimum_size = Vector2(88, 32)
-					p_branch_le.add_theme_font_size_override("font_size", small_f)
-					pr_row.add_child(p_branch_le)
-					sec_git.add_child(pr_row)
-
-				var save_git_fields: Callable = func():
-					git_manager.user_name = g_name_le.text.strip_edges()
-					git_manager.user_email = g_mail_le.text.strip_edges()
-					if g_url_le != null and is_instance_valid(g_url_le):
-						git_manager.set_provider_base_url(cur_prov, g_url_le.text.strip_edges())
-					if g_tok_le != null and is_instance_valid(g_tok_le):
-						git_manager.set_provider_token(cur_prov, g_tok_le.text.strip_edges())
-					git_manager.external_git_root = GitGithubManager.normalize_path(g_ext_root_le.text.strip_edges())
-					if has_active_proj and p_git_dir_le != null:
-						git_manager.set_project_config(project_manager.active_project_dir, {
-							"git_dir": p_git_dir_le.text.strip_edges(),
-							"remote_url": p_remote_le.text.strip_edges(),
-							"github_repo": p_repo_le.text.strip_edges(),
-							"default_branch": p_branch_le.text.strip_edges(),
-						})
-					else:
+					var save_creds_fn: Callable = func():
+						if g_url_le != null and is_instance_valid(g_url_le):
+							git_manager.set_provider_base_url(cur_prov, g_url_le.text.strip_edges())
+						if g_tok_le != null and is_instance_valid(g_tok_le):
+							git_manager.set_provider_token(cur_prov, g_tok_le.text.strip_edges())
 						git_manager.save_config()
 
-				var g_btn_row: HBoxContainer = HBoxContainer.new()
-				g_btn_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				g_btn_row.add_theme_constant_override("separation", 6)
-				var g_save_btn: Button = Button.new()
-				g_save_btn.text = "💾 Сохранить"
-				g_save_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				g_save_btn.custom_minimum_size = Vector2(0, 34)
-				g_save_btn.add_theme_font_size_override("font_size", small_f)
-				CommonStyle.apply_accent_button_style(g_save_btn, true, 8, 8, 4)
-				g_save_btn.pressed.connect(func():
-					save_git_fields.call()
-					_git_test_status = "✓ Настройки Git и %s сохранены." % cur_prov_label
-					_rebuild_preserving_scroll()
-				)
-				g_btn_row.add_child(g_save_btn)
+					var g_btn_row: HBoxContainer = HBoxContainer.new()
+					g_btn_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					g_btn_row.add_theme_constant_override("separation", 6)
 
-				var g_test_btn: Button = Button.new()
-				g_test_btn.text = "🔍 Проверить"
-				g_test_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				g_test_btn.custom_minimum_size = Vector2(0, 34)
-				g_test_btn.add_theme_font_size_override("font_size", small_f)
-				CommonStyle.apply_accent_button_style(g_test_btn, false, 8, 8, 4)
-				g_test_btn.pressed.connect(func():
-					save_git_fields.call()
-					_git_test_status = "⏳ Проверяю Git и %s..." % cur_prov_label
-					_rebuild_preserving_scroll()
-					var active_p: String = project_manager.active_project_dir if has_active_proj else ""
-					var t_res: Dictionary = await git_manager.test_connection_async(get_tree(), active_p)
-					_git_test_status = str(t_res.get("summary", ""))
-					_rebuild_preserving_scroll()
-				)
-				g_btn_row.add_child(g_test_btn)
-				sec_git.add_child(g_btn_row)
+					var g_save_btn: Button = Button.new()
+					g_save_btn.text = "💾 Сохранить"
+					g_save_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					g_save_btn.custom_minimum_size = Vector2(0, 32)
+					g_save_btn.add_theme_font_size_override("font_size", small_f)
+					CommonStyle.apply_accent_button_style(g_save_btn, true, 8, 8, 3)
+					g_save_btn.pressed.connect(func():
+						save_creds_fn.call()
+						_git_creds_expanded = false
+						_git_test_status = "✓ Подключение %s сохранено." % cur_prov_label
+						_rebuild_preserving_scroll()
+					)
+					g_btn_row.add_child(g_save_btn)
+
+					var g_test_btn: Button = Button.new()
+					g_test_btn.text = "🔍 Проверить"
+					g_test_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					g_test_btn.custom_minimum_size = Vector2(0, 32)
+					g_test_btn.add_theme_font_size_override("font_size", small_f)
+					CommonStyle.apply_accent_button_style(g_test_btn, false, 8, 8, 3)
+					g_test_btn.pressed.connect(func():
+						save_creds_fn.call()
+						_git_test_status = "⏳ Проверяю Git и %s..." % cur_prov_label
+						_rebuild_preserving_scroll()
+						var active_p: String = project_manager.active_project_dir if has_active_proj else ""
+						var t_res: Dictionary = await git_manager.test_connection_async(get_tree(), active_p)
+						_git_test_status = str(t_res.get("summary", ""))
+						_rebuild_preserving_scroll()
+					)
+					g_btn_row.add_child(g_test_btn)
+
+					if is_configured:
+						var hide_c_btn: Button = Button.new()
+						hide_c_btn.text = "▲"
+						hide_c_btn.tooltip_text = "Свернуть настройки подключения"
+						hide_c_btn.custom_minimum_size = Vector2(36, 32)
+						CommonStyle.apply_accent_button_style(hide_c_btn, false, 8, 4, 2)
+						hide_c_btn.pressed.connect(func():
+							_git_creds_expanded = false
+							_rebuild_preserving_scroll()
+						)
+						g_btn_row.add_child(hide_c_btn)
+					sec_git.add_child(g_btn_row)
 
 				if _git_test_status != "":
 					var g_st_lbl: Label = Label.new()
@@ -1899,6 +1730,270 @@ func build_ui() -> void:
 					g_st_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 					g_st_lbl.add_theme_color_override("font_color", pal["text"])
 					sec_git.add_child(g_st_lbl)
+
+			# ===== 2. РЕПОЗИТОРИЙ АКТИВНОГО ПРОЕКТА (ЗАДАЁТ ПОЛЬЗОВАТЕЛЬ) =====
+			if git_manager.enabled and has_active_proj:
+				var pcfg_top: Dictionary = git_manager.get_project_config(project_manager.active_project_dir)
+				var sec_repo: VBoxContainer = _make_section_card(root_vbox, "📌 Репозиторий проекта: %s" % project_manager.get_active_project_name())
+				var repo_hint: Label = Label.new()
+				repo_hint.text = "Имя репозитория задаёте вы — агент не сможет переименовать или подменить его без вашего подтверждения."
+				repo_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				repo_hint.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+				repo_hint.add_theme_color_override("font_color", pal["text_muted"])
+				sec_repo.add_child(repo_hint)
+
+				var pr_row: HBoxContainer = HBoxContainer.new()
+				pr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				pr_row.add_theme_constant_override("separation", 6)
+				var p_repo_le: LineEdit = LineEdit.new()
+				p_repo_le.text = str(pcfg_top.get("github_repo", ""))
+				p_repo_le.placeholder_text = "owner/repo (например, user/my-app)"
+				p_repo_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				p_repo_le.custom_minimum_size = Vector2(0, 32)
+				p_repo_le.add_theme_font_size_override("font_size", small_f)
+				pr_row.add_child(p_repo_le)
+
+				var p_branch_le: LineEdit = LineEdit.new()
+				p_branch_le.text = str(pcfg_top.get("default_branch", "main"))
+				p_branch_le.placeholder_text = "main"
+				p_branch_le.custom_minimum_size = Vector2(82, 32)
+				p_branch_le.add_theme_font_size_override("font_size", small_f)
+				pr_row.add_child(p_branch_le)
+
+				var p_repo_save: Button = Button.new()
+				p_repo_save.text = "💾"
+				p_repo_save.tooltip_text = "Сохранить репозиторий и ветку проекта"
+				p_repo_save.custom_minimum_size = Vector2(38, 32)
+				CommonStyle.apply_accent_button_style(p_repo_save, true, 8, 4, 2)
+				p_repo_save.pressed.connect(func():
+					var cur_c: Dictionary = git_manager.get_project_config(project_manager.active_project_dir)
+					cur_c["github_repo"] = p_repo_le.text.strip_edges()
+					cur_c["default_branch"] = p_branch_le.text.strip_edges()
+					git_manager.set_project_config(project_manager.active_project_dir, cur_c)
+					_git_test_status = "✓ Репозиторий проекта сохранён."
+					_rebuild_preserving_scroll()
+				)
+				pr_row.add_child(p_repo_save)
+				sec_repo.add_child(pr_row)
+
+			# ===== 3. ПРАВА И АВТОНОМНОСТЬ АГЕНТА =====
+			if git_manager.enabled:
+				var sec_perm: VBoxContainer = _make_section_card(root_vbox, "🛡️ Права и автономность агента")
+				var git_push_cb: CheckBox = CheckBox.new()
+				git_push_cb.text = "Автономный git push, теги, создание репо и public/private"
+				git_push_cb.button_pressed = git_manager.allow_push
+				git_push_cb.add_theme_font_size_override("font_size", small_f)
+				git_push_cb.toggled.connect(func(v: bool):
+					git_manager.allow_push = v
+					git_manager.save_config()
+				)
+				sec_perm.add_child(git_push_cb)
+
+				var git_loc_cb: CheckBox = CheckBox.new()
+				git_loc_cb.text = "Автономный запуск локальных команд сборки в проекте"
+				git_loc_cb.button_pressed = git_manager.allow_local_commands
+				git_loc_cb.add_theme_font_size_override("font_size", small_f)
+				git_loc_cb.toggled.connect(func(v: bool):
+					git_manager.allow_local_commands = v
+					git_manager.save_config()
+				)
+				sec_perm.add_child(git_loc_cb)
+
+				var perm_hint: Label = Label.new()
+				perm_hint.text = "При включённых галочках агент работает полностью автономно (спрашивая подтверждение только на переименование/смену репо). При выключенных — покажет кнопки «Разрешить» или «Отклонить (подготовить скрипт)»."
+				perm_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				perm_hint.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+				perm_hint.add_theme_color_override("font_color", pal["text_muted"])
+				sec_perm.add_child(perm_hint)
+
+		# ===== 4. СВОРАЧИВАЕМЫЕ ПУТИ: ПАПКИ ПРОЕКТОВ И ВНЕШНИЙ .GIT =====
+		var sec_paths: VBoxContainer = _make_section_card(root_vbox, "📁 Папки проектов и внешний .git")
+		var paths_btn: Button = Button.new()
+		paths_btn.text = "▲ Свернуть настройки папок" if _git_paths_expanded else "▼ Настроить папки контекстов и внешнего .git"
+		paths_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		paths_btn.custom_minimum_size = Vector2(0, 30)
+		paths_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+		CommonStyle.apply_accent_button_style(paths_btn, false, 8, 8, 3)
+		paths_btn.pressed.connect(func():
+			_git_paths_expanded = not _git_paths_expanded
+			_rebuild_preserving_scroll()
+		)
+		sec_paths.add_child(paths_btn)
+
+		if _git_paths_expanded:
+			if project_manager != null:
+				var proj_hint: Label = Label.new()
+				proj_hint.text = "Папка хранения чатов и реестра проектов (можно указать облачную папку):"
+				proj_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				proj_hint.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+				proj_hint.add_theme_color_override("font_color", pal["text_muted"])
+				sec_paths.add_child(proj_hint)
+
+				var proj_edit: LineEdit = LineEdit.new()
+				proj_edit.text = project_manager.get_contexts_root_dir()
+				proj_edit.placeholder_text = project_manager.get_default_contexts_root_dir()
+				proj_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				proj_edit.custom_minimum_size = Vector2(0, 32)
+				proj_edit.add_theme_font_size_override("font_size", small_f)
+				proj_edit.text_submitted.connect(func(new_p: String): project_contexts_dir_changed.emit(new_p.strip_edges()))
+				_proj_ctx_edit = proj_edit
+				sec_paths.add_child(proj_edit)
+
+				var proj_btns: HBoxContainer = HBoxContainer.new()
+				proj_btns.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				proj_btns.add_theme_constant_override("separation", 6)
+				var browse_proj_btn: Button = Button.new()
+				browse_proj_btn.text = "📂 Обзор"
+				browse_proj_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				browse_proj_btn.custom_minimum_size = Vector2(0, 30)
+				browse_proj_btn.add_theme_font_size_override("font_size", small_f)
+				CommonStyle.apply_accent_button_style(browse_proj_btn, false, 8, 8, 3)
+				browse_proj_btn.pressed.connect(_open_project_contexts_dir_picker)
+				proj_btns.add_child(browse_proj_btn)
+
+				var apply_proj_btn: Button = Button.new()
+				apply_proj_btn.text = "✓ Применить"
+				apply_proj_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				apply_proj_btn.custom_minimum_size = Vector2(0, 30)
+				apply_proj_btn.add_theme_font_size_override("font_size", small_f)
+				CommonStyle.apply_accent_button_style(apply_proj_btn, true, 8, 8, 3)
+				apply_proj_btn.pressed.connect(func(): project_contexts_dir_changed.emit(proj_edit.text.strip_edges()))
+				proj_btns.add_child(apply_proj_btn)
+
+				var reset_proj_btn: Button = Button.new()
+				reset_proj_btn.text = "↺"
+				reset_proj_btn.tooltip_text = "Сбросить по умолчанию: " + project_manager.get_default_contexts_root_dir()
+				reset_proj_btn.custom_minimum_size = Vector2(36, 30)
+				CommonStyle.apply_accent_button_style(reset_proj_btn, false, 8, 4, 2)
+				reset_proj_btn.pressed.connect(func(): project_contexts_dir_changed.emit(""))
+				proj_btns.add_child(reset_proj_btn)
+				sec_paths.add_child(proj_btns)
+
+			if git_manager != null:
+				var ext_root_lbl: Label = Label.new()
+				ext_root_lbl.text = "Общая папка внешних .git (если пусто — .git внутри каждого проекта):"
+				ext_root_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				ext_root_lbl.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+				ext_root_lbl.add_theme_color_override("font_color", pal["text_muted"])
+				sec_paths.add_child(ext_root_lbl)
+
+				var ext_row: HBoxContainer = HBoxContainer.new()
+				ext_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				ext_row.add_theme_constant_override("separation", 6)
+				var g_ext_root_le: LineEdit = LineEdit.new()
+				g_ext_root_le.text = git_manager.external_git_root
+				g_ext_root_le.placeholder_text = "Например: ~/GitRepos — внутри создастся <repo>.git"
+				g_ext_root_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				g_ext_root_le.custom_minimum_size = Vector2(0, 32)
+				g_ext_root_le.add_theme_font_size_override("font_size", small_f)
+				_git_root_edit_ref = g_ext_root_le
+				ext_row.add_child(g_ext_root_le)
+				var ext_pick: Button = Button.new()
+				ext_pick.text = "📂"
+				ext_pick.custom_minimum_size = Vector2(36, 32)
+				CommonStyle.apply_accent_button_style(ext_pick, false, 7, 4, 2)
+				ext_pick.pressed.connect(_open_git_root_picker)
+				ext_row.add_child(ext_pick)
+				sec_paths.add_child(ext_row)
+
+				var p_git_dir_le: LineEdit = null
+				var p_remote_le: LineEdit = null
+				if has_active_proj:
+					var pcfg_adv: Dictionary = git_manager.get_project_config(project_manager.active_project_dir)
+					var gd_row: HBoxContainer = HBoxContainer.new()
+					gd_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					gd_row.add_theme_constant_override("separation", 6)
+					p_git_dir_le = LineEdit.new()
+					p_git_dir_le.text = str(pcfg_adv.get("git_dir", ""))
+					p_git_dir_le.placeholder_text = "Внешний .git именно этого проекта (опц.)"
+					p_git_dir_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					p_git_dir_le.custom_minimum_size = Vector2(0, 32)
+					p_git_dir_le.add_theme_font_size_override("font_size", small_f)
+					_git_dir_edit_ref = p_git_dir_le
+					gd_row.add_child(p_git_dir_le)
+					var gd_pick: Button = Button.new()
+					gd_pick.text = "📂"
+					gd_pick.custom_minimum_size = Vector2(36, 32)
+					CommonStyle.apply_accent_button_style(gd_pick, false, 7, 4, 2)
+					gd_pick.pressed.connect(_open_git_dir_picker)
+					gd_row.add_child(gd_pick)
+					sec_paths.add_child(gd_row)
+
+					p_remote_le = LineEdit.new()
+					p_remote_le.text = str(pcfg_adv.get("remote_url", ""))
+					p_remote_le.placeholder_text = "Remote URL origin (авто при git_init / create_repo)"
+					p_remote_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					p_remote_le.custom_minimum_size = Vector2(0, 32)
+					p_remote_le.add_theme_font_size_override("font_size", small_f)
+					sec_paths.add_child(p_remote_le)
+
+				var save_paths_btn: Button = Button.new()
+				save_paths_btn.text = "💾 Сохранить пути Git"
+				save_paths_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				save_paths_btn.custom_minimum_size = Vector2(0, 32)
+				save_paths_btn.add_theme_font_size_override("font_size", small_f)
+				CommonStyle.apply_accent_button_style(save_paths_btn, true, 8, 8, 3)
+				save_paths_btn.pressed.connect(func():
+					git_manager.external_git_root = GitGithubManager.normalize_path(g_ext_root_le.text.strip_edges())
+					if has_active_proj and p_git_dir_le != null and p_remote_le != null:
+						var cur_c2: Dictionary = git_manager.get_project_config(project_manager.active_project_dir)
+						cur_c2["git_dir"] = p_git_dir_le.text.strip_edges()
+						cur_c2["remote_url"] = p_remote_le.text.strip_edges()
+						git_manager.set_project_config(project_manager.active_project_dir, cur_c2)
+					else:
+						git_manager.save_config()
+					_git_test_status = "✓ Пути Git сохранены."
+					_rebuild_preserving_scroll()
+				)
+				sec_paths.add_child(save_paths_btn)
+
+		# ===== 5. СВОРАЧИВАЕМЫЙ АВТОР КОММИТОВ =====
+		if git_manager != null and git_manager.enabled:
+			var sec_auth: VBoxContainer = _make_section_card(root_vbox, "👤 Автор коммитов Git")
+			var cur_auth_sum: String = (git_manager.user_name + " <" + git_manager.user_email + ">") if (git_manager.user_name != "" or git_manager.user_email != "") else "из глобального git config"
+			var auth_btn: Button = Button.new()
+			auth_btn.text = "▲ Скрыть автора коммитов" if _git_author_expanded else "▼ Автор: %s" % cur_auth_sum
+			auth_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			auth_btn.custom_minimum_size = Vector2(0, 30)
+			auth_btn.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+			CommonStyle.apply_accent_button_style(auth_btn, false, 8, 8, 3)
+			auth_btn.pressed.connect(func():
+				_git_author_expanded = not _git_author_expanded
+				_rebuild_preserving_scroll()
+			)
+			sec_auth.add_child(auth_btn)
+
+			if _git_author_expanded:
+				var g_name_le: LineEdit = LineEdit.new()
+				g_name_le.text = git_manager.user_name
+				g_name_le.placeholder_text = "user.name (опц., переопределяет глобальный git)"
+				g_name_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				g_name_le.custom_minimum_size = Vector2(0, 32)
+				g_name_le.add_theme_font_size_override("font_size", small_f)
+				sec_auth.add_child(g_name_le)
+
+				var g_mail_le: LineEdit = LineEdit.new()
+				g_mail_le.text = git_manager.user_email
+				g_mail_le.placeholder_text = "user.email (опц., переопределяет глобальный git)"
+				g_mail_le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				g_mail_le.custom_minimum_size = Vector2(0, 32)
+				g_mail_le.add_theme_font_size_override("font_size", small_f)
+				sec_auth.add_child(g_mail_le)
+
+				var save_auth_btn: Button = Button.new()
+				save_auth_btn.text = "💾 Сохранить автора"
+				save_auth_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				save_auth_btn.custom_minimum_size = Vector2(0, 30)
+				save_auth_btn.add_theme_font_size_override("font_size", small_f)
+				CommonStyle.apply_accent_button_style(save_auth_btn, true, 8, 8, 3)
+				save_auth_btn.pressed.connect(func():
+					git_manager.user_name = g_name_le.text.strip_edges()
+					git_manager.user_email = g_mail_le.text.strip_edges()
+					git_manager.save_config()
+					_git_author_expanded = false
+					_rebuild_preserving_scroll()
+				)
+				sec_auth.add_child(save_auth_btn)
 	elif _current_page == "session":
 		# ===== 6. СЕССИЯ И ПЕСОЧНИЦА =====
 		var sec_sess: VBoxContainer = _make_section_card(root_vbox, "💾 Сессия и песочница")

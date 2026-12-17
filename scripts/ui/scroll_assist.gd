@@ -787,7 +787,7 @@ func _get_active_scroll_container() -> ScrollContainer:
 	return null
 
 func _is_point_over_feed_overlay(pos: Vector2) -> bool:
-	for k in ["smart_bar_panel", "mobile_top_row", "bottom_dock_panel", "input_container", "choices_scroll"]:
+	for k in ["smart_bar_panel", "mobile_top_row", "bottom_dock_panel", "input_container", "choices_scroll", "project_banner", "approval_banner"]:
 		if ui.has(k) and ui[k] is Control:
 			var ctrl: Control = ui[k] as Control
 			if ctrl.is_visible_in_tree() and ctrl.get_global_rect().has_point(pos):
@@ -1254,12 +1254,13 @@ func _get_feed_viewport_bounds(sc: ScrollContainer) -> Vector2:
 			var bd_r: Rect2 = bd_c.get_global_rect()
 			if bd_r.size.y > 4.0:
 				bottom_y = minf(bottom_y, bd_r.position.y - 8.0)
-	if ui.has("choices_scroll") and ui["choices_scroll"] is Control and is_instance_valid(ui["choices_scroll"]):
-		var cs_c: Control = ui["choices_scroll"] as Control
-		if cs_c.is_visible_in_tree():
-			var cs_r: Rect2 = cs_c.get_global_rect()
-			if cs_r.size.y > 4.0:
-				bottom_y = minf(bottom_y, cs_r.position.y - 8.0)
+	for bot_k in ["choices_scroll", "project_banner", "approval_banner"]:
+		if ui.has(bot_k) and ui[bot_k] is Control and is_instance_valid(ui[bot_k]):
+			var bc_c: Control = ui[bot_k] as Control
+			if bc_c.is_visible_in_tree():
+				var bc_r: Rect2 = bc_c.get_global_rect()
+				if bc_r.size.y > 4.0:
+					bottom_y = minf(bottom_y, bc_r.position.y - 8.0)
 	return Vector2(top_y, bottom_y)
 
 func _setup_sticky_header() -> void:

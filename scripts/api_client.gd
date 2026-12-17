@@ -27,6 +27,8 @@ signal stream_canceled(partial_narrative: String, partial_thinking: String, stat
 signal model_context_limit_updated(limit_tokens: int)
 signal model_reasoning_capability_updated(capability: String, reason: String)
 signal reasoning_efforts_discovered(supported_efforts: Array, suggested_effort: String, bad_effort: String)
+signal context_overflow_detected(prompt_tokens: int, ctx_limit: int, raw_err: String)
+static var _prompt_token_scale: float = 1.0
 
 const MODEL_CTX_CACHE_PATH: String = "user://model_ctx_cache.json"
 const REASONING_CACHE_PATH: String = "user://model_reasoning_cache.json"
@@ -1069,18 +1071,94 @@ func fetch_active_model_context_limit(tree: SceneTree) -> int:
 						return m_ctx
 	return cached_before
 
-static func estimate_tokens(text: String) -> int:
+static func estimate_tokens_raw(text: String) -> int:
 	var s: String = text.strip_edges()
 	if s.is_empty():
 		return 0
 	var non_ascii: int = 0
+	var punct_digit: int = 0
 	var total_len: int = s.length()
 	for i in range(total_len):
-		if s.unicode_at(i) > 127:
+		var cp: int = s.unicode_at(i)
+		if cp > 127:
 			non_ascii += 1
-	var ascii_len: int = total_len - non_ascii
-	var est: float = (float(non_ascii) / 2.6) + (float(ascii_len) / 3.9)
+		elif not ((cp >= 65 and cp <= 90) or (cp >= 97 and cp <= 122) or cp == 32):
+			punct_digit += 1
+	var plain_ascii: int = total_len - non_ascii - punct_digit
+	var est: float = (float(non_ascii) / 1.95) + (float(punct_digit) / 2.45) + (float(plain_ascii) / 3.6)
 	return maxi(1, int(ceilf(est)))
+
+static func estimate_tokens(text: String) -> int:
+	var base_est: int = estimate_tokens_raw(text)
+	if base_est <= 0:
+		return 0
+	return maxi(1, int(ceilf(float(base_est) * clampf(_prompt_token_scale, 1.0, 1.75))))
+
+static func calibrate_token_scale(exact_prompt_tokens: int, messages: Array) -> void:
+	if exact_prompt_tokens < 400 or messages.is_empty():
+		return
+	var raw_total: int = 0
+	for m in messages:
+		if m is Dictionary:
+			var md: Dictionary = m as Dictionary
+			raw_total += estimate_tokens_raw(str(md.get("content", ""))) + 4
+			var atts: Variant = md.get("attachments", [])
+			if atts is Array:
+				for a_var in (atts as Array):
+					if a_var is Dictionary and bool((a_var as Dictionary).get("supported", false)):
+						var ak: String = str((a_var as Dictionary).get("kind", ""))
+						if ak == "image":
+							raw_total += 320
+						elif ak == "pdf":
+							raw_total += 1200
+						else:
+							raw_total += estimate_tokens_raw(str((a_var as Dictionary).get("text_content", "")))
+	if raw_total <= 200:
+		return
+	var observed: float = clampf(float(exact_prompt_tokens) / float(raw_total), 1.0, 1.75)
+	_prompt_token_scale = clampf(lerpf(_prompt_token_scale, observed, 0.45), 1.0, 1.75)
+
+static func parse_context_overflow_error(raw_err: String) -> Dictionary:
+	var s: String = raw_err.strip_edges()
+	var low: String = s.to_lower()
+	var p_tok: int = 0
+	var c_lim: int = 0
+	var matched: bool = false
+	var parsed: Variant = JSON.parse_string(s)
+	if parsed is Dictionary:
+		var pd: Dictionary = parsed as Dictionary
+		var err_d: Dictionary = pd.get("error", {}) as Dictionary if pd.get("error") is Dictionary else pd
+		var etype: String = str(err_d.get("type", "")).to_lower()
+		var emsg: String = str(err_d.get("message", ""))
+		if err_d.has("n_prompt_tokens"):
+			p_tok = int(err_d.get("n_prompt_tokens", 0))
+		if err_d.has("n_ctx"):
+			c_lim = int(err_d.get("n_ctx", 0))
+		if "exceed_context" in etype or "context_length" in etype or p_tok > 0 and c_lim > 0:
+			matched = true
+		if emsg != "":
+			s = emsg
+			low = emsg.to_lower()
+	if not matched:
+		if "exceeds the available context size" in low or "exceed_context_size_error" in low or "context_length_exceeded" in low or "maximum context length" in low or "prompt is too long" in low or "context window" in low and "exceed" in low:
+			matched = true
+	if matched and (p_tok <= 0 or c_lim <= 0):
+		var re1: RegEx = RegEx.create_from_string("request\\s*\\((\\d+)\\s*tokens?\\)\\s*exceeds.*?\\((\\d+)\\s*tokens?\\)")
+		var m1: RegExMatch = re1.search(s)
+		if m1 != null:
+			if p_tok <= 0:
+				p_tok = int(m1.get_string(1))
+			if c_lim <= 0:
+				c_lim = int(m1.get_string(2))
+		else:
+			var re2: RegEx = RegEx.create_from_string("maximum context length is\\s*(\\d+).*?(\\d+)\\s*tokens")
+			var m2: RegExMatch = re2.search(low)
+			if m2 != null:
+				if c_lim <= 0:
+					c_lim = int(m2.get_string(1))
+				if p_tok <= 0:
+					p_tok = int(m2.get_string(2))
+	return {"matched": matched, "prompt_tokens": p_tok, "ctx_limit": c_lim}
 
 static func estimate_messages_tokens(messages: Array) -> int:
 	var total: int = 0
@@ -1635,6 +1713,15 @@ func _extract_delta(json: Dictionary) -> Dictionary:
 
 func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool, state: Dictionary) -> void:
 	state["stream_parsed_any"] = true
+	state["sse_events_count"] = int(state.get("sse_events_count", 0)) + 1
+	if json.has("choices") and json["choices"] is Array and (json["choices"] as Array).size() > 0:
+		var ch0_fr: Variant = (json["choices"] as Array)[0]
+		if ch0_fr is Dictionary:
+			var fr_v: Variant = (ch0_fr as Dictionary).get("finish_reason", null)
+			if fr_v != null and str(fr_v).strip_edges() != "" and str(fr_v).strip_edges() != "null":
+				state["finish_reason"] = str(fr_v).strip_edges()
+	elif json.has("done_reason") and str(json.get("done_reason", "")).strip_edges() != "":
+		state["finish_reason"] = str(json.get("done_reason", "")).strip_edges()
 	var delta: Dictionary = _extract_delta(json)
 	var r_chunk: String = str(delta.get("r", ""))
 	var c_chunk: String = str(delta.get("c", ""))
@@ -1777,7 +1864,7 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 	if usage is Dictionary and (usage as Dictionary).has("completion_time") and float((usage as Dictionary)["completion_time"]) > 0.0:
 		state["api_eval_duration_sec"] = float((usage as Dictionary)["completion_time"])
 
-func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_json: bool = true) -> void:
+func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_json: bool = true, retry_attempt: int = 0) -> void:
 	_cancel_requested = false
 	_has_active_request = true
 	var req_start_ms: int = Time.get_ticks_msec()
@@ -1989,11 +2076,22 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			clean_err += "\n💡 Подсказка: анонимный пул LLM7 AI перегружен или требует пополнения баланса (https://dash.llm7.io/#/billing). Переключитесь на Pollinations AI (openai-fast, без ключа) или добавьте бесплатный ключ БЕЗ карты в Groq / OpenRouter / Google Gemini."
 		_has_active_request = false
 		_active_stream_client = null
-		if response_code == 400 or response_code == 422:
+		if response_code == 400 or response_code == 413 or response_code == 422:
 			var eff_fix: Dictionary = _handle_unsupported_reasoning_effort_error(clean_err)
 			if bool(eff_fix.get("handled", false)):
 				stream_error.emit(str(eff_fix.get("friendly_message", clean_err)))
 				return
+			var ovf: Dictionary = parse_context_overflow_error(clean_err)
+			if bool(ovf.get("matched", false)):
+				var ovf_p: int = int(ovf.get("prompt_tokens", 0))
+				var ovf_ctx: int = int(ovf.get("ctx_limit", 0))
+				if ovf_ctx >= 1024:
+					_record_model_ctx_limit(base_url, model_name, ovf_ctx)
+				if ovf_p > 0:
+					calibrate_token_scale(ovf_p, effective_msgs)
+				if context_overflow_detected.get_connections().size() > 0:
+					context_overflow_detected.emit(ovf_p, ovf_ctx if ovf_ctx >= 1024 else get_model_context_limit(), clean_err)
+					return
 		stream_error.emit("HTTP %d от %s: %s" % [response_code, _mask_endpoint(endpoint), clean_err])
 		return
 
@@ -2008,8 +2106,9 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		"first_token_time": 0, "last_token_time": 0, "api_tok_per_sec": 0.0, "api_eval_duration_sec": 0.0,
 		"thinking_end_time": 0, "content_start_time": 0,
 		"stream_parsed_any": false, "is_in_think_tag": false, "is_in_reasoning_field": false,
-		"narrative_text": "", "thinking_text": ""
+		"narrative_text": "", "thinking_text": "", "finish_reason": "", "sse_events_count": 0
 	}
+	var raw_bytes_received: int = 0
 	var raw_stream: String = ""
 	var buffer: String = ""
 	var utf8_carry: PackedByteArray = PackedByteArray()
@@ -2030,6 +2129,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			reads_this_frame += 1
 			if chunk.size() <= 0:
 				break
+			raw_bytes_received += chunk.size()
 			last_chunk_time = Time.get_ticks_msec()
 			var dec: Dictionary = _decode_utf8_stream_chunk(chunk, utf8_carry)
 			utf8_carry = dec["carry"] as PackedByteArray
@@ -2223,6 +2323,8 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 			final_think_tok = 0
 			final_total_tok = final_cont_tok
 
+	if int(state["prompt_tokens"]) > 0 and bool(state.get("usage_exact", false)):
+		calibrate_token_scale(int(state["prompt_tokens"]), effective_msgs)
 	if int(state["prompt_tokens"]) == 0:
 		state["prompt_tokens"] = estimate_messages_tokens(effective_msgs)
 
@@ -2270,9 +2372,23 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 	_has_active_request = false
 	_last_partial_narrative = narrative_str.strip_edges()
 	_last_partial_thinking = thinking_str
+	var fin_reason: String = str(state.get("finish_reason", "")).strip_edges()
 	if not is_game and _last_partial_narrative == "" and _last_partial_thinking.strip_edges() == "":
-		stream_error.emit("Сервер закрыл поток, не вернув текста ответа.")
+		if raw_bytes_received == 0 and retry_attempt == 0 and not _cancel_requested and tree != null:
+			stream_status_changed.emit("🔄 Пустой поток — переподключаюсь к серверу...", total_sec, 0)
+			await tree.create_timer(0.65).timeout
+			if not _cancel_requested:
+				send_chat(messages, tree, is_game, expect_json, 1)
+				return
+		var fr_diag: String = fin_reason if fin_reason != "" else "none"
+		stream_error.emit("Сервер закрыл поток, не вернув текста ответа (HTTP %d, байт=%d, SSE=%d, finish_reason=%s, %.1fs). Возможно, сервер перезагружал модель или оборвал соединение — можно нажать «Продолжить»." % [response_code, raw_bytes_received, int(state.get("sse_events_count", 0)), fr_diag, total_sec])
 		return
+	if not is_game and _last_partial_narrative == "" and _last_partial_thinking.strip_edges() != "":
+		if fin_reason == "length":
+			narrative_str = "⚠️ Модель исчерпала лимит вывода (max_tokens / контекст) на этапе размышлений и не успела вывести ответ. Нажмите «Продолжить» или понизьте уровень размышлений."
+		else:
+			narrative_str = "⚠️ Модель вернула только блок размышлений без итогового ответа (finish_reason=%s). Нажмите «Продолжить», чтобы завершить шаг." % (fin_reason if fin_reason != "" else "stop")
+		_last_partial_narrative = narrative_str
 	stream_finished.emit(narrative_str.strip_edges(), thinking_str, stats_dict)
 
 static func _decode_utf8_stream_chunk(chunk: PackedByteArray, carry: PackedByteArray) -> Dictionary:

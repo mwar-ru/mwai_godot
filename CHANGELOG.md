@@ -2,15 +2,34 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.7.9]
+### Fixed & Improved
+- **Context Overflow Prevention & Seamless Auto-Recovery** (`scripts/api_client.gd`, `scripts/mcp_agent_controller.gd`, `scripts/main.gd`):
+  - Calibrated `ApiClient.estimate_tokens()` for Cyrillic, code/JSON punctuation, and live server `usage.prompt_tokens` scaling, enforced a hard safety ceiling below `n_ctx`, added 3-stage mid-loop agent compaction (including pre-step-1), and added reactive HTTP 400 `exceed_context_size_error` recovery that caches `n_ctx`, compacts context, and resumes autonomously.
+- **Empty Stream Auto-Retry & Thinking-Truncation Handling** (`scripts/api_client.gd`):
+  - Tracked `raw_bytes_received`, `sse_events_count`, and `finish_reason`; added automatic one-time retry on 0-byte empty streams, graceful completion with preserved thinking on `finish_reason == "length"`, and concise diagnostics if empty.
+- **Real File Line Numbers in Diff Blocks & Per-Action Web Sources** (`scripts/narrative_manager.gd`, `scripts/project_mode_manager.gd`):
+  - Parsed `@@ -old +new @@` hunk headers in `NarrativeManager._compute_diff_line_labels()` to render true file line numbers and hunk range hints, and moved clickable web source lists inline onto each `web_search` / `web_fetch` trace card.
+- **Scroll-to-Bottom Overlap Fix & Hardened Live Autoscroll** (`scripts/ui/scroll_assist.gd`, `scripts/narrative_manager.gd`, `scripts/main.gd`):
+  - Registered `ui["project_banner"]` and `ui["approval_banner"]` in `ScrollAssist` viewport bounds/overlay checks so `↓` floats cleanly above the Project Banner, and fixed false autoscroll drops during layout growth and scrollbar sync.
+- **Native Godot 4 Project Tree Crash Fix, Live Crash-Recovery Checkpoints & Clearer `AGENTS.md` Banner** (`scripts/main.gd`, `scripts/project_mode_manager.gd`, `scripts/mcp_agent_controller.gd`):
+  - Deferred `TreeItem` placeholder removal (`remove_child` + deferred `free`) out of `Tree.item_collapsed`, added atomic live checkpoints (`user://live_recovery_checkpoint.json`), clarified `📄 AGENTS.md` / `+N док.` badge, and made `⇄ Обновить AGENTS.md` conditional.
+
+### Added
+- **External `.git` Self-Healing, Repo Visibility & Protected Rename** (`scripts/git_github_manager.gd`):
+  - Added `git_repair_state` (safe rebase/merge/lock cleanup & detached-HEAD sync on in-project and external `--git-dir` without shell commands), `github_set_repo_visibility` (`public`/`private`), and `github_rename_repo` (always user-confirmed) across GitHub, Gitea/Forgejo, and GitLab.
+- **Strict Repository Boundary Lock & Interactive Confirmation Gate** (`scripts/git_github_manager.gd`, `scripts/mcp_agent_controller.gd`, `scripts/main.gd`):
+  - Added `GitGithubManager.check_repo_boundary()` with defense-in-depth enforcement inside `execute_tool_async()` and argument sanitization (`erase("_user_approved")`), strictly blocking non-matching repo names, `remote_url` changes/bindings, non-`origin` push/pull, local `origin` drift, repo renames, and remote-modifying shell commands unless explicitly approved via a red danger confirmation banner; removed legacy `default_github_repo` fallback for active projects.
+  - Added a standard amber confirmation banner (**Approve & Run** / **Decline & Prepare Script**) for restricted Git/local-command actions when unchecked in Settings, while preserving full autonomy strictly inside the bound project repository when checkboxes are enabled.
+- **Guided Progressive Projects & Git Settings Subpage** (`scripts/settings_drawer.gd`):
+  - Replaced the 4 provider buttons with an `OptionButton` dropdown, added step-by-step setup when unconfigured, and organized the configured view into a compact connected header, explicit user-locked project repository card, permissions card, and collapsible paths/author sections.
+
 ## [0.7.8]
 ### Fixed & Improved
-- **RFC 8259 Control-Character JSON Escaping & ANSI Code Stripping** (`scripts/api_client.gd`, `scripts/tool_result_processor.gd`):
-  - Added `ApiClient.safe_json_stringify()` to escape raw ASCII control bytes (`< 0x20`, including `U+001B` ESC from GitHub Actions ANSI logs) into `\u00XX` sequences on all outgoing LLM HTTP requests, fixing `HTTP 400 [json.exception.parse_error.101]` in `llama.cpp` and other strict JSON servers.
-  - Added `ToolResultProcessor.strip_ansi_and_control()` to strip ANSI CSI/OSC escape sequences and stray control characters from all tool outputs before display and prompt injection.
-- **Preserved Completed Tool Traces & Accumulated Stats on Mid-Run Errors** (`scripts/mcp_agent_controller.gd`, `scripts/main.gd`):
-  - Fixed `Main._on_stream_error()` reading `"mcp_calls"` while `McpAgentController.export_interrupted_snapshot()` exported `"traces"`, and merged accumulated `stats` (`total_tokens`, `thinking_tokens`, `content_tokens`, `total_time`, `agent_steps`) plus prior thinking so completed tool cards remain fully visible above error banners and Resume works seamlessly.
+- **RFC 8259 Control-Character JSON Escaping, ANSI Stripping & Preserved Error Traces** (`scripts/api_client.gd`, `scripts/tool_result_processor.gd`, `scripts/mcp_agent_controller.gd`, `scripts/main.gd`):
+  - Added `ApiClient.safe_json_stringify()` (escaping raw bytes `< 0x20` like `U+001B` ESC to `\u00XX`) and `ToolResultProcessor.strip_ansi_and_control()`, and fixed `Main._on_stream_error()` to preserve completed `traces`/`mcp_calls`, prior thinking, and accumulated `stats`.
 - **Automatic `reasoning_effort` Error Recovery, Verified Level Caching & Clean 0-Token Resume** (`scripts/api_client.gd`, `scripts/main.gd`):
-  - Added `parse_unsupported_reasoning_effort_error()` and `_handle_unsupported_reasoning_effort_error()` to cache verified server-reported effort levels (`efforts_verified = true`), auto-select the middle available level (`high` for `[low, high, xhigh]`), update the Thinking button/dropdown live via `reasoning_efforts_discovered`, and resend 0-token errored turns cleanly on Resume without duplicating context.
+  - Added server error parsing for unsupported `reasoning_effort` with verified persistent caching (`efforts_verified = true`), middle-effort auto-selection (`high` for `[low, high, xhigh]`), live UI refresh via `reasoning_efforts_discovered`, and clean 0-token Resume without duplicating context.
 
 ## [0.7.7]
 ### Added
