@@ -2723,7 +2723,7 @@ func _run_compress_context(auto_triggered: bool = false) -> void:
 	_trigger_auto_save()
 	var toast_pref: String = "🗜️ Автосжатие контекста" if auto_triggered else "🗜️ Контекст сжат"
 	show_toast("%s: %d → %d tok" % [toast_pref, before_tok, story.chat_context_tokens])
-	if auto_triggered and _request_queue.is_empty() and story.current_mode == "chat" and not story.chat_story_log.is_empty():
+	if auto_triggered and request_queue.is_empty() and story.current_mode == "chat" and not story.chat_story_log.is_empty():
 		var last_i: int = story.chat_story_log.size() - 1
 		var last_ev: Variant = story.chat_story_log[last_i]
 		if last_ev is Dictionary:
