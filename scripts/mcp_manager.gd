@@ -633,8 +633,102 @@ func _try_parse_call_json_variant(raw_json: String) -> Variant:
 		return inject_srv.call(multi)
 	return null
 
+func _infer_server_for_tool_name(tool_name: String) -> String:
+	var low: String = tool_name.strip_edges().to_lower()
+	if low == "":
+		return ""
+	if low == "project_run_command" or low == "run_command" or low.begins_with("git_") or low.begins_with("github_") or low.begins_with("ci_") or low in ["create_repo", "ci_status", "ci_wait", "ci_logs", "ci_screenshots"]:
+		return "git"
+	if low.begins_with("project_") or low in ["list_files", "read_file", "write_file", "edit_file", "delete_file", "search_text", "generate_icon", "inspect_image", "get_standard_agents_template"]:
+		return "project"
+	if low.begins_with("web_") or low in ["search_web", "fetch_url", "fetch_page", "search"]:
+		return "web_search"
+	for s_var in servers:
+		if s_var is Dictionary:
+			var srv: Dictionary = s_var
+			if not bool(srv.get("enabled", false)):
+				continue
+			var tools_v: Variant = srv.get("tools", [])
+			if tools_v is Array:
+				for tv in (tools_v as Array):
+					if tv is Dictionary and str((tv as Dictionary).get("name", "")).strip_edges().to_lower() == low:
+						return str(srv.get("id", ""))
+	return ""
+
+func _trim_xml_param_value(raw_val: String) -> String:
+	var v: String = raw_val.replace("\r\n", "\n")
+	if v.begins_with("\n"):
+		v = v.substr(1)
+	if v.ends_with("\n"):
+		v = v.substr(0, v.length() - 1)
+	if not v.contains("\n"):
+		return v.strip_edges()
+	return v
+
+func _try_parse_xml_function_call(raw_body: String) -> Variant:
+	var s: String = raw_body.strip_edges()
+	if s == "" or not s.to_lower().contains("<function"):
+		return null
+	var re_fn: RegEx = RegEx.create_from_string("(?is)<function(?:\\s*=\\s*|\\s+name\\s*=\\s*)[\\x22\\x27]?([a-zA-Z0-9_:\\.\\-]+)[\\x22\\x27]?\\s*>([\\s\\S]*?)(?:</function>|$)")
+	var fn_matches: Array[RegExMatch] = re_fn.search_all(s)
+	if fn_matches.is_empty():
+		return null
+	var re_param: RegEx = RegEx.create_from_string("(?is)<parameter(?:\\s*=\\s*|\\s+name\\s*=\\s*)[\\x22\\x27]?([a-zA-Z0-9_\\-]+)[\\x22\\x27]?\\s*>([\\s\\S]*?)</parameter>")
+	var text_keys: Array[String] = ["content", "old_text", "new_text", "path", "file_path", "filepath", "file", "filename", "message", "command", "query", "svg", "overlay_svg", "url", "body", "note", "encoding", "branch", "remote", "remote_url", "repo", "repo_name", "new_name", "visibility", "action", "artifact_name", "save_svg_path", "base_image"]
+	var out_items: Array = []
+	for mf in fn_matches:
+		var fn_name: String = mf.get_string(1).strip_edges()
+		if fn_name == "":
+			continue
+		var fn_body: String = mf.get_string(2)
+		var params: Dictionary = {}
+		for mp in re_param.search_all(fn_body):
+			var pk: String = mp.get_string(1).strip_edges()
+			if pk == "":
+				continue
+			var pv_str: String = _trim_xml_param_value(mp.get_string(2))
+			var pk_low: String = pk.to_lower()
+			if pk_low in ["arguments", "args", "params", "parameters", "extract", "outputs", "files", "sizes", "base_crop"]:
+				var parsed_sub: Variant = _try_parse_call_json_variant(pv_str)
+				if parsed_sub != null:
+					params[pk] = parsed_sub
+				else:
+					params[pk] = pv_str
+			elif pk_low in text_keys:
+				params[pk] = pv_str
+			else:
+				var trimmed_v: String = pv_str.strip_edges()
+				if trimmed_v == "true":
+					params[pk] = true
+				elif trimmed_v == "false":
+					params[pk] = false
+				elif trimmed_v.is_valid_int():
+					params[pk] = int(trimmed_v)
+				elif trimmed_v.is_valid_float():
+					params[pk] = float(trimmed_v)
+				elif (trimmed_v.begins_with("{") and trimmed_v.ends_with("}")) or (trimmed_v.begins_with("[") and trimmed_v.ends_with("]")):
+					var p_obj: Variant = JSON.parse_string(trimmed_v)
+					params[pk] = p_obj if p_obj != null else pv_str
+				else:
+					params[pk] = pv_str
+		var fn_low: String = fn_name.to_lower()
+		if fn_low in ["mcp_call", "tool_call", "api_call"]:
+			var inner_tool: String = str(params.get("tool", params.get("name", params.get("endpoint", "")))).strip_edges()
+			var inner_srv: String = str(params.get("server", params.get("serverId", params.get("server_id", "")))).strip_edges()
+			var inner_args: Variant = params.get("arguments", params.get("args", params.get("params", {})))
+			if inner_tool != "":
+				out_items.append({"server": inner_srv, "tool": inner_tool, "arguments": inner_args if inner_args is Dictionary else {}})
+		else:
+			var inferred_srv: String = _infer_server_for_tool_name(fn_name)
+			out_items.append({"server": inferred_srv, "tool": fn_name, "arguments": params})
+	if out_items.is_empty():
+		return null
+	return out_items
+
 func _append_parsed_call_json(raw_json: String, kind: String, calls: Array[Dictionary]) -> void:
 	var parsed: Variant = _try_parse_call_json_variant(raw_json)
+	if parsed == null:
+		parsed = _try_parse_xml_function_call(raw_json)
 	var items: Array = []
 	if parsed is Array:
 		items = parsed as Array
@@ -648,6 +742,8 @@ func _append_parsed_call_json(raw_json: String, kind: String, calls: Array[Dicti
 		if t_name == "":
 			continue
 		var sid: String = str(item.get("serverId", item.get("server", item.get("server_id", item.get("serverld", item.get("apiId", item.get("api_id", ""))))))) .strip_edges()
+		if sid == "":
+			sid = _infer_server_for_tool_name(t_name)
 		if kind == "api_call" and sid != "" and not sid.begins_with("api:"):
 			sid = "api:" + sid
 		var args_var: Variant = item.get("arguments", item.get("args", item.get("params", item.get("parameters", {}))))
@@ -725,7 +821,7 @@ func extract_mcp_calls(text: String) -> Array[Dictionary]:
 		if raw_json != "":
 			_append_parsed_call_json(raw_json, kind, calls)
 	var rest: String = re_fence.sub(text, "", true)
-	# 2a) Парные внешние XML-теги целиком (чтобы </function> внутри <tool_call> не оставлял висячий </tool_call>)
+	# 2a) Парные внешние XML-теги целиком (JSON или нативный Qwen <function=...><parameter=...>)
 	for tag_nm in ["tool_call", "mcp_call", "api_call"]:
 		var re_pair: RegEx = RegEx.create_from_string("(?is)<" + tag_nm + "(?:\\s[^>]*)?>([\\s\\S]*?)</" + tag_nm + ">")
 		for mp in re_pair.search_all(rest):
@@ -733,6 +829,14 @@ func extract_mcp_calls(text: String) -> Array[Dictionary]:
 			if raw_p != "":
 				_append_parsed_call_json(raw_p, tag_nm, calls)
 		rest = re_pair.sub(rest, "", true)
+	# 2a-bb) Парные квадратные теги BBCode: [mcp_call]...[/mcp_call], [tool_call]...[/tool_call], [api_call]...[/api_call]
+	for bb_nm in ["tool_call", "mcp_call", "api_call"]:
+		var re_bb: RegEx = RegEx.create_from_string("(?is)\\[" + bb_nm + "(?:\\s[^\\]]*)?\\]([\\s\\S]*?)\\[/" + bb_nm + "\\]")
+		for mb in re_bb.search_all(rest):
+			var raw_b: String = mb.get_string(1).strip_edges()
+			if raw_b != "":
+				_append_parsed_call_json(raw_b, bb_nm, calls)
+		rest = re_bb.sub(rest, "", true)
 	# 2б) Гибридные XML-вызовы без внешнего закрывающего тега (<tool_call>...<function=...>...</invoke|function>)
 	var re_xml: RegEx = RegEx.create_from_string("(?is)<(mcp_call|api_call|tool_call)(?:\\s[^>]*)?>([\\s\\S]*?)</(?:invoke|function)>")
 	for mx in re_xml.search_all(rest):
@@ -741,8 +845,15 @@ func extract_mcp_calls(text: String) -> Array[Dictionary]:
 		if raw_x != "":
 			_append_parsed_call_json(raw_x, kind_x, calls)
 	rest = re_xml.sub(rest, "", true)
-	# 2в) Незакрытый тег <mcp_call>/<tool_call> в самом конце ответа с завершённым JSON внутри
-	var re_unclosed: RegEx = RegEx.create_from_string("(?is)<(mcp_call|api_call|tool_call)(?:\\s[^>]*)?>([\\s\\S]+)$")
+	# 2б-fn) Отдельные <function=TOOL>...</function> без обёртки <tool_call>
+	var re_solo_fn: RegEx = RegEx.create_from_string("(?is)<function(?:\\s*=\\s*|\\s+name\\s*=\\s*)[\\x22\\x27]?[a-zA-Z0-9_:\\.\\-]+[\\x22\\x27]?\\s*>[\\s\\S]*?</function>")
+	for mfn in re_solo_fn.search_all(rest):
+		var raw_fn: String = mfn.get_string(0).strip_edges()
+		if raw_fn != "":
+			_append_parsed_call_json(raw_fn, "tool_call", calls)
+	rest = re_solo_fn.sub(rest, "", true)
+	# 2в) Незакрытый тег <mcp_call>/<tool_call> или [mcp_call]/[tool_call] в конце ответа с завершённым JSON внутри
+	var re_unclosed: RegEx = RegEx.create_from_string("(?is)(?:<|\\[)(mcp_call|api_call|tool_call)(?:\\s[^>\\]]*)?(?:>|\\])([\\s\\S]+)$")
 	var mu: RegExMatch = re_unclosed.search(rest)
 	if mu != null:
 		var raw_u: String = mu.get_string(2).strip_edges()
@@ -759,16 +870,20 @@ func extract_mcp_calls(text: String) -> Array[Dictionary]:
 
 func has_truncated_tool_call(text: String) -> bool:
 	var low: String = text.to_lower()
-	if not (low.contains("<tool_call") or low.contains("<mcp_call") or low.contains("<api_call") or low.contains("<function=mcp_call") or low.contains("<function=tool_call") or low.contains("```mcp_call") or low.contains("```tool_call") or low.contains("```api_call")):
+	if not (low.contains("<tool_call") or low.contains("<mcp_call") or low.contains("<api_call") or low.contains("[tool_call") or low.contains("[mcp_call") or low.contains("[api_call") or low.contains("<function=") or low.contains("```mcp_call") or low.contains("```tool_call") or low.contains("```api_call")):
 		return false
 	var rest: String = text
 	for tag_nm in ["tool_call", "mcp_call", "api_call"]:
 		var re_pair: RegEx = RegEx.create_from_string("(?is)<" + tag_nm + "(?:\\s[^>]*)?>[\\s\\S]*?</" + tag_nm + ">")
 		rest = re_pair.sub(rest, "", true)
-	var re_open_xml: RegEx = RegEx.create_from_string("(?is)<(?:mcp_call|api_call|tool_call)(?:\\s[^>]*)?>[\\s\\S]*$")
+		var re_bb: RegEx = RegEx.create_from_string("(?is)\\[" + tag_nm + "(?:\\s[^\\]]*)?\\][\\s\\S]*?\\[/" + tag_nm + "\\]")
+		rest = re_bb.sub(rest, "", true)
+	var re_solo_fn: RegEx = RegEx.create_from_string("(?is)<function(?:\\s*=\\s*|\\s+name\\s*=\\s*)[^>]*>[\\s\\S]*?</function>")
+	rest = re_solo_fn.sub(rest, "", true)
+	var re_open_xml: RegEx = RegEx.create_from_string("(?is)(?:<|\\[)(?:mcp_call|api_call|tool_call)(?:\\s[^>\\]]*)?(?:>|\\])[\\s\\S]*$")
 	if re_open_xml.search(rest) != null:
 		return true
-	var re_open_fn: RegEx = RegEx.create_from_string("(?is)<function=(?:mcp_call|tool_call|api_call)[^>]*>[\\s\\S]*$")
+	var re_open_fn: RegEx = RegEx.create_from_string("(?is)<function=[^>]*>[\\s\\S]*$")
 	if re_open_fn.search(rest) != null:
 		return true
 	var re_closed_fence: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60[ \\t]*(?:mcp_call|api_call|tool_call)\\b[^\\n]*\\n[\\s\\S]*?\\x60\\x60\\x60")
@@ -779,24 +894,28 @@ func has_truncated_tool_call(text: String) -> bool:
 func strip_mcp_call_blocks(text: String) -> String:
 	var re_fence: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60[ \\t]*(?:mcp_call|api_call|tool_call)\\b[^\\n]*\\n[\\s\\S]*?\\x60\\x60\\x60")
 	var cleaned: String = re_fence.sub(text, "", true)
-	# 1) Полные парные внешние теги целиком (включая вложенные <function>...</function>)
+	# 1) Полные парные внешние теги XML и BBCode целиком (включая вложенные <function>...</function>)
 	for tag_nm in ["tool_call", "mcp_call", "api_call"]:
 		var re_pair: RegEx = RegEx.create_from_string("(?is)<" + tag_nm + "(?:\\s[^>]*)?>[\\s\\S]*?</" + tag_nm + ">")
 		cleaned = re_pair.sub(cleaned, "", true)
-	# 2) Гибридные блоки с </invoke> / </function>
+		var re_bb: RegEx = RegEx.create_from_string("(?is)\\[" + tag_nm + "(?:\\s[^\\]]*)?\\][\\s\\S]*?\\[/" + tag_nm + "\\]")
+		cleaned = re_bb.sub(cleaned, "", true)
+	# 2) Гибридные блоки с </invoke> / </function> и отдельные <function=...>...</function>
 	var re_xml: RegEx = RegEx.create_from_string("(?is)<(mcp_call|api_call|tool_call)(?:\\s[^>]*)?>[\\s\\S]*?</(?:mcp_call|api_call|tool_call|invoke|function)>")
 	cleaned = re_xml.sub(cleaned, "", true)
+	var re_solo_fn: RegEx = RegEx.create_from_string("(?is)<function(?:\\s*=\\s*|\\s+name\\s*=\\s*)[^>]*>[\\s\\S]*?</function>")
+	cleaned = re_solo_fn.sub(cleaned, "", true)
 	# 3) Любые незакрытые / оборванные вызовы в конце ответа (даже без закрывающей })
-	var re_unclosed: RegEx = RegEx.create_from_string("(?is)<(?:mcp_call|api_call|tool_call)(?:\\s[^>]*)?>[\\s\\S]*$")
+	var re_unclosed: RegEx = RegEx.create_from_string("(?is)(?:<|\\[)(?:mcp_call|api_call|tool_call)(?:\\s[^>\\]]*)?(?:>|\\])[\\s\\S]*$")
 	cleaned = re_unclosed.sub(cleaned, "", true)
-	var re_unclosed_fn: RegEx = RegEx.create_from_string("(?is)<function=(?:mcp_call|tool_call|api_call)[^>]*>[\\s\\S]*$")
+	var re_unclosed_fn: RegEx = RegEx.create_from_string("(?is)<function=[^>]*>[\\s\\S]*$")
 	cleaned = re_unclosed_fn.sub(cleaned, "", true)
 	var re_unclosed_fence: RegEx = RegEx.create_from_string("(?is)\\x60\\x60\\x60[ \\t]*(?:mcp_call|api_call|tool_call)\\b[\\s\\S]*$")
 	cleaned = re_unclosed_fence.sub(cleaned, "", true)
-	# 4) Осиротевшие служебные закрывающие/гибридные теги (</tool_call>, </function>, </invoke>)
-	var re_orphan_close: RegEx = RegEx.create_from_string("(?is)</(?:tool_call|mcp_call|api_call)>")
+	# 4) Осиротевшие служебные закрывающие/гибридные теги (</tool_call>, [/mcp_call], </function>, </parameter>, </invoke>)
+	var re_orphan_close: RegEx = RegEx.create_from_string("(?is)(?:</(?:tool_call|mcp_call|api_call)>|\\[/(?:tool_call|mcp_call|api_call)\\])")
 	cleaned = re_orphan_close.sub(cleaned, "", true)
-	var re_orphan_lines: RegEx = RegEx.create_from_string("(?im)^[ \\t]*</?(?:tool_call|mcp_call|api_call|invoke|function)(?:=[^>\\n]*)?>[ \\t]*$")
+	var re_orphan_lines: RegEx = RegEx.create_from_string("(?im)^[ \\t]*(?:</?(?:tool_call|mcp_call|api_call|invoke|function|parameter)(?:=[^>\\n]*)?>|\\[/?(?:tool_call|mcp_call|api_call)\\])[ \\t]*$")
 	cleaned = re_orphan_lines.sub(cleaned, "", true)
 	var ranges: Array[Dictionary] = _find_unfenced_call_ranges(cleaned)
 	for i in range(ranges.size() - 1, -1, -1):

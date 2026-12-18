@@ -6,6 +6,9 @@ var ui: Dictionary = {}
 
 # Desktop MMB autoscroll state + horizontal code block drag-pan
 var _mmb_scrolling: bool = false
+var _mmb_locked: bool = false
+var _mmb_press_time_ms: int = 0
+var _mmb_moved_far: bool = false
 var _mmb_origin: Vector2 = Vector2.ZERO
 var _mmb_scroll_accum: float = 0.0
 var _mmb_target: Control = null
@@ -544,6 +547,8 @@ func _on_tree_node_added(node: Node) -> void:
 		_hook_scroll_container(node as ScrollContainer)
 	elif node is TextEdit:
 		_hook_text_edit(node as TextEdit)
+	elif node is Tree:
+		_hook_tree(node as Tree)
 
 func _hook_tree_scroll_containers(node: Node) -> void:
 	if node == null or not is_instance_valid(node):
@@ -554,6 +559,8 @@ func _hook_tree_scroll_containers(node: Node) -> void:
 		_hook_scroll_container(node as ScrollContainer)
 	elif node is TextEdit:
 		_hook_text_edit(node as TextEdit)
+	elif node is Tree:
+		_hook_tree(node as Tree)
 	for child in node.get_children():
 		_hook_tree_scroll_containers(child)
 
@@ -626,6 +633,26 @@ func _hook_rich_text_label(rtl: RichTextLabel) -> void:
 	_hooked_scrollbars[iid] = true
 	sb.value_changed.connect(_on_scrollbar_value_changed.bind(rtl))
 
+func _find_tree_v_scrollbar(tr: Tree) -> VScrollBar:
+	if tr == null or not is_instance_valid(tr):
+		return null
+	for ch in tr.get_children(true):
+		if ch is VScrollBar:
+			return ch as VScrollBar
+	return null
+
+func _hook_tree(tr: Tree) -> void:
+	if tr == null or not is_instance_valid(tr):
+		return
+	var sb: VScrollBar = _find_tree_v_scrollbar(tr)
+	if sb == null:
+		return
+	var iid: int = sb.get_instance_id()
+	if _hooked_scrollbars.has(iid):
+		return
+	_hooked_scrollbars[iid] = true
+	sb.value_changed.connect(_on_scrollbar_value_changed.bind(tr))
+
 func _get_target_v_scrollbar(target: Control) -> VScrollBar:
 	if target == null or not is_instance_valid(target):
 		return null
@@ -633,6 +660,8 @@ func _get_target_v_scrollbar(target: Control) -> VScrollBar:
 		return (target as ScrollContainer).get_v_scroll_bar()
 	if target is TextEdit:
 		return (target as TextEdit).get_v_scroll_bar()
+	if target is Tree:
+		return _find_tree_v_scrollbar(target as Tree)
 	if target is RichTextLabel:
 		var rtl: RichTextLabel = target as RichTextLabel
 		if rtl.scroll_active and not rtl.fit_content:
@@ -660,8 +689,10 @@ func _set_target_scroll_ratio(target: Control, ratio: float) -> void:
 		(target as ScrollContainer).scroll_vertical = int(roundf(r_clamped * max_v))
 	elif target is TextEdit:
 		(target as TextEdit).scroll_vertical = r_clamped * max_v
-	elif target is RichTextLabel:
+	elif target is Tree or target is RichTextLabel:
 		sb.value = r_clamped * max_v
+		if target is Tree:
+			(target as Tree).queue_redraw()
 
 func _on_scrollbar_value_changed(_val: float, target: Control) -> void:
 	if target == null or not is_instance_valid(target) or not _is_scrollable(target):
@@ -757,6 +788,8 @@ func _on_thumb_gui_input(event: InputEvent) -> void:
 
 func stop_mmb_scroll() -> void:
 	_mmb_scrolling = false
+	_mmb_locked = false
+	_mmb_moved_far = false
 	_mmb_target = null
 	_mmb_scroll_accum = 0.0
 	if _mmb_indicator != null:
@@ -854,6 +887,12 @@ func _find_scroll_under_pos(node: Node, pos: Vector2) -> Control:
 		var found: Control = _find_scroll_under_pos(node.get_child(i), pos)
 		if found != null:
 			return found
+	if node is Tree:
+		var tr: Tree = node as Tree
+		if tr.is_visible_in_tree() and tr.get_global_rect().has_point(pos):
+			_hook_tree(tr)
+			if _is_scrollable(tr):
+				return tr
 	if node is TextEdit:
 		var te: TextEdit = node as TextEdit
 		if te.is_visible_in_tree() and te.get_global_rect().has_point(pos) and _is_scrollable(te):
@@ -887,8 +926,10 @@ func _apply_scroll_delta(target: Control, dy_px: float) -> void:
 		var te: TextEdit = target as TextEdit
 		var lh: float = maxf(14.0, float(te.get_line_height()))
 		te.scroll_vertical = clampf(te.scroll_vertical + (dy_px / lh), 0.0, max_v)
-	elif target is RichTextLabel:
+	elif target is Tree or target is RichTextLabel:
 		sb.value = clampf(sb.value + dy_px, 0.0, max_v)
+		if target is Tree:
+			(target as Tree).queue_redraw()
 	_show_thumb_for(target)
 
 func _input(event: InputEvent) -> void:
@@ -1065,6 +1106,10 @@ func _input(event: InputEvent) -> void:
 				_show_thumb_for(wheel_sc)
 		if mb.button_index == MOUSE_BUTTON_MIDDLE:
 			if mb.pressed:
+				if _mmb_scrolling:
+					stop_mmb_scroll()
+					host.get_viewport().set_input_as_handled()
+					return
 				var hpan: Dictionary = _find_code_hpan_under_pos(host, mb.position)
 				if not hpan.is_empty():
 					_code_mmb_dragging = true
@@ -1075,10 +1120,13 @@ func _input(event: InputEvent) -> void:
 					host.get_viewport().set_input_as_handled()
 					return
 				var target_sc: Control = _find_scroll_under_pos(host, mb.position)
-				if target_sc == null and not _has_blocking_overlay_open():
+				if target_sc == null and not _has_blocking_overlay_open() and not _is_point_over_feed_overlay(mb.position):
 					target_sc = _get_active_scroll_container()
 				if target_sc != null and _is_scrollable(target_sc):
 					_mmb_scrolling = true
+					_mmb_locked = false
+					_mmb_press_time_ms = Time.get_ticks_msec()
+					_mmb_moved_far = false
 					_mmb_origin = mb.position
 					_mmb_target = target_sc
 					_mmb_scroll_accum = 0.0
@@ -1093,11 +1141,22 @@ func _input(event: InputEvent) -> void:
 					host.get_viewport().set_input_as_handled()
 					return
 				if _mmb_scrolling:
-					stop_mmb_scroll()
+					var held_ms: int = Time.get_ticks_msec() - _mmb_press_time_ms
+					var cur_mpos: Vector2 = host.get_viewport().get_mouse_position()
+					if cur_mpos.distance_to(_mmb_origin) >= 8.0:
+						_mmb_moved_far = true
+					if not _mmb_moved_far and held_ms < 280:
+						# Короткий клик СКМ — режим фиксации (как в браузерах ПК) до следующего клика/Esc
+						_mmb_locked = true
+					else:
+						# Зажатие и удержание СКМ — остановка при отпускании
+						stop_mmb_scroll()
 					host.get_viewport().set_input_as_handled()
 			return
-		if _mmb_scrolling and mb.pressed:
+		if _mmb_scrolling and mb.pressed and mb.button_index != MOUSE_BUTTON_WHEEL_UP and mb.button_index != MOUSE_BUTTON_WHEEL_DOWN:
 			stop_mmb_scroll()
+			host.get_viewport().set_input_as_handled()
+			return
 
 	# 3. Клавиши PageUp / PageDown / Escape на ПК
 	if event is InputEventKey:
@@ -1124,7 +1183,7 @@ func _input(event: InputEvent) -> void:
 					return
 			var mpos: Vector2 = host.get_viewport().get_mouse_position()
 			var sc: Control = _find_scroll_under_pos(host, mpos)
-			if sc == null:
+			if sc == null and not _is_point_over_feed_overlay(mpos):
 				sc = _get_active_scroll_container()
 			if sc != null and _is_scrollable(sc):
 				var step: float = maxf(180.0, sc.size.y * 0.82)
@@ -1170,12 +1229,14 @@ func _process(delta: float) -> void:
 			_apply_scroll_delta(_inertia_target, _touch_velocity_y * delta)
 			_touch_velocity_y *= exp(-INERTIA_FRICTION * delta)
 
-	# Автопрокрутка при удержании СКМ
+	# Автопрокрутка СКМ (клик-фиксация или удержание до отпускания)
 	if _mmb_scrolling:
-		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE) or _mmb_target == null or not is_instance_valid(_mmb_target):
+		if (not _mmb_locked and not Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE)) or _mmb_target == null or not is_instance_valid(_mmb_target) or not _mmb_target.is_visible_in_tree():
 			stop_mmb_scroll()
 		else:
 			var cur_pos: Vector2 = host.get_viewport().get_mouse_position()
+			if not _mmb_locked and cur_pos.distance_to(_mmb_origin) >= 8.0:
+				_mmb_moved_far = true
 			var dy: float = cur_pos.y - _mmb_origin.y
 			if absf(dy) > 8.0:
 				var eff: float = dy - signf(dy) * 8.0

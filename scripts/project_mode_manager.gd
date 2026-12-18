@@ -471,32 +471,41 @@ static func get_default_agents_template(project_name: String = "", settings_ctx:
 	var sec3: String = ""
 	if git_enabled:
 		var git_loc_rule: String = "Папка `.git` автоматически создаётся и хранится во **внешней папке Git**, заданной в настройках программы (внутри рабочей папки проекта `.git` не создаётся)." if uses_external_git else "Репозиторий `.git` хранится стандартно внутри папки проекта."
-		var push_rule: String = "Агенту разрешены создание репозиториев на %s (`github_create_repo`), отправка коммитов (`git_push`) и тегов (`git_tag` + `git_push`). Если пользователь указал имя нового репозитория — создай его сам через `github_create_repo` (локальный/внешний Git и `origin` настроятся автоматически)." % prov_label if allow_push else "Отправка на сервер (`git_push`) и создание репозиториев сейчас отключены в настройках — выполняй локальные коммиты (`git_commit`) и сообщай пользователю, что изменения готовы к отправке."
-		var verify_rule: String = "Основной способ сборки и проверки проекта — **CI (%s)**: поддерживай конфигурацию %s, после `git_commit` → `git_push` вызывай `github_actions_wait` для ожидания сборки; если сборка упала — разбери полученный лог ошибки, исправь код и повтори цикл до зелёного результата." % [prov_label, wf_hint]
-		var local_rule: String = "\n- Опционально включён инструмент `project_run_command` — при необходимости можно выполнять быстрые локальные проверки в папке проекта до отправки в CI." if allow_local_cmds else "\n- Локальные команды сборки отключены: не пытайся писать обходные скрипты для локальной сборки, используй CI (%s)." % prov_label
+		var push_rule: String = "Агенту разрешены создание репозиториев на %s (`github_create_repo`), безопасная синхронизация (`git_sync`), отправка коммитов (`git_push`) и тегов (`git_tag` + `git_push`). Если пользователь указал имя нового репозитория — создай его сам через `github_create_repo` (локальный/внешний Git и `origin` настроятся автоматически)." % prov_label if allow_push else "Отправка на сервер (`git_push`) и создание репозиториев сейчас отключены в настройках — выполняй локальные коммиты (`git_commit`) и сообщай пользователю, что изменения готовы к отправке."
+		var verify_rule: String = "Основной способ сборки и проверки проекта — **CI (%s)**: поддерживай конфигурацию %s, после `git_commit` → `git_push` вызывай `github_actions_wait` для ожидания сборки; если сборка упала — разбери полученный лог ошибки, исправь код и повтори цикл до зелёного результата. Если CI сохраняет скриншоты интерфейса в артефакты — проверяй их визуально через `ci_fetch_artifact_images`." % [prov_label, wf_hint]
+		var local_rule: String = "\n- Опционально включён инструмент `project_run_command` — при необходимости можно выполнять быстрые локальные проверки в папке проекта до отправки в CI." if allow_local_cmds else "\n- Локальные команды сборки отключены: НЕ вызывай `project_run_command` и не пиши обходные скрипты для локальной сборки — проверяй всё через CI (%s)." % prov_label
 		sec3 = """## 3. Автоматизация Git, %s и CI (встроенные инструменты программы)
 В программе включена встроенная интеграция Git и %s (`server: "git"`) — внешние самописные скрипты пуша создавать НЕ нужно:
 - %s
 - %s
 - %s%s
+- Перед правкой/пушем при расхождении с удалённой веткой используй безопасный `git_sync`; не используй разрушительный сброс ветки после коммитов.
 - Используй понятные сообщения коммитов в стиле Conventional Commits (`feat:`, `fix:`, `chore:`).""" % [prov_label, prov_label, git_loc_rule, push_rule, verify_rule, local_rule]
 	else:
 		sec3 = """## 3. Базовая схема скриптов воркспейса (Git / GitHub / CI)
 Встроенная интеграция Git/GitHub сейчас выключена. Если проект публикуется вручную через скрипты, поддерживай понятные обезличенные скрипты (`scripts/setup_workspace.ps1/.sh` для настройки окружения без личных данных в коде и `scripts/push_release.ps1/.sh` для проверки, коммита, тегирования и отправки в CI), либо включи встроенную интеграцию Git и GitHub в настройках приложения."""
 
-	var tpl: String = """# AGENTS.md — Инструкции для ИИ-агента (%s)
+	var tpl: String = """<!-- mwai-agents-template: v2 -->
+# AGENTS.md — Инструкции для ИИ-агента (%s)
 
-Этот файл задаёт базовые правила разработки, безопасности и автоматизации в проекте и автоматически подстраивается под текущие настройки приложения. Вы можете свободно дополнять его спецификой вашего стека и архитектуры.
+Этот файл задаёт базовые правила разработки, безопасности, качества кода и автоматизации в проекте и автоматически подстраивается под текущие настройки приложения. Вы можете свободно дополнять его спецификой вашего стека и архитектуры.
 
 ## 1. Границы песочницы и безопасность
 - Работай строго внутри корневой папки проекта и её подпапок.
 - **Никогда не храни в коде, workflow и скриптах личные данные, токены, API-ключи, пароли или приватные email.**
 - Для локальных параметров окружения используй некоммитируемые файлы (например, `.env.local`) и обязательно добавляй их в `.gitignore`.
 - Перед изменением существующего файла сначала прочитай его (`project_read_file`), затем вноси аккуратные точечные правки (`project_edit_file`).
+- **Безопасность кода:** никогда не передавай непроверенные внешние URL/строки напрямую в системную оболочку (`cmd /c start`, `sh -c`, `Process.start`) без строгой проверки схемы (`https`) и допустимого хоста; при запросах к внешним API (например, GitHub API) всегда указывай заголовок `User-Agent` и корректно закрывай HTTP-клиенты/потоки.
 
-## 2. Инженерные принципы
+## 2. Инженерные принципы и самопроверка перед коммитом
 - Поддерживай чистую модульную структуру, избегай дублирования и не ломай существующий рабочий функционал без необходимости.
-- Веди семантическое версионирование (`MAJOR.MINOR.PATCH`, например `0.1.0 -> 0.1.1`) и обновляй `CHANGELOG.md` при каждом значимом изменении.
+- **Чек-лист перед каждым `git_commit` / `git_push`** (особенно важен в CI-режиме, чтобы не плодить красные сборки):
+  1. Проверь ВСЕ импорты, типы данных, сигнатуры и связанные тесты (юнит/виджет) единым пакетом до коммита — не надейся на «авось соберётся».
+  2. Не угадывай недокументированные платформенные/нативные API (Win32, Gradle, шаблоны фреймворков) — сначала проверь документацию или фактическую структуру шаблона.
+  3. **Иконки и графика (`project_generate_icon`):** генерируй все платформенные иконки (PNG, Android mipmap, Windows `.ico`, Linux) из **единого полного мастер-дизайна с фоном** за один вызов, чтобы Windows `.ico` не превращался в прозрачный глиф без подложки.
+  4. **Гигиена документации:** обновляй `README.md` (описание возможностей, список файлов в структуре) при добавлении новых модулей и функций; в `CHANGELOG.md` пиши только реальные изменения текущей версии без дублирования пунктов из прошлых релизов.
+  5. **Безопасность запуска и реальный рантайм (не полагайся только на моки!):** юнит-тесты с заглушками не ловят падения при старте приложения! Никогда не вызывай синхронное обновление UI (`setState` и т.п.) внутри `initState`/конструктора до первого `await`/кадра; оборачивай инициализацию и подписки нативных плагинов (аудио, геймпад, сеть) в `try/catch`; проверяй, что каждый созданный `StreamController` реально подключён к выходному потоку и освобождается в `dispose()`; по возможности добавляй в CI реальный smoke-запуск собранного бинарника (например под Xvfb на Linux или проверку запуска на Windows), а не только сборку + мок-тесты.
+- Веди семантическое версионирование (`MAJOR.MINOR.PATCH`, например `0.1.0 -> 0.1.1`) и синхронизируй номер версии везде (манифест, константы в коде, тесты).
 - Выполняй поставленную задачу автономно до полного рабочего результата, останавливаясь только когда задача готова, нужны вводные от пользователя или возникла непреодолимая сложность.
 - Сообщай кратко и по делу: что изменено, чем проверено и какие шаги (если нужны) требуются от пользователя.
 
@@ -504,6 +513,9 @@ static func get_default_agents_template(project_name: String = "", settings_ctx:
 
 ## 4. Дополнительная документация проекта
 Если в проекте есть дополнительные `.md`-файлы с архитектурой, спецификациями или правилами стиля — ссылайся на них из этого файла (например, `docs/ARCHITECTURE.md`), и агент будет автоматически подгружать их в контекст.
+
+## 5. Специфика и накопленные знания проекта
+*(Фиксируй здесь важные особенности стека, CI и найденные подводные камни проекта — тогда даже после полной очистки контекста чата агент сразу будет о них знать и не повторит старых ошибок.)*
 """ % [title_name, sec3]
 	return tpl
 
@@ -548,18 +560,19 @@ func needs_agents_md_update() -> Dictionary:
 	if existing_txt.strip_edges() == "":
 		return {"needs": true, "reason": "Файл AGENTS.md отсутствует — нажмите, чтобы создать актуальный шаблон через ИИ."}
 	var low: String = existing_txt.to_lower()
+	var has_v2_marker: bool = ("mwai-agents-template: v2" in low)
 	var missing_parts: Array[String] = []
 	if not ("project_edit_file" in low) and not ("project_write_file" in low):
 		missing_parts.append("правила правки файлов")
-	if git_manager != null and git_manager.enabled and not ("git_commit" in low) and not ("github_actions" in low) and not ("ci_fetch_artifact_images" in low):
+	if git_manager != null and git_manager.enabled and not ("git_commit" in low) and not ("github_actions" in low) and not ("git_sync" in low):
 		missing_parts.append("раздел Git/CI")
-	if not ("project_generate_icon" in low) and not ("ci_fetch_artifact_images" in low):
-		missing_parts.append("новые инструменты")
+	if not has_v2_marker and not ("project_generate_icon" in low) and not ("ci_fetch_artifact_images" in low):
+		missing_parts.append("чек-лист качества, безопасности и новых инструментов (шаблон v2)")
 	if missing_parts.is_empty():
 		return {"needs": false, "reason": ""}
 	return {
 		"needs": true,
-		"reason": "AGENTS.md создан в старой версии или вручную (нет: %s). Нажмите, чтобы аккуратно объединить его с актуальным шаблоном без потери ваших правил." % ", ".join(missing_parts)
+		"reason": "AGENTS.md создан в старой версии или вручную (нет: %s). Нажмите, чтобы аккуратно объединить его с актуальным шаблоном (при конфликтах агент сначала уточнит решение у вас)." % ", ".join(missing_parts)
 	}
 
 func build_agents_merge_user_prompt() -> String:
@@ -576,16 +589,16 @@ func build_agents_merge_user_prompt() -> String:
 		return "Создай файл `AGENTS.md` в корне проекта с базовыми принципами работы, используя этот шаблон:\n\n" + default_tpl
 	return """Обнови файл `%s` в корне проекта: аккуратно объедини (смержи) существующие пользовательские инструкции проекта с актуальным рекомендуемым шаблоном ниже (он уже собран под текущие настройки приложения).
 
-Требования к объединению:
-1. Полностью сохрани все специфичные правила, архитектуру, стек и предпочтения пользователя из текущего `%s`.
-2. Приведи разделы безопасности, Git/GitHub/CI и автоматизации в соответствие с актуальным шаблоном ниже, избегая дублирования и противоречий.
-3. Запиши итоговый файл через инструмент `project_write_file` (в `AGENTS.md`) и кратко сообщи, что было обновлено.
+СТРОГИЕ ТРЕБОВАНИЯ К СЛИЯНИЮ:
+1. Полностью сохрани все специфичные правила, архитектуру, стек, названия и предпочтения пользователя из текущего `%s`.
+2. **ОБЯЗАТЕЛЬНАЯ ПРОВЕРКА КОНФЛИКТОВ:** перед записью файла сравни текущий `%s` с новым шаблоном. Если между ними есть смысловые противоречия или конфликты (например: локальные скрипты сборки против CI, особые правила Git/веток/коммитов/версионирования, противоречащие ограничения или нестандартные правила, которые пришлось бы удалить/изменить) — **НЕ перезаписывай файл молча!** Вместо этого чётко перечисли пользователю каждый обнаруженный конфликт с пронумерованными вариантами решения (А: оставить правило проекта / Б: взять правило из шаблона / В: объединить так-то) и дождись его ответа.
+3. Если конфликтов нет (чистое дополнение без потери правил проекта) — сразу объедини текст, обязательно сохрани в первой строке маркер `<!-- mwai-agents-template: v2 -->`, запиши итоговый файл через `project_write_file` (в `AGENTS.md`) и кратко перечисли, что добавлено.
 
 === ТЕКУЩИЙ %s ===
 %s
 
 === АКТУАЛЬНЫЙ РЕКОМЕНДУЕМЫЙ ШАБЛОН ===
-%s""" % [existing_name, existing_name, existing_name, existing_txt, default_tpl]
+%s""" % [existing_name, existing_name, existing_name, existing_name, existing_txt, default_tpl]
 
 func save_project_context(chat_log: Array, chat_tokens: int, chat_context_tokens: int) -> bool:
 	if not is_active or active_project_dir == "":
@@ -984,7 +997,8 @@ func build_project_system_prompt(compact: bool = false) -> String:
 	lines.append("3. Для создания и изменения файлов проекта ВСЕГДА используй project_write_file или project_edit_file (единый механизм записи прямо в проект; блоки ```file:path``` в режиме проекта тоже сохраняются в папку проекта). Перед изменением существующего файла сначала прочитай его через project_read_file.")
 	lines.append("4. Кодировка файлов: параметр \"encoding\" поддерживает \"utf-8\", \"utf-8-bom\", \"utf-16-le\". Для PowerShell-скриптов (.ps1/.psm1/.psd1) автоматически применяется \"utf-8-bom\" (UTF-8 with BOM), если не указано иное; при редактировании существующий BOM сохраняется.")
 	lines.append("5. ВАЖНО — не путай AGENTS.md проекта с инструкциями внешних MCP-серверов (например Tasky и др.): инструкции MCP относятся ТОЛЬКО к вызовам этих MCP-серверов. Если пользователь просит проверить или сравнить AGENTS.md проекта со стандартным шаблоном программы — вызови инструмент project_get_standard_agents_template и сравнивай именно с ним.")
-	lines.append("6. Для вызова инструментов проекта используй ТОЧНО этот формат блока (можно вызывать несколько инструментов подряд):")
+	lines.append("6. КАЧЕСТВО, БЕЗОПАСНОСТЬ И РЕАЛЬНЫЙ ЗАПУСК: перед git_commit проверь импорты, типы, тесты и документацию (README.md, без дублей в CHANGELOG.md). Не передавай непроверенные URL в cmd/sh без проверки https и хоста, добавляй User-Agent и закрывай HTTP-клиенты. Не угадывай нативные API без проверки шаблона. Помни, что мок-тесты не ловят падения запуска: не вызывай setState синхронно из initState до первого await/кадра, оборачивай подписки нативных плагинов в try/catch, проверяй подключение/dispose всех StreamController и по возможности добавляй smoke-запуск бинарника в CI. Все иконки платформ (PNG, Android mipmap, Windows .ico) генерируй вместе за один вызов project_generate_icon с фоном.")
+	lines.append("7. Для вызова инструментов проекта используй ТОЧНО этот формат блока (можно вызывать несколько инструментов подряд):")
 	lines.append("<mcp_call>{\"server\":\"project\",\"tool\":\"project_read_file\",\"arguments\":{\"path\":\"README.md\"}}</mcp_call>")
 	lines.append("(Также поддерживаются блоки ```mcp_call ... ```.)")
 	lines.append("Доступные инструменты проекта (server: \"project\"):")
@@ -996,7 +1010,7 @@ func build_project_system_prompt(compact: bool = false) -> String:
 	lines.append("- project_search_text: {\"query\": \"текст\", \"path\": \"\", \"max_results\": 40} — поиск подстроки по файлам проекта")
 	lines.append("- project_get_standard_agents_template: {} — получить встроенный эталонный шаблон AGENTS.md приложения для сравнения или слияния")
 	lines.append("- project_inspect_image: {\"path\": \"icon.png\"} — проверить размеры, прозрачность и границы PNG/JPG/WebP/SVG (из проекта или из прикреплённых пользователем референсов)")
-	lines.append("- project_generate_icon: генерация иконки/ассета приложения (PNG, WebP и мультиразмерный Windows .ico) с нуля по SVG или на основе пользовательского PNG-референса! Параметры: {\"path\": \"assets/icon.png\", \"size\": 512, \"svg\": \"<svg ...>...</svg>\", \"bg_color\": \"#0f172a\", \"bg_gradient_top\": \"#1e293b\", \"bg_gradient_bottom\": \"#0f172a\", \"base_image\": \"имя_прикреплённого_или_проектного.png\", \"base_crop\": {\"x\":0,\"y\":0,\"w\":1,\"h\":1}, \"base_auto_remove_bg\": false, \"base_auto_trim\": true, \"base_scale\": 0.78, \"base_glow_color\": \"#8cff1a\", \"base_glow_radius\": 10, \"overlay_svg\": \"\", \"corner_radius_pct\": 22, \"save_svg_path\": \"\", \"outputs\": [{\"path\": \"app_icon.ico\", \"sizes\": [16,32,48,64,128,256]}, {\"path\": \"icon_192.png\", \"size\": 192}]}. Используй этот инструмент всегда, когда проекту нужны иконки (Windows .ico, Android mipmap, Web/PWA favicon, Godot icon.png/svg) — не проси пользователя рисовать их вручную!")
+	lines.append("- project_generate_icon: генерация иконки/ассета приложения (PNG, WebP и мультиразмерный Windows .ico) с нуля по SVG или на основе пользовательского PNG-референса! Параметры: {\"path\": \"assets/icon.png\", \"size\": 512, \"svg\": \"<svg ...>...</svg>\", \"bg_color\": \"#0f172a\", \"bg_gradient_top\": \"#1e293b\", \"bg_gradient_bottom\": \"#0f172a\", \"base_image\": \"имя_прикреплённого_или_проектного.png\", \"base_crop\": {\"x\":0,\"y\":0,\"w\":1,\"h\":1}, \"base_auto_remove_bg\": false, \"base_auto_trim\": true, \"base_scale\": 0.78, \"base_glow_color\": \"#8cff1a\", \"base_glow_radius\": 10, \"overlay_svg\": \"\", \"corner_radius_pct\": 22, \"save_svg_path\": \"\", \"outputs\": [{\"path\": \"app_icon.ico\", \"sizes\": [16,32,48,64,128,256]}, {\"path\": \"icon_192.png\", \"size\": 192}]}. ВАЖНО: генерируй PNG, Android mipmap и Windows .ico ВМЕСТЕ в outputs из одного мастер-холста с фоном (bg_color или bg_gradient_top/bottom), чтобы иконки на всех платформах были идентичны!")
 
 	if not reference_attachments.is_empty():
 		lines.append("\nПрикреплённые пользователем изображения-референсы (доступны для project_inspect_image и base_image в project_generate_icon по имени файла):")
@@ -1836,13 +1850,28 @@ func _tool_generate_icon(args: Dictionary) -> Dictionary:
 	var first_abs: String = ""
 	var first_rel: String = ""
 
-	# Сохранение исходного SVG, если указано save_svg_path
+	# Сохранение исходного SVG, если указано save_svg_path (впекаем фон/градиент, чтобы SVG совпадал с PNG/.ico)
 	var save_svg_p: String = _arg_str(args, ["save_svg_path"], "").strip_edges()
 	if save_svg_p != "" and (svg_main != "" or overlay_svg != ""):
-		var w_svg_res: Dictionary = _tool_write_file({"path": save_svg_p, "content": svg_main if svg_main != "" else overlay_svg})
+		var svg_out_src: String = svg_main if svg_main != "" else overlay_svg
+		if (bg_hex != "" or grad_top_hex != "" or grad_bot_hex != "") and svg_out_src.contains("<svg"):
+			var open_end: int = svg_out_src.find(">", svg_out_src.find("<svg"))
+			if open_end > 0:
+				var rx_str: String = (" rx=\"%.1f%%\" ry=\"%.1f%%\"" % [cr_pct, cr_pct]) if cr_pct > 0.05 else ""
+				var bg_svg_frag: String = ""
+				if grad_top_hex != "" or grad_bot_hex != "":
+					var c1s: String = grad_top_hex if grad_top_hex != "" else (bg_hex if bg_hex != "" else "#1e293b")
+					var c2s: String = grad_bot_hex if grad_bot_hex != "" else (bg_hex if bg_hex != "" else "#0f172a")
+					var x2_v: String = "100%" if bool(args.get("bg_gradient_diagonal", false)) else "0%"
+					bg_svg_frag = "<defs><linearGradient id=\"mwaiBg\" x1=\"0%\" y1=\"0%\" x2=\"" + x2_v + "\" y2=\"100%\"><stop offset=\"0%\" stop-color=\"" + c1s + "\"/><stop offset=\"100%\" stop-color=\"" + c2s + "\"/></linearGradient></defs><rect width=\"100%\" height=\"100%\"" + rx_str + " fill=\"url(#mwaiBg)\"/>"
+				else:
+					bg_svg_frag = "<rect width=\"100%\" height=\"100%\"" + rx_str + " fill=\"" + bg_hex + "\"/>"
+				svg_out_src = svg_out_src.substr(0, open_end + 1) + bg_svg_frag + svg_out_src.substr(open_end + 1)
+		var w_svg_res: Dictionary = _tool_write_file({"path": save_svg_p, "content": svg_out_src})
 		if bool(w_svg_res.get("ok", false)):
 			saved_descs.append(save_svg_p + " (SVG)")
 
+	var has_ico_out: bool = primary_path.to_lower().ends_with(".ico")
 	var default_ico_sizes: Array = args.get("ico_sizes", [16, 24, 32, 48, 64, 128, 256]) if args.get("ico_sizes", []) is Array else [16, 24, 32, 48, 64, 128, 256]
 	if primary_path != "":
 		var sr: Dictionary = _save_master_to_output(canvas, primary_path, canvas_w, canvas_h, default_ico_sizes)
@@ -1859,6 +1888,8 @@ func _tool_generate_icon(args: Dictionary) -> Dictionary:
 		var op: String = _arg_str(od, ["path", "file"], "").strip_edges()
 		if op == "":
 			continue
+		if op.to_lower().ends_with(".ico"):
+			has_ico_out = true
 		var osz: int = clampi(int(od.get("size", 0)), 0, 2048)
 		var ow: int = clampi(int(od.get("width", osz)), 0, 2048)
 		var oh: int = clampi(int(od.get("height", osz)), 0, 2048)
@@ -1871,7 +1902,23 @@ func _tool_generate_icon(args: Dictionary) -> Dictionary:
 			first_abs = str(sr2.get("abs_path", ""))
 			first_rel = str(sr2.get("rel_path", ""))
 
+	# Диагностика прозрачности мастер-холста (предупреждаем, если иконка получилась почти пустой без фона)
+	var sample_step: int = maxi(1, int(mini(canvas_w, canvas_h) / 64))
+	var tot_px: int = 0
+	var transp_px: int = 0
+	var sy: int = 0
+	while sy < canvas_h:
+		var sx: int = 0
+		while sx < canvas_w:
+			tot_px += 1
+			if canvas.get_pixel(sx, sy).a < 0.15:
+				transp_px += 1
+			sx += sample_step
+		sy += sample_step
+	var transp_pct: int = int(roundf(100.0 * float(transp_px) / maxf(1.0, float(tot_px))))
 	var out_msg: String = "✓ Сгенерированы иконки/изображения (%d):\n- %s" % [saved_descs.size(), "\n- ".join(saved_descs)]
+	if has_ico_out and transp_pct >= 72:
+		out_msg += "\n⚠️ Внимание: %d%% пикселей холста прозрачны — убедитесь, что для Windows .ico задан фон (bg_color или bg_gradient_top/bottom), чтобы иконка совпадала с Android/Linux." % transp_pct
 	return {
 		"ok": true,
 		"output": out_msg,

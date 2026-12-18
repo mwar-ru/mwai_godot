@@ -2,6 +2,18 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.8.2]
+### Fixed & Improved
+- **Qwen3.5/Qwen4 Native XML & BBCode `[mcp_call]` Tool-Call Parsing** (`scripts/mcp_manager.gd`):
+  - Added `_try_parse_xml_function_call()` and `_infer_server_for_tool_name()` to execute native `<tool_call><function=TOOL><parameter=KEY>VAL</parameter></function></tool_call>` calls (including parameterless calls and safe string preservation for file contents) as well as square-bracket `[mcp_call]...[/mcp_call]` / `[tool_call]...[/tool_call]` blocks, stripping all variants cleanly from chat output.
+- **Project Tree Scroll Thumb, Isolated Tree MMB & PC-Standard Click/Hold MMB Autoscroll** (`scripts/ui/scroll_assist.gd`):
+  - Added full `Tree` support (`_find_tree_v_scrollbar`, `_hook_tree`, thumb handle, wheel, touch, PageUp/PageDown, and MMB) and blocked MMB/PageUp-Down over the Project Banner/Tree from falling through to `messages_scroll`.
+  - Upgraded desktop MMB scrolling to match native PC browsers: a short MMB click toggles sticky autoscroll on until the next mouse click or `Esc`, while holding/dragging MMB scrolls until release.
+- **`AGENTS.md` Merge Button Auto-Hide & Interactive Conflict Resolution** (`scripts/project_mode_manager.gd`, `scripts/main.gd`):
+  - Upgraded the default template to `<!-- mwai-agents-template: v2 -->`, aligned `needs_agents_md_update()`, refreshed the Project Banner live via `_refresh_project_agents_banner_state()`, and required the agent to present numbered A/B/C conflict options instead of overwriting silently.
+- **Consistent Icon Background Baking & Runtime-Safety Agent Rules** (`scripts/project_mode_manager.gd`, `scripts/git_github_manager.gd`):
+  - Baked `bg_color`/`bg_gradient` into `save_svg_path` inside `_tool_generate_icon()` with a `>= 72%` `.ico` transparency warning, and added security (URL validation before shell launch, `User-Agent` + HTTP disposal), pre-commit batch review, and startup-crash/mock-blindspot prevention rules to `AGENTS.md` v2 and system prompts.
+
 ## [0.8.1]
 ### Fixed & Improved
 - **Tool-Call XML Parsing, Truncation Auto-Retry & Live Stream Deduplication** (`scripts/mcp_manager.gd`, `scripts/mcp_agent_controller.gd`, `scripts/narrative_manager.gd`):

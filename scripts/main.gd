@@ -6594,8 +6594,34 @@ func _on_toggle_project_file_tree() -> void:
 	call_deferred("_sync_feed_vscrollbar_values")
 
 func _refresh_project_tree_if_open() -> void:
+	if project_manager != null and project_manager.is_active:
+		project_manager.refresh_agents_docs_index()
+		_refresh_project_agents_banner_state()
 	if _project_tree_expanded and _project_tree != null:
 		_rebuild_project_file_tree()
+
+func _refresh_project_agents_banner_state() -> void:
+	if project_manager == null or not project_manager.is_active:
+		return
+	if _project_banner_badge != null:
+		var docs_n: int = project_manager.loaded_agents_files.size()
+		if docs_n == 1:
+			_project_banner_badge.text = "· 📄 AGENTS.md"
+			_project_banner_badge.tooltip_text = "Загруженная инструкция проекта: " + str(project_manager.loaded_agents_files[0])
+			_project_banner_badge.visible = true
+		elif docs_n > 1:
+			_project_banner_badge.text = "· 📄 AGENTS.md +%d док." % (docs_n - 1)
+			_project_banner_badge.tooltip_text = "Загруженные инструкции (%d шт.): %s" % [docs_n, ", ".join(project_manager.loaded_agents_files)]
+			_project_banner_badge.visible = true
+		else:
+			_project_banner_badge.visible = false
+	if _project_banner_agents_btn != null:
+		var upd_info: Dictionary = project_manager.needs_agents_md_update() if project_manager.has_method("needs_agents_md_update") else {"needs": false, "reason": ""}
+		var needs_upd: bool = bool(upd_info.get("needs", false))
+		_project_banner_agents_btn.visible = needs_upd
+		if needs_upd:
+			_project_banner_agents_btn.text = "⇄ Обновить AGENTS.md"
+			_project_banner_agents_btn.tooltip_text = str(upd_info.get("reason", "Объединить AGENTS.md с актуальным шаблоном через ИИ"))
 
 func _rebuild_project_file_tree() -> void:
 	if _project_tree == null or project_manager == null or not project_manager.is_active:
