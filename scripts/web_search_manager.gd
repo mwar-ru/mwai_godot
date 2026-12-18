@@ -115,8 +115,8 @@ func build_agent_system_prompt() -> String:
 		"### Сервис \"" + SERVER_NAME + "\" (serverId: \"" + SERVER_ID + "\")%s" % (" [самообучение ВКЛ]" if is_self_learning_active() else ""),
 		"Доступные инструменты:",
 		"- " + bt + "web_search" + bt + " — поиск информации в интернете (заголовки, ссылки, сниппеты).",
-		"  Параметры: query* (string): поисковый запрос; max_results (integer default:5): количество результатов от 1 до 8",
-		"- " + bt + "web_fetch" + bt + " — загрузить и прочитать текстовое содержимое конкретной веб-страницы по URL из результатов поиска.",
+		"  Параметры: query* (string): КОРОТКИЙ чистый поисковый запрос из 3-6 ключевых слов (БЕЗ путей вроде a/b/c и длинных списков слов, например: flutter build apk output path); max_results (integer default:5): количество результатов от 1 до 8",
+		"- " + bt + "web_fetch" + bt + " — загрузить и прочитать текстовое содержимое конкретной веб-страницы по URL (из результатов поиска или напрямую по известному URL документации: pub.dev, docs.flutter.dev, docs.godotengine.org, github.com и т.д.).",
 		"  Параметры: url* (string): полный URL страницы (https://...)",
 		"",
 		"ОБЯЗАТЕЛЬНОЕ ПРАВИЛО ОФОРМЛЕНИЯ ССЫЛОК:",
@@ -217,7 +217,7 @@ func _curl_request_async(tree: SceneTree, url_str: String, method_str: String, h
 
 	var exe: String = "curl.exe" if OS.get_name() == "Windows" else "curl"
 	var args: PackedStringArray = PackedStringArray([
-		"-sSL", "--max-redirs", "5", "--max-time", str(int(timeout_sec)),
+		"-sSL", "--compressed", "--max-redirs", "5", "--max-time", str(int(timeout_sec)),
 		"-w", "\n__MWAI_HTTP_CODE__:%{http_code}",
 		"-o", out_p, "-K", cfg_p
 	])
@@ -254,7 +254,7 @@ func _curl_request_async(tree: SceneTree, url_str: String, method_str: String, h
 	if FileAccess.file_exists(out_p):
 		var rf: FileAccess = FileAccess.open(out_p, FileAccess.READ)
 		if rf != null:
-			resp_body = rf.get_buffer(rf.get_length()).get_string_from_utf8()
+			resp_body = _decode_http_body(rf.get_buffer(rf.get_length()))
 			rf.close()
 	DirAccess.remove_absolute(cfg_p)
 	if has_in:
@@ -299,7 +299,7 @@ func _http_request_raw(tree: SceneTree, url_str: String, method: int = HTTPClien
 	var r_code: int = int(res[0])
 	var http_code: int = int(res[1])
 	var body_bytes: PackedByteArray = res[3]
-	var body_str_out: String = body_bytes.get_string_from_utf8()
+	var body_str_out: String = _decode_http_body(body_bytes)
 	if r_code != HTTPRequest.RESULT_SUCCESS:
 		if _is_desktop_os():
 			var cres: Dictionary = await _curl_request_async(tree, url_str, method_str, headers, body_str, timeout_sec)
@@ -309,6 +309,13 @@ func _http_request_raw(tree: SceneTree, url_str: String, method: int = HTTPClien
 	if http_code < 200 or http_code >= 400:
 		return {"ok": false, "code": http_code, "body": body_str_out, "error": "HTTP %d" % http_code}
 	return {"ok": true, "code": http_code, "body": body_str_out, "error": ""}
+
+static func _decode_http_body(raw_bytes: PackedByteArray) -> String:
+	if raw_bytes.size() >= 2 and raw_bytes[0] == 0x1F and raw_bytes[1] == 0x8B:
+		var unz: PackedByteArray = raw_bytes.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP)
+		if not unz.is_empty():
+			return unz.get_string_from_utf8()
+	return raw_bytes.get_string_from_utf8()
 
 func _http_get(tree: SceneTree, url_str: String, timeout_sec: float = 12.0) -> Dictionary:
 	return await _http_request_raw(tree, url_str, HTTPClient.METHOD_GET, PackedStringArray(), "", timeout_sec)
@@ -399,16 +406,150 @@ func _search_ddg_lite(tree: SceneTree, query: String, max_results: int, diag: Ar
 	return _parse_ddg_anchors(html, max_results)
 
 func _search_ddg_html(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
-	var url: String = "https://html.duckduckgo.com/html/?q=" + query.uri_encode()
-	var resp: Dictionary = await _http_get(tree, url, 12.0)
+	var url: String = "https://html.duckduckgo.com/html/"
+	var body_p: String = "q=" + query.uri_encode() + "&kl=wt-wt"
+	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_POST, PackedStringArray(["Content-Type: application/x-www-form-urlencoded", "Referer: https://html.duckduckgo.com/", "Origin: https://html.duckduckgo.com"]), body_p, 12.0)
 	if not bool(resp.get("ok", false)):
 		diag.append("DuckDuckGo HTML: " + str(resp.get("error", "ошибка")))
 		return []
 	var html: String = str(resp.get("body", ""))
-	if int(resp.get("code", 0)) == 202 or html.to_lower().contains("anomaly-modal"):
+	if int(resp.get("code", 0)) == 202 or html.to_lower().contains("anomaly-modal") or html.to_lower().contains("bots use duckduckgo"):
 		diag.append("DuckDuckGo HTML: антибот-капча")
 		return []
 	return _parse_ddg_anchors(html, max_results)
+
+static func _unwrap_yahoo_url(raw_href: String) -> String:
+	var href: String = _decode_entities(raw_href.strip_edges())
+	var ru_pos: int = href.find("/RU=")
+	if ru_pos >= 0:
+		var rest: String = href.substr(ru_pos + 4)
+		var rk_pos: int = rest.find("/RK=")
+		if rk_pos < 0:
+			rk_pos = rest.find("/RS=")
+		var enc: String = rest.substr(0, rk_pos) if rk_pos >= 0 else rest
+		var dec: String = enc.uri_decode()
+		if dec.begins_with("http://") or dec.begins_with("https://"):
+			return dec
+	return href
+
+func _search_yahoo_html(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var url: String = "https://search.yahoo.com/search?p=" + query.uri_encode() + "&n=" + str(maxi(max_results, 8))
+	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_GET, PackedStringArray(["Referer: https://search.yahoo.com/"]), "", 12.0)
+	if not bool(resp.get("ok", false)):
+		diag.append("Yahoo: " + str(resp.get("error", "ошибка")))
+		return out
+	var html: String = str(resp.get("body", ""))
+	var re_block: RegEx = RegEx.create_from_string("(?is)<div[^>]*class=[\"'][^\"']*\\b(?:algo|dd\\s+algo)[^\"']*[\"'][^>]*>([\\s\\S]*?)</div>\\s*</div>")
+	var re_a: RegEx = RegEx.create_from_string("(?is)<a\\b([^>]*)>([\\s\\S]*?)</a>")
+	var re_href: RegEx = RegEx.create_from_string("(?i)href\\s*=\\s*[\"']([^\"']+)[\"']")
+	var re_p: RegEx = RegEx.create_from_string("(?is)<p[^>]*>([\\s\\S]*?)</p>")
+	var seen_u: Dictionary = {}
+	for bm in re_block.search_all(html):
+		if out.size() >= max_results:
+			break
+		var chunk: String = bm.get_string(1)
+		var best_u: String = ""
+		var best_t: String = ""
+		for am in re_a.search_all(chunk):
+			var hm: RegExMatch = re_href.search(am.get_string(1))
+			if hm == null:
+				continue
+			var u_c: String = _unwrap_yahoo_url(hm.get_string(1))
+			if not (u_c.begins_with("http://") or u_c.begins_with("https://")):
+				continue
+			if u_c.to_lower().contains("yahoo.com/") or u_c.to_lower().contains("bing.com/aclick"):
+				continue
+			var t_c: String = _strip_html(am.get_string(2))
+			if t_c.length() >= 4:
+				best_u = u_c
+				best_t = t_c
+				break
+		if best_u == "" or seen_u.has(best_u):
+			continue
+		seen_u[best_u] = true
+		var sn_s: String = ""
+		var pm: RegExMatch = re_p.search(chunk)
+		if pm != null:
+			sn_s = _strip_html(pm.get_string(1)).substr(0, 360)
+		out.append({"title": best_t.substr(0, 180), "url": best_u, "snippet": sn_s})
+	if out.is_empty():
+		var re_h3: RegEx = RegEx.create_from_string("(?is)<h3[^>]*class=[\"'][^\"']*title[^\"']*[\"'][^>]*>[\\s\\S]*?<a\\b([^>]*)>([\\s\\S]*?)</a>")
+		for hm3 in re_h3.search_all(html):
+			if out.size() >= max_results:
+				break
+			var hrm: RegExMatch = re_href.search(hm3.get_string(1))
+			if hrm == null:
+				continue
+			var u3: String = _unwrap_yahoo_url(hrm.get_string(1))
+			if not (u3.begins_with("http://") or u3.begins_with("https://")) or u3.to_lower().contains("yahoo.com/"):
+				continue
+			var t3: String = _strip_html(hm3.get_string(2))
+			if t3 != "" and not seen_u.has(u3):
+				seen_u[u3] = true
+				out.append({"title": t3.substr(0, 180), "url": u3, "snippet": ""})
+	return out
+
+func _search_stackoverflow(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var url: String = "https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&site=stackoverflow&pagesize=%d&q=%s" % [clampi(max_results, 1, 8), query.uri_encode()]
+	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_GET, PackedStringArray(["Accept: application/json"]), "", 10.0)
+	if not bool(resp.get("ok", false)):
+		diag.append("StackOverflow API: " + str(resp.get("error", "ошибка")))
+		return out
+	var parsed: Variant = JSON.parse_string(str(resp.get("body", "")))
+	if not (parsed is Dictionary):
+		return out
+	var items_v: Variant = (parsed as Dictionary).get("items", [])
+	if not (items_v is Array):
+		return out
+	for iv in (items_v as Array):
+		if not (iv is Dictionary):
+			continue
+		var it: Dictionary = iv as Dictionary
+		var link_s: String = str(it.get("link", "")).strip_edges()
+		var title_s: String = _decode_entities(str(it.get("title", "")).strip_edges())
+		if link_s == "" or title_s == "":
+			continue
+		var tags_arr: Array[String] = []
+		var tv: Variant = it.get("tags", [])
+		if tv is Array:
+			for t_item in (tv as Array):
+				tags_arr.append(str(t_item))
+		var ans_cnt: int = int(it.get("answer_count", 0))
+		var sc_val: int = int(it.get("score", 0))
+		var answered_s: String = "есть принятый ответ" if bool(it.get("is_answered", false)) else ("ответов: %d" % ans_cnt)
+		var sn_s: String = "StackOverflow · рейтинг %d · %s · теги: %s" % [sc_val, answered_s, ", ".join(tags_arr)]
+		out.append({"title": title_s, "url": link_s, "snippet": sn_s})
+	return out
+
+func _search_github_web(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var url: String = "https://api.github.com/search/repositories?q=%s&sort=stars&order=desc&per_page=%d" % [query.uri_encode(), clampi(max_results, 1, 6)]
+	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_GET, PackedStringArray(["Accept: application/vnd.github+json"]), "", 10.0)
+	if not bool(resp.get("ok", false)):
+		diag.append("GitHub Search: " + str(resp.get("error", "ошибка")))
+		return out
+	var parsed: Variant = JSON.parse_string(str(resp.get("body", "")))
+	if not (parsed is Dictionary):
+		return out
+	var items_v: Variant = (parsed as Dictionary).get("items", [])
+	if not (items_v is Array):
+		return out
+	for iv in (items_v as Array):
+		if not (iv is Dictionary):
+			continue
+		var it: Dictionary = iv as Dictionary
+		var html_u: String = str(it.get("html_url", "")).strip_edges()
+		var fn_s: String = str(it.get("full_name", "")).strip_edges()
+		if html_u == "" or fn_s == "":
+			continue
+		var desc_s: String = str(it.get("description", "")).strip_edges()
+		var stars_i: int = int(it.get("stargazers_count", 0))
+		var lang_s: String = str(it.get("language", "")).strip_edges()
+		var meta_s: String = "★ %d%s" % [stars_i, (" · " + lang_s) if lang_s != "" else ""]
+		out.append({"title": fn_s + " (GitHub)", "url": html_u, "snippet": (desc_s + " (" + meta_s + ")") if desc_s != "" else meta_s})
+	return out
 
 func _search_wikipedia(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
@@ -521,6 +662,189 @@ func _search_searxng(tree: SceneTree, query: String, max_results: int, diag: Arr
 						out.append({"title": str(rd.get("title", u)), "url": u, "snippet": str(rd.get("content", "")).substr(0, 400)})
 	return out
 
+static func _get_generic_query_words() -> Dictionary:
+	return {
+		"build": true, "app": true, "path": true, "file": true, "files": true, "code": true,
+		"error": true, "issue": true, "release": true, "output": true, "outputs": true,
+		"change": true, "changed": true, "update": true, "version": true, "latest": true,
+		"2023": true, "2024": true, "2025": true, "2026": true, "2027": true,
+		"install": true, "download": true, "free": true, "guide": true, "docs": true,
+		"help": true, "play": true, "work": true, "make": true, "create": true, "project": true,
+		"example": true, "test": true, "fix": true, "best": true, "new": true, "get": true,
+		"set": true, "run": true, "start": true, "open": true, "add": true, "check": true,
+		"windows": true, "linux": true, "android": true, "macos": true, "web": true,
+		"data": true, "list": true, "info": true, "name": true, "text": true, "page": true,
+		"site": true, "link": true, "tool": true, "default": true, "config": true, "custom": true,
+		"сборка": true, "файл": true, "ошибка": true, "путь": true, "версия": true, "проект": true,
+		"пример": true, "настройка": true, "обновление": true, "запуск": true, "установка": true
+	}
+
+static func _extract_query_keywords(query: String) -> Array[String]:
+	var stop_words: Dictionary = {
+		"the": true, "and": true, "for": true, "with": true, "from": true, "that": true,
+		"this": true, "what": true, "how": true, "why": true, "when": true, "where": true,
+		"into": true, "not": true, "are": true, "was": true, "can": true, "use": true,
+		"using": true, "does": true, "did": true, "have": true, "has": true, "you": true,
+		"что": true, "как": true, "для": true, "или": true, "при": true, "это": true,
+		"все": true, "уже": true, "нет": true, "есть": true, "про": true, "над": true,
+		"под": true, "без": true, "если": true, "чтобы": true, "где": true, "когда": true
+	}
+	var low: String = query.to_lower().replace("/", " ").replace("\\", " ").replace(".", " ")
+	var tokens: Array[String] = []
+	var seen: Dictionary = {}
+	var cur: String = ""
+	for i in range(low.length()):
+		var c: int = low.unicode_at(i)
+		var is_alnum: bool = (c >= 48 and c <= 57) or (c >= 97 and c <= 122) or (c >= 0x0400 and c <= 0x04FF) or c == 45 or c == 95
+		if is_alnum:
+			cur += low.substr(i, 1)
+		else:
+			if cur != "":
+				var tok: String = cur.strip_edges().trim_prefix("-").trim_suffix("-")
+				if tok.length() >= 3 and not stop_words.has(tok) and not seen.has(tok):
+					seen[tok] = true
+					tokens.append(tok)
+				cur = ""
+	if cur != "":
+		var tok_e: String = cur.strip_edges().trim_prefix("-").trim_suffix("-")
+		if tok_e.length() >= 3 and not stop_words.has(tok_e) and not seen.has(tok_e):
+			seen[tok_e] = true
+			tokens.append(tok_e)
+	if tokens.size() > 14:
+		return tokens.slice(0, 14)
+	return tokens
+
+static func _normalize_search_query(query: String) -> String:
+	var cleaned: String = query.replace("/", " ").replace("\\", " ").replace("\"", " ").replace("'", " ").strip_edges()
+	var re_ws: RegEx = RegEx.create_from_string("\\s+")
+	cleaned = re_ws.sub(cleaned, " ", true)
+	var parts: PackedStringArray = cleaned.split(" ", false)
+	var dedup: Array[String] = []
+	var seen: Dictionary = {}
+	for p in parts:
+		var pl: String = p.to_lower()
+		if pl == "" or seen.has(pl):
+			continue
+		seen[pl] = true
+		dedup.append(p)
+		if dedup.size() >= 8:
+			break
+	return " ".join(dedup)
+
+static func _simplify_search_query(query: String) -> String:
+	var kws: Array[String] = _extract_query_keywords(query)
+	if kws.is_empty():
+		return ""
+	var generic_w: Dictionary = _get_generic_query_words()
+	var specific: Array[String] = []
+	var others: Array[String] = []
+	for kw in kws:
+		if kw.length() > 26:
+			continue
+		if not generic_w.has(kw):
+			specific.append(kw)
+		else:
+			others.append(kw)
+	var picked: Array[String] = []
+	for s in specific:
+		picked.append(s)
+		if picked.size() >= 4:
+			break
+	for o in others:
+		if picked.size() >= 5:
+			break
+		picked.append(o)
+	if picked.is_empty():
+		picked = kws.slice(0, mini(4, kws.size()))
+	return " ".join(picked)
+
+static func _looks_like_dev_query(query: String) -> bool:
+	var q: String = query.to_lower()
+	var dev_markers: Array[String] = [
+		"flutter", "dart", "godot", "gdscript", "python", "javascript", "typescript", "react", "vite",
+		"node", "npm", "pip", "cargo", "rust", "golang", "kotlin", "swift", "java", "gradle", "cmake",
+		"apk", "aab", "pub.dev", "pubspec", "github", "actions", "workflow", "docker", "kubernetes",
+		"git ", "bash", "powershell", "sql", "postgres", "sqlite", "firebase", "api", "sdk", "json",
+		"yaml", "toml", "regex", "http", "oauth", "ssl", "tls", "linux", "android", "xcode", "compiler",
+		"exception", "traceback", "stack", "library", "package", "widget", "shader", "audioplayers"
+	]
+	for dm in dev_markers:
+		if q.contains(dm):
+			return true
+	return false
+
+static func _filter_relevant_results(query: String, results: Array[Dictionary], max_results: int) -> Array[Dictionary]:
+	if results.is_empty():
+		return []
+	var kws: Array[String] = _extract_query_keywords(query)
+	if kws.is_empty():
+		var q_raw: String = query.strip_edges().to_lower()
+		if q_raw.length() >= 2:
+			kws.append(q_raw)
+		else:
+			return results.slice(0, mini(max_results, results.size()))
+	var generic_w: Dictionary = _get_generic_query_words()
+	var specific_kws: Array[String] = []
+	for kw in kws:
+		if not generic_w.has(kw):
+			specific_kws.append(kw)
+	var has_specific: bool = not specific_kws.is_empty()
+	var q_low: String = query.to_lower()
+	var spam_domains: Array[String] = [
+		"roblox.com", "win-rar.com", "7-zip.org", "rarlab.com",
+		"softonic.com", "uptodown.com", "download.cnet.com"
+	]
+	var scored: Array[Dictionary] = []
+	for r in results:
+		var title_l: String = str(r.get("title", "")).to_lower()
+		var url_l: String = str(r.get("url", "")).to_lower()
+		var snip_l: String = str(r.get("snippet", "")).to_lower()
+		var hay: String = title_l + " " + url_l + " " + snip_l
+		var is_spam: bool = false
+		for sd in spam_domains:
+			var sd_root: String = sd.split(".")[0]
+			if url_l.contains(sd) and not q_low.contains(sd_root):
+				is_spam = true
+				break
+		if is_spam:
+			continue
+		var sc: int = 0
+		var hits: int = 0
+		var spec_hits: int = 0
+		for kw in kws:
+			var is_spec: bool = not generic_w.has(kw)
+			var in_tu: bool = title_l.contains(kw) or url_l.contains(kw)
+			var in_any: bool = in_tu or snip_l.contains(kw)
+			if in_any:
+				if is_spec:
+					sc += 5 if in_tu else 3
+					spec_hits += 1
+				else:
+					sc += 2 if in_tu else 1
+				hits += 1
+			elif is_spec and kw.length() >= 6:
+				var stem: String = kw.substr(0, kw.length() - 1 if kw.length() <= 7 else 6)
+				if stem.length() >= 5 and hay.contains(stem):
+					sc += 2
+					hits += 1
+					spec_hits += 1
+		# Жёсткий порог релевантности: если в запросе есть предметные ключевые слова (flutter, godot, apk...),
+		# страница, совпавшая только по общему слову вроде "build"/"2025", гарантированно отбрасывается!
+		if has_specific and spec_hits < 1:
+			continue
+		var min_hits: int = 2 if kws.size() >= 3 else 1
+		if hits < min_hits and not (has_specific and spec_hits >= 1 and sc >= 5):
+			continue
+		if sc >= 3:
+			scored.append({"score": sc, "item": r})
+	if scored.is_empty():
+		return []
+	scored.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.get("score", 0)) > int(b.get("score", 0)))
+	var out: Array[Dictionary] = []
+	for i in range(mini(max_results, scored.size())):
+		out.append(scored[i]["item"] as Dictionary)
+	return out
+
 func execute_tool(tree: SceneTree, tool_name: String, arguments: Dictionary) -> Dictionary:
 	var clean_tool: String = tool_name.strip_edges().to_lower()
 	if clean_tool == "web_fetch":
@@ -566,19 +890,96 @@ func execute_tool(tree: SceneTree, tool_name: String, arguments: Dictionary) -> 
 		engine_name = "SearXNG"
 		results = await _search_searxng(tree, query, max_res, diag)
 
-	# 2) Бесплатный многоступенчатый fallback: Bing RSS -> DuckDuckGo Lite -> DuckDuckGo HTML -> Wikipedia full-text
+	if not results.is_empty():
+		var custom_rel: Array[Dictionary] = _filter_relevant_results(query, results, max_res)
+		if not custom_rel.is_empty():
+			results = custom_rel
+		else:
+			diag.append(engine_name + ": нерелевантная выдача отклонена")
+			results = []
+
+	# 2) Бесплатный многоступенчатый fallback со строгой проверкой релевантности:
+	# Нормализованный запрос -> DuckDuckGo HTML (POST) -> Yahoo Search -> DuckDuckGo Lite
+	# -> (для dev-запросов) StackOverflow JSON API -> упрощённый запрос (Yahoo / DDG / Bing RSS) -> GitHub -> Wikipedia
+	var norm_q: String = _normalize_search_query(query)
+	var active_q: String = norm_q if norm_q != "" else query
+	var simp_q: String = _simplify_search_query(query)
+	var cand_lim: int = maxi(max_res * 2, 8)
+	var is_dev_q: bool = _looks_like_dev_query(query)
+
 	if results.is_empty():
-		engine_name = "Bing"
-		results = await _search_bing_rss(tree, query, max_res, diag)
+		var ddg_h: Array[Dictionary] = await _search_ddg_html(tree, active_q, cand_lim, diag)
+		var rel_dh: Array[Dictionary] = _filter_relevant_results(query, ddg_h, max_res)
+		if not rel_dh.is_empty():
+			engine_name = "DuckDuckGo"
+			results = rel_dh
+		elif not ddg_h.is_empty():
+			diag.append("DuckDuckGo HTML: нерелевантная выдача отклонена")
+
 	if results.is_empty():
-		engine_name = "DuckDuckGo Lite"
-		results = await _search_ddg_lite(tree, query, max_res, diag)
+		var yh_r: Array[Dictionary] = await _search_yahoo_html(tree, active_q, cand_lim, diag)
+		var rel_yh: Array[Dictionary] = _filter_relevant_results(query, yh_r, max_res)
+		if not rel_yh.is_empty():
+			engine_name = "Yahoo Search"
+			results = rel_yh
+		elif not yh_r.is_empty():
+			diag.append("Yahoo Search: нерелевантная выдача отклонена")
+
 	if results.is_empty():
-		engine_name = "DuckDuckGo"
-		results = await _search_ddg_html(tree, query, max_res, diag)
+		var ddg_l: Array[Dictionary] = await _search_ddg_lite(tree, active_q, cand_lim, diag)
+		var rel_dl: Array[Dictionary] = _filter_relevant_results(query, ddg_l, max_res)
+		if not rel_dl.is_empty():
+			engine_name = "DuckDuckGo Lite"
+			results = rel_dl
+		elif not ddg_l.is_empty():
+			diag.append("DuckDuckGo Lite: нерелевантная выдача отклонена")
+
+	if results.is_empty() and is_dev_q:
+		var so_q: String = simp_q if simp_q != "" else active_q
+		var so_r: Array[Dictionary] = await _search_stackoverflow(tree, so_q, cand_lim, diag)
+		var rel_so: Array[Dictionary] = _filter_relevant_results(query, so_r, max_res)
+		if not rel_so.is_empty():
+			engine_name = "StackOverflow"
+			results = rel_so
+
+	if results.is_empty() and simp_q != "" and simp_q.to_lower() != active_q.to_lower():
+		var s_yh: Array[Dictionary] = await _search_yahoo_html(tree, simp_q, cand_lim, diag)
+		var rel_syh: Array[Dictionary] = _filter_relevant_results(query, s_yh, max_res)
+		if not rel_syh.is_empty():
+			engine_name = "Yahoo Search (упрощённый запрос)"
+			results = rel_syh
+		if results.is_empty():
+			var s_dh: Array[Dictionary] = await _search_ddg_html(tree, simp_q, cand_lim, diag)
+			var rel_sdh: Array[Dictionary] = _filter_relevant_results(query, s_dh, max_res)
+			if not rel_sdh.is_empty():
+				engine_name = "DuckDuckGo (упрощённый запрос)"
+				results = rel_sdh
+
 	if results.is_empty():
-		engine_name = "Wikipedia"
-		results = await _search_wikipedia(tree, query, max_res, diag)
+		var bing_q: String = simp_q if simp_q != "" else active_q
+		var bing_r: Array[Dictionary] = await _search_bing_rss(tree, bing_q, cand_lim, diag)
+		var rel_b: Array[Dictionary] = _filter_relevant_results(query, bing_r, max_res)
+		if not rel_b.is_empty():
+			engine_name = "Bing"
+			results = rel_b
+		elif not bing_r.is_empty():
+			diag.append("Bing: нерелевантная выдача отклонена (мусор/заглушка)")
+
+	if results.is_empty() and is_dev_q:
+		var gh_q: String = simp_q if simp_q != "" else active_q
+		var gh_r: Array[Dictionary] = await _search_github_web(tree, gh_q, max_res, diag)
+		var rel_gh: Array[Dictionary] = _filter_relevant_results(query, gh_r, max_res)
+		if not rel_gh.is_empty():
+			engine_name = "GitHub"
+			results = rel_gh
+
+	if results.is_empty():
+		var wiki_q: String = simp_q if simp_q != "" else active_q
+		var wiki_r: Array[Dictionary] = await _search_wikipedia(tree, wiki_q, max_res, diag)
+		var rel_w: Array[Dictionary] = _filter_relevant_results(query, wiki_r, max_res)
+		if not rel_w.is_empty():
+			engine_name = "Wikipedia"
+			results = rel_w
 
 	if results.is_empty():
 		var diag_note: String = (" (диагностика: " + "; ".join(diag) + ")") if not diag.is_empty() else ""

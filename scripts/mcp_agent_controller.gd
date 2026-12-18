@@ -31,6 +31,9 @@ var _step: int = 0
 var _step_budget: int = 0
 var _overflow_retries: int = 0
 var _intent_nudges: int = 0
+var _truncated_call_retries: int = 0
+var _last_step_prompt_tokens: int = 0
+var _pending_continue_user_note: String = ""
 var _messages: Array = []
 var _traces: Array = []
 var _pending_narrative: String = ""
@@ -227,6 +230,9 @@ func clear_paused_state() -> void:
 	_step_budget = max_steps_limit
 	_overflow_retries = 0
 	_intent_nudges = 0
+	_truncated_call_retries = 0
+	_last_step_prompt_tokens = 0
+	_pending_continue_user_note = ""
 	_messages.clear()
 	_traces.clear()
 	_pending_narrative = ""
@@ -265,7 +271,7 @@ func _check_git_tool_approval_async(norm_tool: String, args_dict: Dictionary) ->
 
 	# 1) Жёсткая проверка границ репозитория и смены адреса remote (ВСЕГДА требует кнопки подтверждения, независимо от настроек)
 	var live_origin: String = ""
-	if host != null and norm_tool in ["git_push", "git_pull", "git_init_or_sync_remote", "github_create_repo", "github_set_repo_visibility", "github_rename_repo", "github_actions_status", "github_actions_wait", "github_actions_logs", "ci_fetch_artifact_images"]:
+	if host != null and norm_tool in ["git_push", "git_pull", "git_sync", "git_init_or_sync_remote", "github_create_repo", "github_set_repo_visibility", "github_rename_repo", "github_actions_status", "github_actions_wait", "github_actions_logs", "ci_fetch_artifact_images"]:
 		live_origin = await git_manager.get_live_origin_url_async(host.get_tree(), proj_dir)
 	var boundary: Dictionary = git_manager.check_repo_boundary(proj_dir, norm_tool, args_dict, live_origin)
 	if bool(boundary.get("blocked", false)):
@@ -297,6 +303,18 @@ func _check_git_tool_approval_async(norm_tool: String, args_dict: Dictionary) ->
 			"needs": true,
 			"title": "🔒 Разрешить действие Git / хостинга?",
 			"details": det_s
+		}
+
+	# 3) Разрушительный сброс локальных коммитов в git_repair_state (force_discard_local=true)
+	if norm_tool == "git_repair_state" and bool(args_dict.get("force_discard_local", false)):
+		var br_s: String = str(args_dict.get("branch", "main")).strip_edges()
+		return {
+			"needs": true,
+			"severity": "danger",
+			"title": "⚠️ Подтвердить сброс локальной ветки до origin?",
+			"details": "Агент запросил git_repair_state с force_discard_local=true для ветки «%s». Неотправленные локальные коммиты будут удалены (reset --hard origin/%s)." % [br_s, br_s],
+			"allow_label": "⚠️ Да, сбросить к origin",
+			"decline_label": "✕ Отклонить (сохранить коммиты)"
 		}
 
 	# 4) Локальные команды при отключённом allow_local_commands
@@ -334,6 +352,13 @@ func on_stream_error() -> void:
 func _on_continue_pressed() -> void:
 	if not _paused:
 		return
+	if ui.has("input_text_edit") and ui["input_text_edit"] != null:
+		var extra_in: String = str(ui["input_text_edit"].text).strip_edges()
+		if extra_in != "":
+			_pending_continue_user_note = extra_in
+			ui["input_text_edit"].text = ""
+			if host != null and host.has_method("_on_input_text_changed"):
+				host.call("_on_input_text_changed")
 	var saved_narr: String = _pending_narrative
 	var saved_calls: Array[Dictionary] = _pending_calls.duplicate(true)
 	_paused = false
@@ -517,6 +542,9 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 
 	_overflow_retries = 0
 	_intent_nudges = 0
+	_truncated_call_retries = 0
+	_last_step_prompt_tokens = 0
+	_pending_continue_user_note = ""
 	_compact_agent_messages_if_needed()
 	var start_status: String = "🤖 Думаю (инструменты активны)..."
 	ui["live_status_label"].text = start_status
@@ -549,6 +577,8 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			"step": _step
 		})
 		_sync_live_traces()
+	if host != null and host.has_method("reset_live_stream_turn"):
+		host.call("reset_live_stream_turn", "⏳ Выполняю инструменты...")
 	var results_blocks: Array[String] = []
 	var tool_image_paths: Array[String] = []
 	var had_errors: bool = false
@@ -647,22 +677,32 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				var appr_ok: bool = await _request_user_approval_async(appr_req)
 				if _canceled_by_user:
 					return
+				var appr_ts: String = str(_on_format_now.call()) if _on_format_now.is_valid() else ""
 				if appr_ok:
+					_traces.append({
+						"kind": "approval",
+						"decision": "approved",
+						"title": str(appr_req.get("title", "Подтверждение действия")),
+						"details": str(appr_req.get("details", "")),
+						"tool_name": norm_git_tool,
+						"server_name": git_srv_label,
+						"timestamp": appr_ts
+					})
+					_sync_live_traces()
 					exec_git_args["_user_approved"] = true
 					ui["live_status_label"].text = st_git
 					if host != null and host.has_method("set_live_stream_status"):
 						host.call("set_live_stream_status", st_git)
 				else:
 					var is_boundary_block: bool = bool(appr_req.get("is_repo_boundary", false))
-					var decl_msg: String = "🛑 Заблокировано пользователем: смена адреса репозитория или доступ к чужому репозиторию запрещены." if is_boundary_block else "Отклонено пользователем — агент подготовит готовый скрипт/инструкцию для ручного выполнения."
 					_traces.append({
-						"server_name": git_srv_label,
+						"kind": "approval",
+						"decision": "blocked" if is_boundary_block else "declined",
+						"title": str(appr_req.get("title", "Подтверждение действия")),
+						"details": str(appr_req.get("details", "")),
 						"tool_name": norm_git_tool,
-						"arguments": args_dict.duplicate(true),
-						"output": decl_msg,
-						"is_error": is_boundary_block,
-						"elapsed_ms": 1,
-						"expanded": false
+						"server_name": git_srv_label,
+						"timestamp": appr_ts
 					})
 					_sync_live_traces()
 					if is_boundary_block:
@@ -692,7 +732,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				"expanded": false
 			})
 			_sync_live_traces()
-			if g_ok and (norm_git_tool in ["git_branch", "git_pull", "git_restore", "git_repair_state", "project_run_command"]) and host != null and host.has_method("_refresh_project_tree_if_open"):
+			if g_ok and (norm_git_tool in ["git_branch", "git_pull", "git_sync", "git_restore", "git_repair_state", "project_run_command"]) and host != null and host.has_method("_refresh_project_tree_if_open"):
 				host.call("_refresh_project_tree_if_open")
 			if g_ok and g_res.has("image_paths") and g_res["image_paths"] is Array:
 				for ip_var in g_res["image_paths"]:
@@ -946,9 +986,13 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				img_names.append(str(att_d.get("name", tip.get_file())))
 		if not img_atts.is_empty():
 			img_hint = "\n\n🖼️ К этому сообщению прикреплено %d скриншот(ов) из артефактов CI (%s). Визуально проанализируй их на предмет багов вёрстки, обрезанных элементов, шрифтов, контраста или ошибок рендера и при необходимости сразу исправь код проекта." % [img_atts.size(), ", ".join(img_names)]
+	var user_note_addon: String = ""
+	if _pending_continue_user_note != "":
+		user_note_addon = "\n\n[УТОЧНЕНИЕ ОТ ПОЛЬЗОВАТЕЛЯ ПРИ ПРОДОЛЖЕНИИ]:\n" + _pending_continue_user_note
+		_pending_continue_user_note = ""
 	var next_u_msg: Dictionary = {
 		"role": "user",
-		"content": "[MCP_TOOL_RESULTS]\n" + "\n\n".join(results_blocks) + img_hint + "\n\nИспользуй эти реальные данные." + err_hint + " Продолжай выполнять задачу автономно до полного завершения (вызывай следующие инструменты без остановки, пока все необходимые шаги не будут сделаны). Остановись и дай итоговый ответ в Markdown только когда задача полностью выполнена, требуются вводные от пользователя или возникла непреодолимая сложность."
+		"content": "[MCP_TOOL_RESULTS]\n" + "\n\n".join(results_blocks) + img_hint + user_note_addon + "\n\nИспользуй эти реальные данные." + err_hint + " Продолжай выполнять задачу автономно до полного завершения (вызывай следующие инструменты без остановки, пока все необходимые шаги не будут сделаны). Остановись и дай итоговый ответ в Markdown только когда задача полностью выполнена, требуются вводные от пользователя или возникла непреодолимая сложность."
 	}
 	if not img_atts.is_empty():
 		next_u_msg["attachments"] = img_atts
@@ -982,7 +1026,7 @@ func _compact_agent_messages_if_needed(force_target_tokens: int = 0) -> bool:
 		var cfg_thr: int = int(host.call("get_auto_compress_threshold_tokens"))
 		if cfg_thr > 0:
 			threshold = mini(safe_ceiling, mini(threshold, cfg_thr))
-	var start_est: int = ApiClient.estimate_messages_tokens(_messages)
+	var start_est: int = maxi(ApiClient.estimate_messages_tokens(_messages), _last_step_prompt_tokens)
 	if start_est < threshold:
 		return false
 	var compacted_any: bool = false
@@ -1001,7 +1045,7 @@ func _compact_agent_messages_if_needed(force_target_tokens: int = 0) -> bool:
 			if c_str.begins_with("[MCP_TOOL_RESULTS]"):
 				m["content"] = c_str.substr(0, 380) + "\n... [вывод инструмента сокращён для экономии контекста]"
 			else:
-				m["content"] = c_str.substr(0, 420) + "\n... [сокращено]"
+				m["content"] = c_str.substr(0, 420) + "\n... [промежуточный шаг сжат системой]"
 			compacted_any = true
 	var cur_est: int = ApiClient.estimate_messages_tokens(_messages)
 	if cur_est >= threshold and _messages.size() > 5:
@@ -1058,22 +1102,24 @@ func _compact_agent_messages_if_needed(force_target_tokens: int = 0) -> bool:
 					md3["content"] = c3.substr(0, head_n) + "\n... [середина сокращена для укладки в контекст модели] ...\n" + c3.substr(c3.length() - tail_n)
 					compacted_any = true
 					cur_est = ApiClient.estimate_messages_tokens(_messages)
-	if compacted_any and _on_toast.is_valid():
-		var after_est: int = ApiClient.estimate_messages_tokens(_messages)
-		_on_toast.call("🗜️ Контекст агента автоматически уплотнён (%d → %d tok)" % [start_est, after_est])
+	if compacted_any:
+		_last_step_prompt_tokens = 0
+		if _on_toast.is_valid():
+			var after_est: int = ApiClient.estimate_messages_tokens(_messages)
+			_on_toast.call("🗜️ Контекст агента автоматически уплотнён (%d → %d tok)" % [start_est, after_est])
 	return compacted_any
 
 func handle_context_overflow_retry(prompt_tokens: int, ctx_limit: int) -> bool:
 	if not _active or _canceled_by_user or api == null or host == null:
 		return false
-	if _overflow_retries >= 2:
+	if _overflow_retries >= 3:
 		return false
 	_overflow_retries += 1
 	var eff_ctx: int = ctx_limit if ctx_limit >= 2048 else (int(api.call("get_model_context_limit")) if api.has_method("get_model_context_limit") else 32768)
-	var ratio: float = 0.68 if _overflow_retries == 1 else 0.50
+	var ratio: float = 0.66 if _overflow_retries == 1 else (0.48 if _overflow_retries == 2 else 0.34)
 	var target_tok: int = maxi(3072, int(float(eff_ctx) * ratio))
 	_compact_agent_messages_if_needed(target_tok)
-	var st_ovf: String = "🗜️ Контекст (%d > %d) сжат — продолжаю (попытка %d/2)..." % [prompt_tokens, eff_ctx, _overflow_retries]
+	var st_ovf: String = "🗜️ Контекст (%d > %d) сжат — продолжаю (попытка %d/3)..." % [prompt_tokens, eff_ctx, _overflow_retries]
 	if ui.has("live_status_label"):
 		ui["live_status_label"].text = st_ovf
 	if host.has_method("set_live_stream_status"):
@@ -1217,6 +1263,8 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 	if _first_prompt_tokens == 0 and step_p > 0:
 		_first_prompt_tokens = step_p
 	story.chat_tokens += step_tot
+	if step_p > 0:
+		_last_step_prompt_tokens = step_p
 	if not _no_context and step_p > 0:
 		story.chat_context_tokens = step_p
 
@@ -1240,6 +1288,14 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		var summary_lines: Array[String] = []
 		for tr in _traces:
 			var tr_d: Dictionary = tr
+			var tr_kind: String = str(tr_d.get("kind", ""))
+			if tr_kind == "note":
+				continue
+			if tr_kind == "approval":
+				var dec_s: String = str(tr_d.get("decision", "declined"))
+				var d_ico: String = "✅" if dec_s == "approved" else ("🛑" if dec_s == "blocked" else "❌")
+				summary_lines.append("%s Решение пользователя: %s (%s)" % [d_ico, str(tr_d.get("tool_name", "")), dec_s])
+				continue
 			var st_ico: String = "❌" if bool(tr_d.get("is_error", false)) else "✅"
 			summary_lines.append("%s %s → %s (%d мс)" % [st_ico, str(tr_d.get("server_name", "MCP")), str(tr_d.get("tool_name", "")), int(tr_d.get("elapsed_ms", 0))])
 		var trace_preview: String = ("\n[color=#94a3b8]" + "\n".join(summary_lines) + "[/color]") if not summary_lines.is_empty() else ""
@@ -1255,6 +1311,27 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 			]
 		)
 		NarrativeManager.scroll_to_bottom(ui)
+		return
+
+	# Авто-повтор при оборванном/повреждённом блоке вызова инструмента (<tool_call>/<mcp_call> без закрытия или битый JSON)
+	if _truncated_call_retries < 2 and _has_actionable_tools() and mcp_manager != null and mcp_manager.has_truncated_tool_call(narrative):
+		_truncated_call_retries += 1
+		var partial_clean: String = mcp_manager.strip_mcp_call_blocks(narrative)
+		partial_clean = mcp_manager.strip_mcp_learn_blocks(partial_clean).strip_edges()
+		if partial_clean != "":
+			_messages.append({"role": "assistant", "content": partial_clean})
+		_messages.append({
+			"role": "user",
+			"content": "[TOOL_CALL_SYNTAX_ERROR] Твой последний вызов инструмента был оборван или имел некорректный синтаксис (XML/JSON не закрыт или смешаны теги <function=...>/<parameter=...>). НЕ пиши XML-параметры — отправь СТРОГО валидный JSON внутри <mcp_call>{\"server\":\"...\",\"tool\":\"...\",\"arguments\":{...}}</mcp_call>. Если редактируешь большой файл, используй project_edit_file вместо перезаписи целиком."
+		})
+		var retry_st: String = "🔧 Вызов инструмента был повреждён/оборван — прошу модель повторить корректно (%d/2)..." % _truncated_call_retries
+		ui["live_status_label"].text = retry_st
+		if host != null and host.has_method("reset_live_stream_turn"):
+			host.call("reset_live_stream_turn", retry_st)
+		elif host != null and host.has_method("set_live_stream_status"):
+			host.call("set_live_stream_status", retry_st)
+		_compact_agent_messages_if_needed()
+		api.send_chat(_messages, host.get_tree(), false)
 		return
 
 	# Авто-подталкивание при «холостом намерении» (модель пообещала проверить/посмотреть, но забыла вызвать <mcp_call>)
@@ -1282,7 +1359,10 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 	var clean_answer: String = mcp_manager.strip_mcp_call_blocks(narrative)
 	clean_answer = mcp_manager.strip_mcp_learn_blocks(clean_answer)
 	if clean_answer == "":
-		clean_answer = narrative.strip_edges()
+		if mcp_manager.has_truncated_tool_call(narrative):
+			clean_answer = "⚠️ Вызов инструмента моделью оказался оборван или некорректен. Нажмите «▶ Продолжить», чтобы модель повторила шаг."
+		else:
+			clean_answer = narrative.strip_edges()
 
 	if learn_notes.size() > 0:
 		var applied: Array[String] = mcp_manager.apply_mcp_learn_notes(learn_notes, web_search_manager)

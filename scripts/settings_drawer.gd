@@ -20,6 +20,7 @@ signal web_search_toggled
 signal top_inset_changed
 signal input_min_lines_changed
 signal code_font_size_changed(new_size: int)
+signal code_word_wrap_changed(enabled: bool)
 signal project_contexts_dir_changed(new_dir: String)
 signal agent_max_steps_changed(new_limit: int)
 signal auto_compress_settings_changed
@@ -81,6 +82,7 @@ var _code_fs_edit: LineEdit = null
 var _code_fs_minus_btn: Button = null
 var _code_fs_plus_btn: Button = null
 var _code_fs_auto_btn: Button = null
+var _code_wrap_btn: Button = null
 var _proj_ctx_edit: LineEdit = null
 var _proj_ctx_dir_dialog: FileDialog = null
 var _inset_cur_btn: Button = null
@@ -292,11 +294,13 @@ func _make_hub_row(parent: VBoxContainer, icon_txt: String, title_txt: String, s
 	row_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row_btn.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	row_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	var bg_col: Color = pal["accent_soft"] if highlight else pal["bg_subtle"]
-	var bd_col: Color = pal["accent"] if highlight else pal["border"]
+	var acc_c: Color = pal["accent"]
+	var acc_soft: Color = Color(acc_c.r, acc_c.g, acc_c.b, 0.16 if ThemeManager.is_dark() else 0.12)
+	var bg_col: Color = acc_soft if highlight else pal["bg_subtle"]
+	var bd_col: Color = acc_c if highlight else pal["border"]
 	var sb_n: StyleBoxFlat = CommonStyle.make_flat_stylebox(bg_col, bd_col, 1, 10, 0, 0)
-	var sb_h: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_hover"], pal["accent"] if highlight else pal["border"], 1, 10, 0, 0)
-	var sb_p: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["accent_soft"], pal["accent"], 1, 10, 0, 0)
+	var sb_h: StyleBoxFlat = CommonStyle.make_flat_stylebox(pal["bg_hover"], acc_c if highlight else pal["border"], 1, 10, 0, 0)
+	var sb_p: StyleBoxFlat = CommonStyle.make_flat_stylebox(acc_soft, acc_c, 1, 10, 0, 0)
 	row_btn.add_theme_stylebox_override("normal", sb_n)
 	row_btn.add_theme_stylebox_override("hover", sb_h)
 	row_btn.add_theme_stylebox_override("pressed", sb_p)
@@ -379,6 +383,7 @@ func build_ui() -> void:
 	_code_fs_minus_btn = null
 	_code_fs_plus_btn = null
 	_code_fs_auto_btn = null
+	_code_wrap_btn = null
 	_proj_ctx_edit = null
 	_inset_cur_btn = null
 	_compress_btn = null
@@ -1210,6 +1215,26 @@ func build_ui() -> void:
 		code_fs_plus.disabled = (cur_code_fs >= ThemeManager.CODE_FONT_MAX)
 		sec_scale.add_child(code_fs_row)
 
+		# Строка 2б: Перенос длинных строк в блоках кода (нумерация сохраняется только на реальных строках)
+		var cur_code_wrap: bool = ThemeManager.code_word_wrap
+		var code_wrap_btn: Button = Button.new()
+		code_wrap_btn.text = "↩️ Перенос строк в блоках кода: " + ("Вкл" if cur_code_wrap else "Выкл")
+		code_wrap_btn.tooltip_text = "Переносить длинные строки кода по ширине блока без горизонтальной прокрутки (перенесённые строки не нумеруются)"
+		code_wrap_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		code_wrap_btn.custom_minimum_size = Vector2(0, 34)
+		code_wrap_btn.clip_text = true
+		code_wrap_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		code_wrap_btn.add_theme_font_size_override("font_size", small_f)
+		CommonStyle.apply_accent_button_style(code_wrap_btn, cur_code_wrap, 8, 8, 4)
+		_code_wrap_btn = code_wrap_btn
+		code_wrap_btn.pressed.connect(func():
+			var nxt_wrap: bool = not ThemeManager.code_word_wrap
+			ThemeManager.set_code_word_wrap(nxt_wrap)
+			refresh_dynamic_labels()
+			code_word_wrap_changed.emit(nxt_wrap)
+		)
+		sec_scale.add_child(code_wrap_btn)
+
 		# Строка 3: Верхний отступ / статус-бар для текущей вёрстки
 		var cur_inset: bool = ThemeManager.top_inset_portrait if is_port else ThemeManager.top_inset_landscape
 		var inset_cur_btn: Button = Button.new()
@@ -1639,7 +1664,8 @@ func build_ui() -> void:
 						var guide_panel: PanelContainer = PanelContainer.new()
 						guide_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 						var gp_sb: StyleBoxFlat = StyleBoxFlat.new()
-						gp_sb.bg_color = Color(pal["bg_input"].r, pal["bg_input"].g, pal["bg_input"].b, 0.85)
+						var gp_base: Color = pal["bg_subtle"]
+						gp_sb.bg_color = Color(gp_base.r, gp_base.g, gp_base.b, 0.92)
 						gp_sb.border_color = pal["border"]
 						gp_sb.set_border_width_all(1)
 						gp_sb.set_corner_radius_all(8)
@@ -2212,6 +2238,10 @@ func refresh_dynamic_labels() -> void:
 		_code_fs_plus_btn.disabled = (cur_cfs >= ThemeManager.CODE_FONT_MAX)
 	if _code_fs_auto_btn != null and is_instance_valid(_code_fs_auto_btn):
 		CommonStyle.apply_accent_button_style(_code_fs_auto_btn, ThemeManager.code_font_size == 0, 8, 4, 4)
+	if _code_wrap_btn != null and is_instance_valid(_code_wrap_btn):
+		var cw_on: bool = ThemeManager.code_word_wrap
+		_code_wrap_btn.text = "↩️ Перенос строк в блоках кода: " + ("Вкл" if cw_on else "Выкл")
+		CommonStyle.apply_accent_button_style(_code_wrap_btn, cw_on, 8, 8, 4)
 	if _proj_ctx_edit != null and is_instance_valid(_proj_ctx_edit) and project_manager != null and not _proj_ctx_edit.has_focus():
 		_proj_ctx_edit.text = project_manager.get_contexts_root_dir()
 	if _inset_cur_btn != null and is_instance_valid(_inset_cur_btn):

@@ -147,7 +147,7 @@ func _process(_delta: float) -> void:
 			_retry_or_fail_download("Превышено время ожидания ответа от GitHub")
 
 func get_current_version() -> String:
-	return str(ProjectSettings.get_setting("application/config/version", "0.8.0")).strip_edges().trim_prefix("v")
+	return str(ProjectSettings.get_setting("application/config/version", "0.8.1")).strip_edges().trim_prefix("v")
 
 static func compare_semver(a: String, b: String) -> int:
 	var pa: Array[int] = _parse_semver(a)

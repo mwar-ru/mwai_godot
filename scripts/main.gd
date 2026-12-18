@@ -163,6 +163,7 @@ var _project_tree: Tree = null
 var _project_tree_menu: PopupMenu = null
 var _project_tree_expanded: bool = false
 var _project_tree_pinned: bool = false
+var _suppress_next_spacer_snap: bool = false
 var _project_tree_menu_item: Dictionary = {}
 
 func _log_step(msg: String) -> void:
@@ -425,6 +426,8 @@ func _finish_startup_async() -> void:
 		settings_drawer.compress_context_requested.connect(_on_compress_context_requested)
 	if settings_drawer.has_signal("code_font_size_changed"):
 		settings_drawer.code_font_size_changed.connect(_on_code_font_size_changed)
+	if settings_drawer.has_signal("code_word_wrap_changed"):
+		settings_drawer.code_word_wrap_changed.connect(_on_code_word_wrap_changed)
 	if settings_drawer.has_signal("project_contexts_dir_changed"):
 		settings_drawer.project_contexts_dir_changed.connect(_on_project_contexts_dir_changed)
 	if settings_drawer.has_signal("agent_max_steps_changed"):
@@ -2720,6 +2723,17 @@ func _run_compress_context(auto_triggered: bool = false) -> void:
 	_trigger_auto_save()
 	var toast_pref: String = "🗜️ Автосжатие контекста" if auto_triggered else "🗜️ Контекст сжат"
 	show_toast("%s: %d → %d tok" % [toast_pref, before_tok, story.chat_context_tokens])
+	if auto_triggered and _request_queue.is_empty() and story.current_mode == "chat" and not story.chat_story_log.is_empty():
+		var last_i: int = story.chat_story_log.size() - 1
+		var last_ev: Variant = story.chat_story_log[last_i]
+		if last_ev is Dictionary:
+			var last_ed: Dictionary = last_ev as Dictionary
+			if bool(last_ed.get("interrupted_error", false)) and not bool(last_ed.get("auto_resumed_after_compress", false)):
+				var last_n_low: String = str(last_ed.get("narrative", "")).to_lower()
+				if last_n_low.contains("exceed_context_size") or last_n_low.contains("context") or last_n_low.contains("контекст"):
+					last_ed["auto_resumed_after_compress"] = true
+					call_deferred("resume_interrupted_entry", last_i)
+					return
 	call_deferred("_dispatch_next_queued_request")
 
 func _format_compact_num(n: int) -> String:
@@ -3117,7 +3131,8 @@ func _sync_feed_spacers() -> void:
 				continue
 			if ch_n is Control and (ch_n as Control).visible:
 				var ch_ctrl: Control = ch_n as Control
-				var ch_h: float = maxf(ch_ctrl.size.y, maxf(ch_ctrl.custom_minimum_size.y, ch_ctrl.get_combined_minimum_size().y))
+				var ch_min_h: float = maxf(ch_ctrl.custom_minimum_size.y, ch_ctrl.get_combined_minimum_size().y)
+				var ch_h: float = ch_min_h if (ch_ctrl == _project_banner and _project_tree_wrap != null and not _project_tree_wrap.visible) else maxf(ch_ctrl.size.y, ch_min_h)
 				if ch_ctrl == choices_c:
 					var cc_in: Control = ui.get("choices_container", null) as Control
 					if cc_in != null and cc_in.visible and cc_in.get_child_count() > 0:
@@ -3150,9 +3165,11 @@ func _sync_feed_spacers() -> void:
 		var prev_sp_h: float = bot_sp_ctrl.custom_minimum_size.y
 		var next_sp_h: float = 14.0 if is_tree_pinned_split else roundf(bot_reserve_h + 26.0)
 		bot_sp_ctrl.custom_minimum_size.y = next_sp_h
+		var sup_snap: bool = _suppress_next_spacer_snap
+		_suppress_next_spacer_snap = false
 		# Если нижний спейсер вырос (например, появились или перенеслись строки вариантов действий),
 		# доскролливаем ленту так, чтобы блок со сценой никогда не заезжал под варианты действий
-		if next_sp_h > prev_sp_h + 1.0 and not (_has_virtual_keyboard and Time.get_ticks_msec() < _kb_anim_lock_until_ms):
+		if not sup_snap and next_sp_h > prev_sp_h + 1.0 and not (_has_virtual_keyboard and Time.get_ticks_msec() < _kb_anim_lock_until_ms):
 			var m_sc2: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
 			if m_sc2 != null and is_instance_valid(m_sc2) and m_sc2.visible:
 				var vb2: VScrollBar = m_sc2.get_v_scroll_bar()
@@ -3280,6 +3297,12 @@ func _on_code_font_size_changed(_new_size: int) -> void:
 		NarrativeManager.refresh_live_stream_theme(ui, layout.current_font_size if layout != null else 16, func(_txt: String): show_toast("📋 Сообщение скопировано"))
 	var eff_c: int = ThemeManager.get_code_font_size()
 	show_toast("🔤 Шрифт кода: %s" % (("Авто (%d px)" % eff_c) if ThemeManager.code_font_size <= 0 else ("%d px" % ThemeManager.code_font_size)))
+
+func _on_code_word_wrap_changed(enabled: bool) -> void:
+	if story != null:
+		rebuild_narrative()
+		NarrativeManager.refresh_live_stream_theme(ui, layout.current_font_size if layout != null else 16, func(_txt: String): show_toast("📋 Сообщение скопировано"))
+	show_toast("↩️ Перенос строк в блоках кода: %s" % ("включён" if enabled else "выключен"))
 
 func _on_project_contexts_dir_changed(new_dir: String) -> void:
 	if project_manager == null:
@@ -6067,6 +6090,7 @@ func _setup_project_banner() -> void:
 	_project_banner.visible = false
 	_project_banner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_project_banner.clip_children = CanvasItem.CLIP_CHILDREN_ONLY
+	_project_banner.resized.connect(func(): call_deferred("_sync_feed_spacers"))
 
 	_project_banner_blur = ColorRect.new()
 	_project_banner_blur.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -6301,17 +6325,22 @@ func _update_project_tree_adaptive_height(allow_deferred_refit: bool = true) -> 
 			_project_tree_pinned = false
 	if allow_deferred_refit and _project_tree.visible:
 		call_deferred("_update_project_tree_adaptive_height", false)
+	_suppress_next_spacer_snap = true
 	call_deferred("_sync_feed_spacers")
+	call_deferred("_sync_feed_vscrollbar_values")
 
 func _on_toggle_project_tree_pin() -> void:
 	if not _can_pin_project_tree():
 		_project_tree_pinned = false
 		show_toast("Недостаточно высоты экрана для закрепления дерева")
 		return
+	_suppress_next_spacer_snap = true
 	_project_tree_pinned = not _project_tree_pinned
 	_style_project_banner()
 	_update_project_tree_adaptive_height()
 	_sync_feed_spacers()
+	call_deferred("_sync_feed_spacers")
+	call_deferred("_sync_feed_vscrollbar_values")
 	show_toast("📌 Дерево проекта закреплено" if _project_tree_pinned else "📌 Дерево проекта откреплено")
 
 func _setup_approval_banner() -> void:
@@ -6415,7 +6444,7 @@ func _style_approval_banner() -> void:
 		_approval_allow_btn.add_theme_font_size_override("font_size", fs)
 	if _approval_decline_btn != null:
 		var db_sb: StyleBoxFlat = StyleBoxFlat.new()
-		db_sb.bg_color = pal["bg_input"]
+		db_sb.bg_color = pal["bg_subtle"] if dark else Color("#FFFFFF")
 		db_sb.border_color = pal["border"]
 		db_sb.set_border_width_all(1)
 		db_sb.set_corner_radius_all(8)
@@ -6425,10 +6454,13 @@ func _style_approval_banner() -> void:
 		db_sb.content_margin_bottom = 4
 		_approval_decline_btn.add_theme_stylebox_override("normal", db_sb)
 		var db_hv: StyleBoxFlat = db_sb.duplicate() as StyleBoxFlat
+		db_hv.bg_color = pal["bg_hover"]
 		db_hv.border_color = pal["accent"]
 		_approval_decline_btn.add_theme_stylebox_override("hover", db_hv)
 		_approval_decline_btn.add_theme_stylebox_override("pressed", db_hv)
 		_approval_decline_btn.add_theme_color_override("font_color", pal["text"])
+		_approval_decline_btn.add_theme_color_override("font_hover_color", pal["text"])
+		_approval_decline_btn.add_theme_color_override("font_pressed_color", pal["text"])
 		_approval_decline_btn.add_theme_font_size_override("font_size", fs)
 
 func show_agent_approval_prompt(info: Dictionary, cb: Callable) -> void:
@@ -6545,9 +6577,12 @@ func _style_project_banner() -> void:
 		_project_tree.add_theme_stylebox_override("selected_focus", CommonStyle.make_flat_stylebox(sel_bg, acc, 1, 5, 4, 2))
 
 func _on_toggle_project_file_tree() -> void:
+	_suppress_next_spacer_snap = true
 	_project_tree_expanded = not _project_tree_expanded
 	if not _project_tree_expanded:
 		_project_tree_pinned = false
+		if _project_tree != null and is_instance_valid(_project_tree) and _project_tree.has_focus():
+			_project_tree.release_focus()
 	if _project_tree_wrap != null:
 		_project_tree_wrap.visible = _project_tree_expanded
 	if _project_tree_expanded:
@@ -6555,6 +6590,8 @@ func _on_toggle_project_file_tree() -> void:
 	_update_project_banner()
 	_update_project_tree_adaptive_height()
 	_sync_feed_spacers()
+	call_deferred("_sync_feed_spacers")
+	call_deferred("_sync_feed_vscrollbar_values")
 
 func _refresh_project_tree_if_open() -> void:
 	if _project_tree_expanded and _project_tree != null:
@@ -6978,6 +7015,13 @@ func resume_interrupted_entry(entry_idx: int) -> void:
 	var part_think: String = str(e.get("thinking", "")).strip_edges()
 	var mc_arr_v: Variant = e.get("mcp_calls", [])
 	var mc_arr: Array = mc_arr_v as Array if mc_arr_v is Array else []
+	var extra_user_input: String = ""
+	if ui.has("input_text_edit") and ui["input_text_edit"] is TextEdit:
+		var te_in: TextEdit = ui["input_text_edit"] as TextEdit
+		extra_user_input = te_in.text.strip_edges()
+		if extra_user_input != "":
+			te_in.text = ""
+			_on_input_text_changed()
 
 	# Если ответ оборвался до генерации первого токена (например HTTP 400 / смена уровня размышлений),
 	# повторяем исходный запрос напрямую, убрав дубль из контекста прерванной записи
@@ -6995,8 +7039,11 @@ func resume_interrupted_entry(entry_idx: int) -> void:
 						var re_att: Dictionary = FileAttachmentManager.inspect_file(sa_p, proto_s, false)
 						if bool(re_att.get("supported", false)):
 							retry_atts.append(re_att)
-		show_toast("▶ Повторяю запрос с обновлёнными параметрами...")
-		_launch_chat_request(orig_action, false, false, "", retry_atts)
+		var retry_prompt: String = orig_action
+		if extra_user_input != "":
+			retry_prompt += "\n\nДополнение от пользователя:\n" + extra_user_input
+		show_toast("▶ Повторяю запрос с дополнением..." if extra_user_input != "" else "▶ Повторяю запрос с обновлёнными параметрами...")
+		_launch_chat_request(retry_prompt, false, false, "", retry_atts)
 		return
 
 	var blocks: Array[String] = []
@@ -7017,6 +7064,10 @@ func resume_interrupted_entry(entry_idx: int) -> void:
 					nt = nt.substr(0, 360) + "…"
 				step_lines.append("- [Пояснение шага]: " + nt.replace("\n", " "))
 				continue
+			if str(mc.get("kind", "")) == "approval":
+				var dec_s: String = str(mc.get("decision", "declined")).to_upper()
+				step_lines.append("- [Решение пользователя: %s] %s — %s" % [dec_s, str(mc.get("tool_name", "")), str(mc.get("details", "")).replace("\n", " ").substr(0, 200)])
+				continue
 			var tn: String = str(mc.get("tool_name", "tool"))
 			var st_s: String = "ОШИБКА" if bool(mc.get("is_error", false)) else "OK"
 			var rp: String = str(mc.get("rel_path", "")).strip_edges()
@@ -7036,10 +7087,12 @@ func resume_interrupted_entry(entry_idx: int) -> void:
 		if sliced_nar.length() > 6000:
 			sliced_nar = "...\n" + sliced_nar.substr(sliced_nar.length() - 6000)
 		blocks.append("### Уже написанная часть ответа (продолжи после неё)\n" + sliced_nar)
-	blocks.append("Продолжай с места обрыва.")
+	if extra_user_input != "":
+		blocks.append("### Дополнение от пользователя к продолжению\n" + extra_user_input)
+	blocks.append("Продолжай с места обрыва с учётом дополнения пользователя." if extra_user_input != "" else "Продолжай с места обрыва.")
 
 	var resume_prompt: String = "\n\n".join(blocks)
-	show_toast("▶ Продолжаю с места обрыва...")
+	show_toast("▶ Продолжаю с места обрыва с вашим дополнением..." if extra_user_input != "" else "▶ Продолжаю с места обрыва...")
 	_launch_chat_request(resume_prompt, false, false, "", [])
 
 func _on_toggle_project_mode_pressed() -> void:

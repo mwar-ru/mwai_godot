@@ -2,6 +2,21 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.8.1]
+### Fixed & Improved
+- **Tool-Call XML Parsing, Truncation Auto-Retry & Live Stream Deduplication** (`scripts/mcp_manager.gd`, `scripts/mcp_agent_controller.gd`, `scripts/narrative_manager.gd`):
+  - Matched paired outer `<tool_call>`/`<mcp_call>`/`<api_call>` blocks before inner `</function>` tags, recovered hybrid Qwen4 `<parameter=server":"project"{"tool":...` payloads, stripped orphan/unclosed tool tags cleanly, added automatic retry (up to 2×) on truncated/broken tool calls, and cleared the live stream body immediately when transitioning to tool execution so step notes never duplicate below running tool cards.
+- **Light Theme Approval Button & Persistent Decision History Cards** (`scripts/main.gd`, `scripts/narrative_manager.gd`, `scripts/mcp_agent_controller.gd`):
+  - Replaced invalid `pal["bg_input"]` in `_style_approval_banner()` with theme-aware subtle/white styling and explicit text colors, and recorded every user approval/decline/block decision as a permanent color-coded trace card (`kind == "approval"`) in the chat feed.
+- **Code Block Word-Wrap with True Logical Line Numbering** (`scripts/ui/theme_manager.gd`, `scripts/settings_drawer.gd`, `scripts/narrative_manager.gd`, `scripts/main.gd`):
+  - Added a persisted **«↩️ Перенос строк в блоках кода»** setting using `RichTextLabel.get_paragraph_count()` and `get_paragraph_offset()` so wrapped visual continuation lines remain unnumbered while diff highlights span every wrapped visual row.
+- **Web Search Relevance Filtering, Query Normalization & Upgraded Multi-Engine Cascade** (`scripts/web_search_manager.gd`):
+  - Added path/symbol query normalization, specific-vs-generic keyword relevance scoring (rejecting off-topic pages matching only generic words like `build`/`2025`), gzip-safe decoding, and an upgraded free fallback chain (DuckDuckGo HTML POST → Yahoo Search → DuckDuckGo Lite → StackOverflow JSON API → simplified query → Bing RSS → GitHub JSON API → Wikipedia) plus concise query guidance in the agent prompt.
+- **Safe Non-Destructive `git_sync`, Protected `git_repair_state`, CI-Only Guard & Windows Cyrillic Repair** (`scripts/git_github_manager.gd`, `scripts/mcp_agent_controller.gd`):
+  - Added `git_sync`, blocked `git_repair_state` from discarding unpushed commits without `force_discard_local=true` + danger confirmation, added `continue_rebase`, instructed CI-only agents not to probe with `project_run_command`, and added automatic CP1251→UTF-8 mojibake repair + UTF-8 Git/PowerShell encoding flags.
+- **Project Tree Scroll Stability, Input-Aware Resume & Post-Compression Auto-Continue** (`scripts/main.gd`, `scripts/ui/scroll_assist.gd`, `scripts/mcp_agent_controller.gd`):
+  - Fixed feed scroll drops when toggling/resizing/pinning the Project Tree and released `Tree` focus on feed wheel scroll; appended any text typed in the input field on Continue/Resume and triggered automatic resume after context-overflow auto-compression.
+
 ## [0.8.0]
 ### Fixed & Improved
 - **Settings Updates Status (`v<null>`)** (`scripts/settings_drawer.gd`, `scripts/update_manager.gd`):

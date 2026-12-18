@@ -1058,6 +1058,10 @@ func _input(event: InputEvent) -> void:
 			_cancel_nav_scroll_tween()
 			var wheel_sc: Control = _find_scroll_under_pos(host, mb.position)
 			if wheel_sc != null:
+				if wheel_sc == ui.get("messages_scroll", null) and host != null and host.get_viewport() != null:
+					var fo_w: Control = host.get_viewport().gui_get_focus_owner()
+					if fo_w != null and fo_w is Tree:
+						fo_w.release_focus()
 				_show_thumb_for(wheel_sc)
 		if mb.button_index == MOUSE_BUTTON_MIDDLE:
 			if mb.pressed:

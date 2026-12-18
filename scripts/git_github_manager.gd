@@ -21,6 +21,7 @@ const GIT_GITHUB_TOOLS: Array = [
 	"git_commit",
 	"git_push",
 	"git_pull",
+	"git_sync",
 	"git_restore",
 	"git_branch",
 	"git_tag",
@@ -96,6 +97,8 @@ static func normalize_git_tool_name(tool_name: String) -> String:
 			return "git_push"
 		"pull", "fetch":
 			return "git_pull"
+		"sync", "git_sync", "sync_with_remote", "import_remote":
+			return "git_sync"
 		"restore", "checkout_file", "revert_file":
 			return "git_restore"
 		"branch", "checkout", "switch":
@@ -814,6 +817,10 @@ func _build_git_command_args(project_dir: String, git_args: Array, use_auth: boo
 
 	final_args.append("-c")
 	final_args.append("core.quotepath=false")
+	final_args.append("-c")
+	final_args.append("i18n.logOutputEncoding=utf-8")
+	final_args.append("-c")
+	final_args.append("i18n.commitEncoding=utf-8")
 
 	if not user_name.strip_edges().is_empty():
 		final_args.append("-c")
@@ -832,6 +839,80 @@ func _build_git_command_args(project_dir: String, git_args: Array, use_auth: boo
 	for a in git_args:
 		final_args.append(str(a))
 	return final_args
+
+
+static var _cp1251_uni_to_byte: Dictionary = {}
+
+static func _ensure_cp1251_map() -> void:
+	if not _cp1251_uni_to_byte.is_empty():
+		return
+	for i in range(32):
+		_cp1251_uni_to_byte[0x0410 + i] = 0xC0 + i
+		_cp1251_uni_to_byte[0x0430 + i] = 0xE0 + i
+	var extra: Dictionary = {
+		0x0402: 0x80, 0x0403: 0x81, 0x201A: 0x82, 0x0453: 0x83, 0x201E: 0x84, 0x2026: 0x85, 0x2020: 0x86, 0x2021: 0x87,
+		0x20AC: 0x88, 0x2030: 0x89, 0x0409: 0x8A, 0x2039: 0x8B, 0x040A: 0x8C, 0x040C: 0x8D, 0x040B: 0x8E, 0x040F: 0x8F,
+		0x0452: 0x90, 0x2018: 0x91, 0x2019: 0x92, 0x201C: 0x93, 0x201D: 0x94, 0x2022: 0x95, 0x2013: 0x96, 0x2014: 0x97,
+		0x0098: 0x98, 0x2122: 0x99, 0x0459: 0x9A, 0x203A: 0x9B, 0x045A: 0x9C, 0x045C: 0x9D, 0x045B: 0x9E, 0x045F: 0x9F,
+		0x00A0: 0xA0, 0x040E: 0xA1, 0x045E: 0xA2, 0x0408: 0xA3, 0x00A4: 0xA4, 0x0490: 0xA5, 0x00A6: 0xA6, 0x00A7: 0xA7,
+		0x0401: 0xA8, 0x00A9: 0xA9, 0x0404: 0xAA, 0x00AB: 0xAB, 0x00AC: 0xAC, 0x00AD: 0xAD, 0x00AE: 0xAE, 0x0407: 0xAF,
+		0x00B0: 0xB0, 0x00B1: 0xB1, 0x0406: 0xB2, 0x0456: 0xB3, 0x0491: 0xB4, 0x00B5: 0xB5, 0x00B6: 0xB6, 0x00B7: 0xB7,
+		0x0451: 0xB8, 0x2116: 0xB9, 0x0454: 0xBA, 0x00BB: 0xBB, 0x0458: 0xBC, 0x0405: 0xBD, 0x0455: 0xBE, 0x0457: 0xBF
+	}
+	for k in extra.keys():
+		_cp1251_uni_to_byte[k] = extra[k]
+
+
+static func _count_cp1251_mojibake_markers(s: String) -> int:
+	var cnt: int = 0
+	var n: int = s.length()
+	for i in range(n - 1):
+		var c1: int = s.unicode_at(i)
+		var c2: int = s.unicode_at(i + 1)
+		if c1 == 0x0420: # 'Р' (UTF-8 lead 0xD0)
+			if (c2 >= 0x00A0 and c2 <= 0x00BF) or (c2 >= 0x0401 and c2 <= 0x040F) or (c2 >= 0x0450 and c2 <= 0x045F) or (c2 >= 0x2013 and c2 <= 0x203A) or c2 == 0x2116 or c2 == 0x2122 or c2 == 0x0490 or c2 == 0x0491:
+				cnt += 1
+		elif c1 == 0x0421: # 'С' (UTF-8 lead 0xD1)
+			if (c2 >= 0x0402 and c2 <= 0x040F) or (c2 >= 0x0452 and c2 <= 0x045F) or (c2 >= 0x2013 and c2 <= 0x203A) or c2 == 0x2122 or c2 == 0x20AC:
+				cnt += 1
+		elif c1 == 0x0432 and c2 == 0x0402: # 'вЂ' (UTF-8 0xE2 0x80 ...)
+			cnt += 1
+	return cnt
+
+
+static func _repair_windows_cp1251_mojibake(text: String) -> String:
+	if text.is_empty():
+		return text
+	if _count_cp1251_mojibake_markers(text) <= 0:
+		return text
+	_ensure_cp1251_map()
+	var lines: PackedStringArray = text.split("\n")
+	var changed: bool = false
+	for li in range(lines.size()):
+		var ln: String = lines[li]
+		var before_m: int = _count_cp1251_mojibake_markers(ln)
+		if before_m <= 0:
+			continue
+		var raw: PackedByteArray = PackedByteArray()
+		var ok_all: bool = true
+		for ci in range(ln.length()):
+			var cp: int = ln.unicode_at(ci)
+			if cp < 128:
+				raw.append(cp)
+			elif _cp1251_uni_to_byte.has(cp):
+				raw.append(int(_cp1251_uni_to_byte[cp]))
+			else:
+				ok_all = false
+				break
+		if not ok_all or raw.is_empty():
+			continue
+		var decoded: String = raw.get_string_from_utf8()
+		if decoded.is_empty() or decoded.contains(String.chr(0xFFFD)):
+			continue
+		if decoded.length() < ln.length() and _count_cp1251_mojibake_markers(decoded) < before_m:
+			lines[li] = decoded
+			changed = true
+	return "\n".join(lines) if changed else text
 
 
 func _run_git_async(tree: SceneTree, project_dir: String, git_args: Array, use_auth: bool = false, timeout_sec: float = DEFAULT_TIMEOUT_SEC, skip_repo_prefix: bool = false, repo_name_override: String = "") -> Dictionary:
@@ -876,7 +957,8 @@ func _run_git_async(tree: SceneTree, project_dir: String, git_args: Array, use_a
 			thread.wait_to_finish()
 		return {"ok": false, "exit_code": -1, "output": "Превышен таймаут выполнения git (%d сек)." % int(timeout_sec)}
 
-	var clean_out: String = _redact_secrets(str(state["output"])).strip_edges()
+	var raw_out_s: String = _repair_windows_cp1251_mojibake(str(state["output"]))
+	var clean_out: String = _redact_secrets(raw_out_s).strip_edges()
 	if clean_out.length() > MAX_OUTPUT_CHARS:
 		clean_out = clean_out.substr(0, MAX_OUTPUT_CHARS) + "\n... [вывод обрезан]"
 	var exit_code: int = int(state["exit_code"])
@@ -1280,10 +1362,10 @@ func build_agent_system_prompt(project_dir: String, compact: bool = false) -> St
 	else:
 		git_loc_note = "стандартный .git внутри папки проекта"
 
-	var local_cmd_note: String = "project_run_command (РАЗРЕШЁН автономно)" if allow_local_commands else ("по подтверждению пользователя — проверка сборки по умолчанию через CI (" + prov_lbl + "), но при необходимости можно вызвать project_run_command: приложение спросит разрешение у пользователя")
+	var local_cmd_note: String = "project_run_command (РАЗРЕШЁН автономно)" if allow_local_commands else ("ВЫКЛЮЧЕН (allow_local_commands=false) — работай ПОЛНОСТЬЮ АВТОНОМНО через код и CI (" + prov_lbl + "), НЕ вызывай project_run_command для проверок окружения (python/flutter/node --version) или генерации ассетов!")
 
 	if compact:
-		var t_list: String = "git_status, git_diff, git_log, git_commit, git_push, git_pull, git_restore, git_branch, git_tag, git_init_or_sync_remote, git_repair_state, github_create_repo, github_set_repo_visibility, github_rename_repo, github_actions_status, github_actions_wait, github_actions_logs, ci_fetch_artifact_images, project_run_command"
+		var t_list: String = "git_sync, git_status, git_diff, git_log, git_commit, git_push, git_pull, git_restore, git_branch, git_tag, git_init_or_sync_remote, git_repair_state, github_create_repo, github_set_repo_visibility, github_rename_repo, github_actions_status, github_actions_wait, github_actions_logs, ci_fetch_artifact_images" + (", project_run_command" if allow_local_commands else "")
 		return "\n\n[GIT_HOST_TOOLS] Провайдер: %s (CI: %s). Инструменты (server=\"git\"): %s. Push/Create: %s. Git-хранилище: %s." % [prov_lbl, wf_hint, t_list, push_note, git_loc_note]
 
 	var lines: Array[String] = [
@@ -1297,33 +1379,36 @@ func build_agent_system_prompt(project_dir: String, compact: bool = false) -> St
 		"- Локальные команды сборки: %s" % local_cmd_note,
 		"",
 		"Доступные инструменты (вызывай через <mcp_call>{\"server\":\"git\",\"tool\":\"...\",\"arguments\":{...}}</mcp_call>):",
-		"1. github_create_repo (алиас: create_repo) {\"name\": \"my-app\", \"private\": true, \"description\": \"\", \"branch\": \"main\"} — создать новый репозиторий на %s, автоматически инициализировать Git (во внешней папке, если настроена) и привязать origin." % prov_lbl,
-		"2. git_init_or_sync_remote {\"remote_url\": \"\", \"repo_name\": \"\", \"branch\": \"main\"} — инициализировать Git для проекта и настроить origin.",
-		"3. git_status {} — статус ветки и изменённых файлов.",
-		"4. git_diff {\"staged\": false, \"path\": \"\"} — просмотр диффа.",
-		"5. git_log {\"limit\": 10} — история последних коммитов.",
-		"6. git_commit {\"message\": \"...\", \"files\": [], \"stage_all\": true} — индексация и коммит.",
-		"7. git_push {\"remote\": \"origin\", \"ref\": \"\", \"tags\": false} — отправка коммитов/тегов на %s (первый push автоматически настраивает upstream -u)." % prov_lbl,
-		"8. git_pull {\"remote\": \"origin\", \"branch\": \"\", \"rebase\": false} — подтянуть изменения с удалённого репозитория.",
-		"9. git_restore {\"path\": \"file.ext\", \"staged\": false} — откатить локальные изменения файла.",
-		"10. git_branch {\"action\": \"list|create|checkout\", \"name\": \"\"} — работа с ветками.",
-		"11. git_tag {\"action\": \"list|create\", \"name\": \"v0.1.0\", \"message\": \"\"} — просмотр и создание тегов.",
-		"12. github_actions_status (алиас: ci_status) {\"repo\": \"\", \"limit\": 5, \"run_id\": 0} — мгновенный статус последних сборок CI (%s)." % prov_lbl,
-		"13. github_actions_wait (алиас: ci_wait) {\"repo\": \"\", \"run_id\": 0, \"branch\": \"\", \"timeout_sec\": 300} — ДОЖДАТЬСЯ завершения сборки CI после push! Если сборка упадёт — инструмент сам вернёт хвост лога упавшего job'а.",
-		"14. github_actions_logs (алиас: ci_logs) {\"repo\": \"\", \"job_id\": 123456, \"tail_lines\": 180} — прочитать лог конкретного job'а CI.",
-		"15. ci_fetch_artifact_images (алиас: ci_screenshots) {\"repo\": \"\", \"run_id\": 0, \"artifact_name\": \"\", \"max_images\": 4} — скачать PNG/JPG/WebP скриншоты из артефакта сборки CI и прикрепить их в визуальный контекст.",
-		"16. git_repair_state {\"action\": \"abort_and_clean|sync_branch_to_remote\", \"branch\": \"main\"} — безопасно починить зависший rebase/merge/index.lock (в том числе во внешнем --git-dir) или синхронизировать detached HEAD с origin/<branch>. Не требует локальных shell-команд!",
-		"17. github_set_repo_visibility {\"visibility\": \"public|private\", \"repo\": \"\"} — переключить видимость репозитория (public/private) на %s." % prov_lbl,
-		"18. github_rename_repo {\"new_name\": \"new-repo-name\", \"repo\": \"\"} — переименовать репозиторий на %s и обновить origin (ВСЕГДА требует подтверждения пользователя!)." % prov_lbl,
-		"19. project_run_command {\"command\": \"...\", \"timeout_sec\": 60} — выполнить команду сборки/теста в папке проекта (автономно при allow_local_commands=true, иначе запросит подтверждение у пользователя).",
+		"1. git_sync {\"branch\": \"\"} — РЕКОМЕНДУЕМЫЙ безопасный импорт и синхронизация с %s (fetch + авто-fast-forward или безопасный 3-way merge без потери локальных файлов и коммитов)." % prov_lbl,
+		"2. github_create_repo (алиас: create_repo) {\"name\": \"my-app\", \"private\": true, \"description\": \"\", \"branch\": \"main\"} — создать новый репозиторий на %s, автоматически инициализировать Git (во внешней папке, если настроена) и привязать origin." % prov_lbl,
+		"3. git_init_or_sync_remote {\"remote_url\": \"\", \"repo_name\": \"\", \"branch\": \"main\"} — инициализировать Git для проекта и настроить origin.",
+		"4. git_status {} — статус ветки и изменённых файлов.",
+		"5. git_diff {\"staged\": false, \"path\": \"\"} — просмотр диффа.",
+		"6. git_log {\"limit\": 10} — история последних коммитов.",
+		"7. git_commit {\"message\": \"...\", \"files\": [], \"stage_all\": true} — индексация и коммит.",
+		"8. git_push {\"remote\": \"origin\", \"ref\": \"\", \"tags\": false} — отправка коммитов/тегов на %s (первый push автоматически настраивает upstream -u)." % prov_lbl,
+		"9. git_pull {\"remote\": \"origin\", \"branch\": \"\", \"rebase\": false} — подтянуть изменения с удалённого репозитория (предпочитай git_sync без rebase).",
+		"10. git_restore {\"path\": \"file.ext\", \"staged\": false} — откатить локальные изменения файла.",
+		"11. git_branch {\"action\": \"list|create|checkout\", \"name\": \"\"} — работа с ветками.",
+		"12. git_tag {\"action\": \"list|create\", \"name\": \"v0.1.0\", \"message\": \"\"} — просмотр и создание тегов.",
+		"13. github_actions_status (алиас: ci_status) {\"repo\": \"\", \"limit\": 5, \"run_id\": 0} — мгновенный статус последних сборок CI (%s)." % prov_lbl,
+		"14. github_actions_wait (алиас: ci_wait) {\"repo\": \"\", \"run_id\": 0, \"branch\": \"\", \"timeout_sec\": 300} — ДОЖДАТЬСЯ завершения сборки CI после push! Если сборка упадёт — инструмент сам вернёт хвост лога упавшего job'а.",
+		"15. github_actions_logs (алиас: ci_logs) {\"repo\": \"\", \"job_id\": 123456, \"tail_lines\": 180} — прочитать лог конкретного job'а CI.",
+		"16. ci_fetch_artifact_images (алиас: ci_screenshots) {\"repo\": \"\", \"run_id\": 0, \"artifact_name\": \"\", \"max_images\": 4} — скачать PNG/JPG/WebP скриншоты из артефакта сборки CI и прикрепить их в визуальный контекст.",
+		"17. git_repair_state {\"action\": \"abort_and_clean|continue_rebase|sync_branch_to_remote\", \"branch\": \"main\"} — безопасно починить зависший rebase/merge/index.lock или продолжить rebase (continue_rebase). Не удаляет локальные коммиты без force_discard_local=true и подтверждения пользователя!",
+		"18. github_set_repo_visibility {\"visibility\": \"public|private\", \"repo\": \"\"} — переключить видимость репозитория (public/private) на %s." % prov_lbl,
+		"19. github_rename_repo {\"new_name\": \"new-repo-name\", \"repo\": \"\"} — переименовать репозиторий на %s и обновить origin (ВСЕГДА требует подтверждения пользователя!)." % prov_lbl,
+		"20. project_run_command {\"command\": \"...\", \"timeout_sec\": 60} — выполнить команду в папке проекта (ТОЛЬКО если allow_local_commands=true или пользователь явно попросил локальный запуск).",
 	]
 	lines.append("")
 	lines.append("СТАНДАРТНЫЙ АВТОНОМНЫЙ ЦИКЛ И БЕЗОПАСНОСТЬ:")
+	lines.append("- ПРОСТОЙ И БЕЗОПАСНЫЙ GIT: перед началом правок в существующем репозитории (особенно если правки могли прийти с другого устройства через %s) вызови git_sync — он безопасно подтянет свежие коммиты без rebase и без потери файлов." % prov_lbl)
+	lines.append("- НИКОГДА не вызывай git_repair_state(sync_branch_to_remote) после создания локальных коммитов! Для продолжения rebase после правки конфликтов используй git_repair_state(action=\"continue_rebase\"), а для синхронизации веток — git_sync.")
+	if not allow_local_commands:
+		lines.append("- РЕЖИМ ПОЛНОЙ АВТОНОМНОСТИ ЧЕРЕЗ CI (allow_local_commands=false): НЕ вызывай project_run_command вообще — даже для проверок python/flutter/git --version или генерации WAV/иконок! Реализуй генерацию звуков/ассетов прямо в коде приложения или внутри шагов CI workflow, чтобы не прерывать пользователя лишними запросами разрешений.")
 	lines.append("- ЖЁСТКАЯ ЗАЩИТА РЕПОЗИТОРИЯ: ты привязан строго к репозиторию активного проекта. Доступ к репозиториям с другим именем, привязка/смена remote_url, git push/pull в не-origin и github_rename_repo ЗАБЛОКИРОВАНЫ на уровне приложения и невозможны без явного нажатия кнопки подтверждения пользователем.")
-	lines.append("- Если локальный Git (в т.ч. внешний .git) застрял в rebase/merge/lock или detached HEAD — вызови git_repair_state вместо ручных shell-команд.")
-	lines.append("- Если нужно действие, требующее разрешения (push/create/visibility при allow_push=false, локальная команда при allow_local_commands=false, или переименование/смена репо) — просто вызови соответствующий инструмент: приложение покажет пользователю кнопки подтверждения / блокировки.")
-	lines.append("- Если пользователь нажал «Отклонить» / «Заблокировать» ([USER_DECLINED_ACTION] или [REPO_BOUNDARY_DENIED]) — НЕ пытайся обойти запрет; при [USER_DECLINED_ACTION] подготовь команды для ручного выполнения, при [REPO_BOUNDARY_DENIED] оставайся строго в рамках текущего репозитория проекта.")
-	lines.append("- Стандартный цикл: правки → git_commit → git_push → github_actions_wait → анализ лога при падении → исправление до зелёной сборки.")
+	lines.append("- Если пользователь нажал «Отклонить» / «Заблокировать» ([USER_DECLINED_ACTION] или [REPO_BOUNDARY_DENIED]) — НЕ пытайся обойти запрет; при [USER_DECLINED_ACTION] реши задачу чистым кодом/CI или подготовь команды для ручного выполнения, при [REPO_BOUNDARY_DENIED] оставайся строго в рамках текущего репозитория проекта.")
+	lines.append("- Стандартный цикл: git_sync → правки → git_commit → git_push → github_actions_wait → анализ лога при падении → исправление до зелёной сборки.")
 	lines.append("- НИКОГДА не записывай токены/пароли в файлы проекта, workflow или URL remote — авторизация происходит автоматически.")
 	return "\n".join(lines)
 
@@ -1335,7 +1420,7 @@ func execute_tool_async(tree: SceneTree, project_dir: String, tool_name: String,
 	var norm_proj: String = normalize_path(project_dir)
 
 	# Defense-in-depth: жёсткая проверка границ репозитория и адреса remote прямо перед выполнением
-	if clean_tool in ["git_push", "git_pull", "git_init_or_sync_remote", "github_create_repo", "github_set_repo_visibility", "github_rename_repo", "github_actions_status", "github_actions_wait", "github_actions_logs", "ci_fetch_artifact_images", "project_run_command"]:
+	if clean_tool in ["git_push", "git_pull", "git_sync", "git_init_or_sync_remote", "github_create_repo", "github_set_repo_visibility", "github_rename_repo", "github_actions_status", "github_actions_wait", "github_actions_logs", "ci_fetch_artifact_images", "project_run_command"]:
 		var live_orig: String = ""
 		if clean_tool != "project_run_command":
 			live_orig = await get_live_origin_url_async(tree, norm_proj)
@@ -1356,6 +1441,8 @@ func execute_tool_async(tree: SceneTree, project_dir: String, tool_name: String,
 			return await _tool_git_push(tree, norm_proj, args)
 		"git_pull":
 			return await _tool_git_pull(tree, norm_proj, args)
+		"git_sync":
+			return await _tool_git_sync(tree, norm_proj, args)
 		"git_restore":
 			return await _tool_git_restore(tree, norm_proj, args)
 		"git_branch":
@@ -1505,6 +1592,8 @@ func _tool_git_pull(tree: SceneTree, project_dir: String, args: Dictionary) -> D
 	var git_args: Array = ["pull"]
 	if bool(args.get("rebase", false)):
 		git_args.append("--rebase")
+	else:
+		git_args.append("--no-rebase")
 	git_args.append(remote)
 	if not branch.is_empty():
 		git_args.append(branch)
@@ -1513,6 +1602,111 @@ func _tool_git_pull(tree: SceneTree, project_dir: String, args: Dictionary) -> D
 		return {"ok": false, "error": "git pull ошибка: " + str(r.get("output", ""))}
 	var out: String = str(r.get("output", ""))
 	return {"ok": true, "text": out if not out.is_empty() else "git pull выполнен успешно."}
+
+
+func _tool_git_sync(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
+	if project_dir.is_empty():
+		return {"ok": false, "error": "Не открыта папка проекта."}
+	if not is_desktop_supported():
+		return {"ok": false, "error": "Локальная синхронизация Git поддерживается только на Desktop."}
+	var pcfg: Dictionary = get_project_config(project_dir)
+	var target_branch: String = str(args.get("branch", "")).strip_edges()
+	if target_branch.is_empty():
+		var br_r: Dictionary = await _run_git_async(tree, project_dir, ["symbolic-ref", "--short", "HEAD"], false, 15.0)
+		if bool(br_r.get("ok", false)) and not str(br_r.get("output", "")).strip_edges().is_empty():
+			target_branch = str(br_r.get("output", "")).strip_edges()
+		else:
+			target_branch = str(pcfg.get("default_branch", "main")).strip_edges()
+	if target_branch.is_empty():
+		target_branch = "main"
+
+	# 1) Проверяем, нет ли зависшего rebase / merge
+	var actual_git_dir: String = resolve_effective_git_dir(project_dir)
+	if actual_git_dir.is_empty() or not DirAccess.dir_exists_absolute(actual_git_dir):
+		var rev_g: Dictionary = await _run_git_async(tree, project_dir, ["rev-parse", "--absolute-git-dir"], false, 15.0)
+		if bool(rev_g.get("ok", false)):
+			actual_git_dir = normalize_path(str(rev_g.get("output", "")).strip_edges())
+	if not actual_git_dir.is_empty() and (DirAccess.dir_exists_absolute(actual_git_dir + "/rebase-merge") or DirAccess.dir_exists_absolute(actual_git_dir + "/rebase-apply") or FileAccess.file_exists(actual_git_dir + "/MERGE_HEAD")):
+		return {"ok": false, "error": "В репозитории есть незавершённый rebase/merge. Сначала завершите его через git_repair_state(action=\"continue_rebase\") или безопасно отмените через git_repair_state(action=\"abort_and_clean\")."}
+
+	# 2) Скачиваем обновления с origin
+	var fr: Dictionary = await _run_git_async(tree, project_dir, ["fetch", "origin", "--prune"], true, 60.0)
+	if not bool(fr.get("ok", false)):
+		return {"ok": false, "error": "Не удалось получить обновления с origin: " + str(fr.get("output", ""))}
+
+	# Проверяем существование origin/<target_branch>
+	var ref_chk: Dictionary = await _run_git_async(tree, project_dir, ["rev-parse", "--verify", "origin/" + target_branch], false, 15.0)
+	if not bool(ref_chk.get("ok", false)):
+		return {"ok": true, "text": "Удалённая ветка origin/%s ещё не создана (первый push создаст её). Локальные файлы сохранены." % target_branch}
+
+	# 3) Проверяем detached HEAD — если есть локальные коммиты на detached HEAD, привязываем их к ветке без потери
+	var head_sym: Dictionary = await _run_git_async(tree, project_dir, ["symbolic-ref", "--short", "HEAD"], false, 15.0)
+	if not bool(head_sym.get("ok", false)):
+		var attach_r: Dictionary = await _run_git_async(tree, project_dir, ["checkout", "-B", target_branch], false, 20.0)
+		if not bool(attach_r.get("ok", false)):
+			return {"ok": false, "error": "Репозиторий в состоянии detached HEAD, не удалось привязать к ветке %s: %s" % [target_branch, str(attach_r.get("output", ""))]}
+
+	# 4) Считаем ahead / behind относительно origin/<branch>
+	var lr_r: Dictionary = await _run_git_async(tree, project_dir, ["rev-list", "--left-right", "--count", "HEAD...origin/" + target_branch], false, 15.0)
+	var ahead_n: int = 0
+	var behind_n: int = 0
+	if bool(lr_r.get("ok", false)):
+		var parts: PackedStringArray = str(lr_r.get("output", "")).strip_edges().split("\t")
+		if parts.size() >= 2:
+			ahead_n = int(parts[0])
+			behind_n = int(parts[1])
+		else:
+			var sp_parts: PackedStringArray = str(lr_r.get("output", "")).strip_edges().split(" ", false)
+			if sp_parts.size() >= 2:
+				ahead_n = int(sp_parts[0])
+				behind_n = int(sp_parts[1])
+
+	if behind_n == 0:
+		return {"ok": true, "text": "✓ Ветка %s синхронизирована с origin/%s (локальных коммитов впереди: %d, отставание: 0)." % [target_branch, target_branch, ahead_n]}
+
+	# 5) Есть новые коммиты на сервере (например, с другого устройства) — проверяем рабочее дерево
+	var por: Dictionary = await _run_git_async(tree, project_dir, ["status", "--porcelain"], false, 15.0)
+	var is_dirty: bool = bool(por.get("ok", false)) and not str(por.get("output", "")).strip_edges().is_empty()
+	var stashed: bool = false
+	var notes: Array[String] = []
+	if is_dirty:
+		var st_r: Dictionary = await _run_git_async(tree, project_dir, ["stash", "push", "-u", "-m", "mwai-auto-sync"], false, 30.0)
+		if not bool(st_r.get("ok", false)):
+			return {"ok": false, "error": "На сервере есть %d новых коммитов, но не удалось временно сохранить локальные правки в stash: %s. Сначала сделайте git_commit." % [behind_n, str(st_r.get("output", ""))]}
+		stashed = true
+		notes.append("✓ Локальные незакоммиченные правки временно спрятаны в stash.")
+
+	var sync_ok: bool = false
+	var sync_out: String = ""
+	if ahead_n == 0:
+		var ff_r: Dictionary = await _run_git_async(tree, project_dir, ["merge", "--ff-only", "origin/" + target_branch], false, 45.0)
+		sync_ok = bool(ff_r.get("ok", false))
+		sync_out = str(ff_r.get("output", "")).strip_edges()
+		if sync_ok:
+			notes.append("✓ Импортировано %d новых коммитов с origin/%s (fast-forward)." % [behind_n, target_branch])
+	else:
+		var mg_r: Dictionary = await _run_git_async(tree, project_dir, ["merge", "--no-edit", "origin/" + target_branch], false, 60.0)
+		sync_ok = bool(mg_r.get("ok", false))
+		sync_out = str(mg_r.get("output", "")).strip_edges()
+		if sync_ok:
+			notes.append("✓ Безопасно объединены локальные коммиты (%d) и обновления с origin/%s (%d) через 3-way merge без потери файлов." % [ahead_n, target_branch, behind_n])
+
+	if not sync_ok:
+		var st_err: String = "Не удалось автоматически объединить ветку %s с origin/%s (ahead=%d, behind=%d):\n%s" % [target_branch, target_branch, ahead_n, behind_n, sync_out]
+		if stashed:
+			st_err += "\n(Ваши незакоммиченные правки сохранены в git stash и НЕ потеряны.)"
+		return {"ok": false, "error": st_err}
+
+	if stashed:
+		var pop_r: Dictionary = await _run_git_async(tree, project_dir, ["stash", "pop"], false, 30.0)
+		if bool(pop_r.get("ok", false)):
+			notes.append("✓ Локальные незакоммиченные правки восстановлены поверх обновлённого кода.")
+		else:
+			notes.append("⚠️ Обновления с origin/%s импортированы, но при возврате локальных правок из stash возник конфликт:\n%s" % [target_branch, str(pop_r.get("output", "")).strip_edges()])
+
+	if not sync_out.is_empty():
+		notes.append(sync_out)
+	return {"ok": true, "text": "\n".join(notes)}
 
 
 func _tool_git_restore(tree: SceneTree, project_dir: String, args: Dictionary) -> Dictionary:
@@ -1773,17 +1967,45 @@ func _tool_git_repair_state(tree: SceneTree, project_dir: String, args: Dictiona
 			actual_git_dir = normalize_path(project_dir + "/.git")
 
 	var notes: Array[String] = []
-	if action == "sync_branch_to_remote":
+	if action == "continue_rebase":
+		if bool(args.get("stage_all", true)):
+			await _run_git_async(tree, project_dir, ["add", "-A"], false, 20.0)
+		var cr: Dictionary = await _run_git_async(tree, project_dir, ["-c", "core.editor=true", "rebase", "--continue"], false, 45.0)
+		if not bool(cr.get("ok", false)):
+			var cr_out: String = str(cr.get("output", "")).strip_edges()
+			return {"ok": false, "error": "git rebase --continue не завершён:\n" + cr_out}
+		notes.append("✓ Rebase успешно продолжен/завершён без потери локальных коммитов.")
+		var cr_txt: String = str(cr.get("output", "")).strip_edges()
+		if not cr_txt.is_empty():
+			notes.append(cr_txt)
+	elif action == "sync_branch_to_remote":
 		var por: Dictionary = await _run_git_async(tree, project_dir, ["status", "--porcelain"], false, 15.0)
 		if bool(por.get("ok", false)) and not str(por.get("output", "")).strip_edges().is_empty():
 			return {"ok": false, "error": "Рабочая папка содержит незакоммиченные изменения. Сначала сделайте git_commit или откатите ненужные файлы, чтобы не потерять правки."}
 		var fr: Dictionary = await _run_git_async(tree, project_dir, ["fetch", "origin"], true, 60.0)
 		if not bool(fr.get("ok", false)):
 			return {"ok": false, "error": "Не удалось выполнить git fetch origin: " + str(fr.get("output", ""))}
-		var co: Dictionary = await _run_git_async(tree, project_dir, ["checkout", "-B", target_branch, "origin/" + target_branch], false, 30.0)
-		if not bool(co.get("ok", false)):
-			return {"ok": false, "error": "Не удалось переключить ветку %s на origin/%s: %s" % [target_branch, target_branch, str(co.get("output", ""))]}
-		notes.append("✓ Ветка %s синхронизирована с origin/%s (detached HEAD устранён)." % [target_branch, target_branch])
+		# ЖЁСТКАЯ ЗАЩИТА ОТ ПОТЕРИ ЛОКАЛЬНЫХ КОММИТОВ: проверяем, нет ли в HEAD коммитов, которых нет на origin/<branch>
+		var force_discard: bool = bool(args.get("force_discard_local", false)) and bool(args.get("_user_approved", false))
+		var unpushed_r: Dictionary = await _run_git_async(tree, project_dir, ["rev-list", "--count", "origin/" + target_branch + "..HEAD"], false, 15.0)
+		var unpushed_cnt: int = int(str(unpushed_r.get("output", "0")).strip_edges()) if bool(unpushed_r.get("ok", false)) else 0
+		if unpushed_cnt > 0 and not force_discard:
+			var sym_chk: Dictionary = await _run_git_async(tree, project_dir, ["symbolic-ref", "--short", "HEAD"], false, 10.0)
+			if not bool(sym_chk.get("ok", false)):
+				# Detached HEAD с локальными коммитами — безопасно привязываем текущие коммиты к ветке вместо их уничтожения!
+				var save_co: Dictionary = await _run_git_async(tree, project_dir, ["checkout", "-B", target_branch], false, 20.0)
+				if bool(save_co.get("ok", false)):
+					notes.append("🛡️ Обнаружено %d локальных коммитов на detached HEAD — они СОХРАНЕНЫ и привязаны к ветке %s (сброс к origin/%s отменён, чтобы не уничтожить вашу работу)." % [unpushed_cnt, target_branch, target_branch])
+					notes.append("Теперь вызовите git_sync (для слияния с origin/%s) или git_push." % target_branch)
+				else:
+					return {"ok": false, "error": "🛡️ Отказ: в HEAD есть %d локальных коммитов, отсутствующих на origin/%s. Сброс заблокирован для защиты ваших файлов! Используйте git_sync или передайте force_discard_local=true (потребует подтверждения пользователя)." % [unpushed_cnt, target_branch]}
+			else:
+				return {"ok": false, "error": "🛡️ Отказ: локальная ветка содержит %d неотправленных коммитов, которых нет на origin/%s. Операция sync_branch_to_remote заблокирована, чтобы не уничтожить ваши файлы! Используйте git_sync для безопасного объединения с origin или git_push." % [unpushed_cnt, target_branch]}
+		else:
+			var co: Dictionary = await _run_git_async(tree, project_dir, ["checkout", "-B", target_branch, "origin/" + target_branch], false, 30.0)
+			if not bool(co.get("ok", false)):
+				return {"ok": false, "error": "Не удалось переключить ветку %s на origin/%s: %s" % [target_branch, target_branch, str(co.get("output", ""))]}
+			notes.append("✓ Ветка %s синхронизирована с origin/%s." % [target_branch, target_branch])
 	else:
 		for abort_cmd in [["rebase", "--abort"], ["merge", "--abort"], ["cherry-pick", "--abort"]]:
 			var ar: Dictionary = await _run_git_async(tree, project_dir, abort_cmd, false, 15.0)
@@ -2409,7 +2631,7 @@ func _tool_project_run_command(tree: SceneTree, project_dir: String, args: Dicti
 	if OS.get_name() == "Windows":
 		exe = "powershell.exe"
 		var escaped_dir: String = project_dir.replace("'", "''")
-		var script_body: String = "Set-Location -LiteralPath '%s'; %s" % [escaped_dir, cmd]
+		var script_body: String = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Set-Location -LiteralPath '%s'; %s" % [escaped_dir, cmd]
 		shell_args = PackedStringArray(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script_body])
 	else:
 		exe = "/bin/bash"
@@ -2445,7 +2667,7 @@ func _tool_project_run_command(tree: SceneTree, project_dir: String, args: Dicti
 			thread.wait_to_finish()
 		return {"ok": false, "error": "Таймаут выполнения локальной команды (%d сек)." % int(timeout_sec)}
 
-	var clean_out: String = _redact_secrets(str(state["output"])).strip_edges()
+	var clean_out: String = _redact_secrets(_repair_windows_cp1251_mojibake(str(state["output"]))).strip_edges()
 	if clean_out.length() > 12000:
 		clean_out = clean_out.substr(clean_out.length() - 12000)
 	var ec: int = int(state["exit_code"])

@@ -728,8 +728,9 @@ static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: i
 	diff_bg.position = Vector2.ZERO
 	code_clip.add_child(diff_bg)
 
+	var wrap_code: bool = ThemeManager.code_word_wrap
 	var code_rtl: RichTextLabel = _make_rich_label(code_bb, code_fs)
-	code_rtl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	code_rtl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if wrap_code else TextServer.AUTOWRAP_OFF
 	code_rtl.scroll_active = false
 	code_rtl.fit_content = true
 	code_rtl.mouse_filter = Control.MOUSE_FILTER_PASS
@@ -766,21 +767,21 @@ static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: i
 		var d_types: PackedInt32Array = diff_types_box.get("types", PackedInt32Array()) as PackedInt32Array
 		if d_types.is_empty():
 			return
-		var lc: int = maxi(1, code_rtl.get_line_count())
-		var lim: int = mini(lc, d_types.size())
+		var pc: int = maxi(1, code_rtl.get_paragraph_count())
+		var lim: int = mini(pc, d_types.size())
 		var df: Font = mono_f if mono_f != null else diff_bg.get_theme_default_font()
 		var fh: float = df.get_height(code_fs) if df != null else float(code_fs) * 1.25
 		var total_h: float = float(code_rtl.get_content_height())
 		var bw: float = maxf(diff_bg.size.x, code_clip.size.x)
-		for li in range(lim):
-			var dt: int = d_types[li]
+		for pi in range(lim):
+			var dt: int = d_types[pi]
 			if dt == 0:
 				continue
-			var ly: float = code_rtl.get_line_offset(li)
-			var next_y: float = code_rtl.get_line_offset(li + 1) if (li + 1 < lc) else total_h
-			var rh: float = maxf(fh + 1.0, next_y - ly)
+			var py: float = code_rtl.get_paragraph_offset(pi)
+			var next_y: float = code_rtl.get_paragraph_offset(pi + 1) if (pi + 1 < pc) else total_h
+			var rh: float = maxf(fh + 1.0, next_y - py)
 			var rc: Color = add_bg if dt == 1 else (del_bg if dt == -1 else (hunk_bg if dt == 2 else hdr_bg))
-			diff_bg.draw_rect(Rect2(0.0, ly, bw, rh), rc, true)
+			diff_bg.draw_rect(Rect2(0.0, py, bw, rh), rc, true)
 	)
 
 	var muted_c: Color = pal["text_muted"]
@@ -791,37 +792,37 @@ static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: i
 		var df: Font = mono_f if mono_f != null else gutter.get_theme_default_font()
 		if df == null:
 			return
-		var lc: int = maxi(1, code_rtl.get_line_count())
+		var pc: int = maxi(1, code_rtl.get_paragraph_count())
 		var d_types: PackedInt32Array = diff_types_box.get("types", PackedInt32Array()) as PackedInt32Array
 		var d_labels: PackedStringArray = diff_types_box.get("labels", PackedStringArray()) as PackedStringArray
 		var asc: float = df.get_ascent(code_fs)
 		var fh: float = df.get_height(code_fs)
 		var total_h: float = float(code_rtl.get_content_height())
 		var draw_w: float = maxf(10.0, gutter.size.x - 4.0)
-		for li in range(lc):
-			var ly: float = code_rtl.get_line_offset(li)
-			var next_y: float = code_rtl.get_line_offset(li + 1) if (li + 1 < lc) else total_h
-			var rh: float = maxf(fh + 1.0, next_y - ly)
-			var lh: float = maxf(fh, next_y - ly - 2.0)
+		for pi in range(pc):
+			var py: float = code_rtl.get_paragraph_offset(pi)
+			var next_y: float = code_rtl.get_paragraph_offset(pi + 1) if (pi + 1 < pc) else total_h
+			var rh: float = maxf(fh + 1.0, next_y - py)
+			var first_row_h: float = minf(rh, fh + 2.0)
 			var num_col: Color = gutter_col
-			if li < d_types.size():
-				var dt: int = d_types[li]
+			if pi < d_types.size():
+				var dt: int = d_types[pi]
 				if dt == 1:
-					gutter.draw_rect(Rect2(0.0, ly, gutter.size.x + 8.0, rh), add_bg, true)
-					gutter.draw_rect(Rect2(0.0, ly, 3.0, rh), add_bar, true)
+					gutter.draw_rect(Rect2(0.0, py, gutter.size.x + 8.0, rh), add_bg, true)
+					gutter.draw_rect(Rect2(0.0, py, 3.0, rh), add_bar, true)
 					num_col = add_num
 				elif dt == -1:
-					gutter.draw_rect(Rect2(0.0, ly, gutter.size.x + 8.0, rh), del_bg, true)
-					gutter.draw_rect(Rect2(0.0, ly, 3.0, rh), del_bar, true)
+					gutter.draw_rect(Rect2(0.0, py, gutter.size.x + 8.0, rh), del_bg, true)
+					gutter.draw_rect(Rect2(0.0, py, 3.0, rh), del_bar, true)
 					num_col = del_num
 				elif dt == 2:
-					gutter.draw_rect(Rect2(0.0, ly, gutter.size.x + 8.0, rh), hunk_bg, true)
-					gutter.draw_rect(Rect2(0.0, ly, 3.0, rh), hunk_bar, true)
+					gutter.draw_rect(Rect2(0.0, py, gutter.size.x + 8.0, rh), hunk_bg, true)
+					gutter.draw_rect(Rect2(0.0, py, 3.0, rh), hunk_bar, true)
 					num_col = hunk_num
 				elif dt == 3:
-					gutter.draw_rect(Rect2(0.0, ly, gutter.size.x + 8.0, rh), hdr_bg, true)
-			var base_y: float = ly + maxf(0.0, (lh - fh) * 0.5) + asc
-			var ln_lbl: String = d_labels[li] if li < d_labels.size() else str(li + 1)
+					gutter.draw_rect(Rect2(0.0, py, gutter.size.x + 8.0, rh), hdr_bg, true)
+			var base_y: float = py + maxf(0.0, (first_row_h - fh) * 0.5) + asc
+			var ln_lbl: String = d_labels[pi] if pi < d_labels.size() else str(pi + 1)
 			if ln_lbl != "":
 				gutter.draw_string(df, Vector2(0.0, base_y), ln_lbl, HORIZONTAL_ALIGNMENT_RIGHT, draw_w, code_fs, num_col)
 	)
@@ -867,22 +868,41 @@ static func _build_numbered_code_view(code_bb: String, line_cnt: int, code_fs: i
 		if not is_instance_valid(code_clip) or not is_instance_valid(code_rtl):
 			return
 		var clip_w: float = maxf(1.0, code_clip.size.x)
-		var cw: float = maxf(clip_w, float(code_rtl.get_content_width()) + 16.0)
-		var ch: float = maxf(float(code_fs) + 8.0, float(code_rtl.get_content_height()) + 4.0)
-		code_rtl.size = Vector2(cw, ch)
+		var cw: float = clip_w
+		var ch: float = float(code_fs) + 8.0
+		if wrap_code:
+			if absf(code_rtl.size.x - clip_w) > 0.5:
+				code_rtl.size = Vector2(clip_w, maxf(code_rtl.size.y, ch))
+			ch = maxf(float(code_fs) + 8.0, float(code_rtl.get_content_height()) + 4.0)
+			code_rtl.size = Vector2(clip_w, ch)
+			cw = clip_w
+		else:
+			cw = maxf(clip_w, float(code_rtl.get_content_width()) + 16.0)
+			ch = maxf(float(code_fs) + 8.0, float(code_rtl.get_content_height()) + 4.0)
+			code_rtl.size = Vector2(cw, ch)
 		if is_instance_valid(diff_bg):
 			diff_bg.size = Vector2(clip_w, ch)
 			diff_bg.queue_redraw()
 		if absf(code_clip.custom_minimum_size.y - ch) > 0.5:
 			code_clip.custom_minimum_size = Vector2(0.0, ch)
+			if wrap_code:
+				code_rtl.call_deferred("queue_redraw")
+				if is_instance_valid(gutter):
+					gutter.call_deferred("queue_redraw")
+				if is_instance_valid(diff_bg):
+					diff_bg.call_deferred("queue_redraw")
 		if is_instance_valid(gutter):
-			var lc_now: int = maxi(1, code_rtl.get_line_count())
-			var dig_now: int = maxi(2, str(lc_now).length())
+			var pc_now: int = maxi(1, code_rtl.get_paragraph_count())
+			var dig_now: int = maxi(2, str(pc_now).length())
+			var d_lbls_w: PackedStringArray = diff_types_box.get("labels", PackedStringArray()) as PackedStringArray
+			for dl_s in d_lbls_w:
+				if dl_s.length() > dig_now:
+					dig_now = dl_s.length()
 			var gw: float = float(dig_now) * float(code_fs) * 0.66 + 12.0
 			if absf(gutter.custom_minimum_size.x - gw) > 0.5 or absf(gutter.custom_minimum_size.y - ch) > 0.5:
 				gutter.custom_minimum_size = Vector2(gw, ch)
 			gutter.queue_redraw()
-		var max_x: float = maxf(0.0, cw - clip_w)
+		var max_x: float = 0.0 if wrap_code else maxf(0.0, cw - clip_w)
 		hstate["clip_w"] = clip_w
 		hstate["content_w"] = cw
 		hstate["max_x"] = max_x
@@ -2381,9 +2401,75 @@ static func _create_agent_note_block(mc: Dictionary, font_size: int, on_copy_tex
 	panel.add_child(vbox)
 	return panel
 
+static func _create_approval_trace_card(mc: Dictionary, font_size: int) -> PanelContainer:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var decision: String = str(mc.get("decision", "declined")).to_lower()
+	var is_ok: bool = (decision == "approved")
+	var is_blk: bool = (decision == "blocked")
+	var accent_c: Color = (Color("#34d399") if dark else Color("#15803d")) if is_ok else ((Color("#f87171") if dark else Color("#dc2626")) if is_blk else (Color("#fbbf24") if dark else Color("#b45309")))
+	var panel: PanelContainer = PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.bg_color = Color(accent_c.r, accent_c.g, accent_c.b, 0.12 if dark else 0.09)
+	sb.border_color = Color(accent_c.r, accent_c.g, accent_c.b, 0.58)
+	sb.border_width_left = 3
+	sb.border_width_right = 1
+	sb.border_width_top = 1
+	sb.border_width_bottom = 1
+	sb.set_corner_radius_all(8)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	panel.add_theme_stylebox_override("panel", sb)
+
+	var vb: VBoxContainer = VBoxContainer.new()
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vb.add_theme_constant_override("separation", 3)
+	panel.add_child(vb)
+
+	var hdr_row: HBoxContainer = HBoxContainer.new()
+	hdr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr_row.add_theme_constant_override("separation", 8)
+	vb.add_child(hdr_row)
+
+	var badge_txt: String = "✅ Подтверждено пользователем" if is_ok else ("🛑 Заблокировано пользователем" if is_blk else "❌ Отклонено пользователем")
+	var title_raw: String = str(mc.get("title", "")).strip_edges()
+	var tool_raw: String = str(mc.get("tool_name", "")).strip_edges()
+	var hdr_lbl: Label = Label.new()
+	hdr_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hdr_lbl.text = badge_txt + ((" · " + tool_raw) if tool_raw != "" else "") + ((" — " + title_raw) if title_raw != "" else "")
+	hdr_lbl.add_theme_font_size_override("font_size", maxi(12, int(roundf(float(font_size) * 0.85))))
+	hdr_lbl.add_theme_color_override("font_color", accent_c)
+	hdr_row.add_child(hdr_lbl)
+
+	var ts_s: String = str(mc.get("timestamp", "")).strip_edges()
+	if ts_s != "":
+		var ts_lbl: Label = Label.new()
+		ts_lbl.text = ts_s
+		ts_lbl.add_theme_font_size_override("font_size", maxi(11, int(roundf(float(font_size) * 0.76))))
+		ts_lbl.add_theme_color_override("font_color", pal["text_muted"])
+		hdr_row.add_child(ts_lbl)
+
+	var det_s: String = str(mc.get("details", "")).strip_edges()
+	if det_s != "":
+		var det_lbl: Label = Label.new()
+		det_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		det_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		det_lbl.text = det_s
+		det_lbl.add_theme_font_size_override("font_size", maxi(12, int(roundf(float(font_size) * 0.82))))
+		det_lbl.add_theme_color_override("font_color", pal["text"])
+		vb.add_child(det_lbl)
+	return panel
+
 static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text: Callable) -> PanelContainer:
-	if str(mc.get("kind", "")) == "note":
+	var mc_kind: String = str(mc.get("kind", ""))
+	if mc_kind == "note":
 		return _create_agent_note_block(mc, font_size, on_copy_text)
+	if mc_kind == "approval":
+		return _create_approval_trace_card(mc, font_size)
 	var pal: Dictionary = ThemeManager.get_palette()
 	var dark: bool = ThemeManager.is_dark()
 	var is_err: bool = bool(mc.get("is_error", false))
@@ -2608,7 +2694,7 @@ static func clean_live_stream_preview(raw_text: String) -> String:
 	var cleaned: String = raw_text.replace("\r\n", "\n")
 	if cleaned.find("<") != -1:
 		if _re_live_call == null:
-			_re_live_call = RegEx.create_from_string("(?si)<mcp_call>.*?</mcp_call>")
+			_re_live_call = RegEx.create_from_string("(?si)<(mcp_call|tool_call|api_call)(?:\\s[^>]*)?>.*?</\\1>")
 		if _re_live_learn == null:
 			_re_live_learn = RegEx.create_from_string("(?si)<mcp_learn>.*?</mcp_learn>")
 		if _re_live_think == null:
@@ -2616,10 +2702,14 @@ static func clean_live_stream_preview(raw_text: String) -> String:
 		cleaned = _re_live_call.sub(cleaned, "", true)
 		cleaned = _re_live_learn.sub(cleaned, "", true)
 		cleaned = _re_live_think.sub(cleaned, "", true)
-		for open_xml in ["<mcp_call", "<mcp_learn", "<think", "<tool_call"]:
+		for open_xml in ["<mcp_call", "<mcp_learn", "<think", "<tool_call", "<api_call", "<function=mcp_call", "<function=tool_call"]:
 			var ox: int = cleaned.to_lower().find(open_xml)
 			if ox != -1:
 				cleaned = cleaned.substr(0, ox)
+		for orphan_tag in ["</tool_call>", "</mcp_call>", "</api_call>", "</function>", "</invoke>"]:
+			if cleaned.to_lower().contains(orphan_tag):
+				var re_orph: RegEx = RegEx.create_from_string("(?i)" + orphan_tag)
+				cleaned = re_orph.sub(cleaned, "", true)
 	if cleaned.find("```") != -1:
 		if _re_live_fence_mcp == null:
 			_re_live_fence_mcp = RegEx.create_from_string("(?si)(?:^|\n)[ \t]*```[ \t]*(?:mcp_call|mcp_learn|tool_call|function_call)[^\n]*\n.*?\n[ \t]*```")
