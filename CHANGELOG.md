@@ -2,6 +2,13 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.8.3]
+### Added
+- **Interactive HTML Demo / Preview Mode (`.mwai_preview/`) with Built-in Live-Reload Server** (`scripts/preview_server.gd`, `scripts/project_mode_manager.gd`, `scripts/main.gd`, `scripts/settings_drawer.gd`):
+  - Added pure-GDScript `PreviewServer` (`TCPServer` bound strictly to `127.0.0.1:18420–18460`) serving `<PROJECT>/.mwai_preview/` with path-traversal protection, automatic live-reload script injection (`/__mwai_ver`), and safe read-only `/__project/...` asset access (blocking `.git`, `.mwai_project`, and `.env*`).
+  - Added persisted `html_preview_mode` toggle in **Settings → Projects & Git**, automatic `.mwai_preview/` entry insertion into `.gitignore`, and dedicated agent system prompt guidance.
+  - Added **«🌐 Демо»** / **«🌐 Создать демо»** button in the Project Banner with live running indicator (`🌐 Демо ●`), automatic browser live-reload bump on agent file edits, and clean server shutdown on project switch/exit.
+
 ## [0.8.2]
 ### Fixed & Improved
 - **Qwen3.5/Qwen4 Native XML & BBCode `[mcp_call]` Tool-Call Parsing** (`scripts/mcp_manager.gd`):

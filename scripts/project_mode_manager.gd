@@ -3,6 +3,8 @@ extends RefCounted
 
 const CONFIG_PATH: String = "user://project_mode.json"
 const PROJECT_META_DIR: String = ".mwai_project"
+const PREVIEW_DIR_NAME: String = ".mwai_preview"
+const PREVIEW_ENTRY_FILE: String = ".mwai_preview/index.html"
 const DEFAULT_CONTEXTS_DIR_NAME: String = ".mwai_project_default"
 const PROJECT_CONTEXT_FILE: String = "chat_context.json"
 const REGISTRY_FILE: String = "registry.json"
@@ -30,6 +32,7 @@ static var _contexts_root_override: String = ""
 
 var is_active: bool = false
 var was_active_on_exit: bool = false
+var html_preview_mode: bool = false
 var active_project_dir: String = ""
 var last_project_dir: String = ""
 var contexts_root_dir: String = ""
@@ -43,6 +46,62 @@ func _init() -> void:
 
 func set_git_manager(gm: GitGithubManager) -> void:
 	git_manager = gm
+
+func set_html_preview_mode(enabled: bool) -> void:
+	html_preview_mode = enabled
+	save_config()
+	if html_preview_mode and is_active and active_project_dir != "":
+		ensure_preview_in_gitignore()
+
+func get_html_preview_dir() -> String:
+	if active_project_dir == "":
+		return ""
+	return active_project_dir.path_join(PREVIEW_DIR_NAME)
+
+func has_html_preview() -> bool:
+	if not is_active or active_project_dir == "":
+		return false
+	return FileAccess.file_exists(active_project_dir.path_join(PREVIEW_ENTRY_FILE))
+
+func ensure_preview_in_gitignore() -> bool:
+	if active_project_dir == "" or not DirAccess.dir_exists_absolute(active_project_dir):
+		return false
+	var gi_path: String = active_project_dir.path_join(".gitignore")
+	var existing: String = ""
+	var existed: bool = FileAccess.file_exists(gi_path)
+	if existed:
+		existing = _read_text_file_safe(gi_path, 65536)
+		var norm_lines: PackedStringArray = existing.replace("\r\n", "\n").split("\n")
+		for ln in norm_lines:
+			var t: String = ln.strip_edges()
+			if t == ".mwai_preview" or t == ".mwai_preview/" or t == "/.mwai_preview" or t == "/.mwai_preview/":
+				return true
+	var use_crlf: bool = existing.contains("\r\n")
+	var nl: String = "\r\n" if use_crlf else "\n"
+	var entry: String = "# Local AI HTML demo preview" + nl + ".mwai_preview/" + nl
+	var updated: String = ""
+	if existing.strip_edges() == "":
+		updated = entry
+	else:
+		updated = existing
+		if not updated.ends_with("\n"):
+			updated += nl
+		updated += nl + entry
+	var f: FileAccess = FileAccess.open(gi_path, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_string(updated)
+	f.close()
+	return true
+
+func build_html_preview_create_prompt() -> String:
+	return """Создай или обнови интерактивный HTML-макет (демо-прототип) текущего проекта в папке `.mwai_preview/` (главный файл: `.mwai_preview/index.html`).
+
+ТРЕБОВАНИЯ К HTML-МАКЕТУ:
+1. Сначала кратко изучи структуру и ключевые файлы проекта (`project_list_files` / `project_read_file`), чтобы макет точно отражал реальную логику, экраны, кнопки, цвета и тексты текущего приложения.
+2. Сделай макет полностью интерактивным и самодостаточным (чистый HTML/CSS/JS без внешних CDN, чтобы работал офлайн). Реальные ассеты проекта (например иконку) можно подключать по пути `/__project/путь_к_файлу` (например `/__project/assets/icon/app_icon.png`).
+3. Папка `.mwai_preview/` автоматически добавляется в `.gitignore` — не коммить её в Git.
+4. После создания `.mwai_preview/index.html` сообщи кратко, что реализовано в демо, чтобы пользователь мог сразу открыть его кнопкой «🌐 Демо»."""
 
 func sync_reference_attachments_from_log(chat_log: Array, current_atts: Array = []) -> void:
 	reference_attachments.clear()
@@ -262,6 +321,7 @@ func save_config() -> void:
 		"contexts_root_dir": contexts_root_dir,
 		"last_project_dir": last_project_dir,
 		"was_active": was_active_on_exit,
+		"html_preview_mode": html_preview_mode,
 		"recent_projects": recent_projects
 	}
 	var f: FileAccess = FileAccess.open(CONFIG_PATH, FileAccess.WRITE)
@@ -274,6 +334,7 @@ func load_config() -> void:
 	recent_projects.clear()
 	last_project_dir = ""
 	was_active_on_exit = false
+	html_preview_mode = false
 	contexts_root_dir = ""
 	_contexts_root_override = ""
 	if FileAccess.file_exists(CONFIG_PATH):
@@ -287,6 +348,7 @@ func load_config() -> void:
 				_contexts_root_override = contexts_root_dir
 				last_project_dir = normalize_dir_path(str(pd.get("last_project_dir", "")))
 				was_active_on_exit = bool(pd.get("was_active", false))
+				html_preview_mode = bool(pd.get("html_preview_mode", false))
 				var rec_v: Variant = pd.get("recent_projects", [])
 				if rec_v is Array:
 					for item in (rec_v as Array):
@@ -1011,6 +1073,14 @@ func build_project_system_prompt(compact: bool = false) -> String:
 	lines.append("- project_get_standard_agents_template: {} — получить встроенный эталонный шаблон AGENTS.md приложения для сравнения или слияния")
 	lines.append("- project_inspect_image: {\"path\": \"icon.png\"} — проверить размеры, прозрачность и границы PNG/JPG/WebP/SVG (из проекта или из прикреплённых пользователем референсов)")
 	lines.append("- project_generate_icon: генерация иконки/ассета приложения (PNG, WebP и мультиразмерный Windows .ico) с нуля по SVG или на основе пользовательского PNG-референса! Параметры: {\"path\": \"assets/icon.png\", \"size\": 512, \"svg\": \"<svg ...>...</svg>\", \"bg_color\": \"#0f172a\", \"bg_gradient_top\": \"#1e293b\", \"bg_gradient_bottom\": \"#0f172a\", \"base_image\": \"имя_прикреплённого_или_проектного.png\", \"base_crop\": {\"x\":0,\"y\":0,\"w\":1,\"h\":1}, \"base_auto_remove_bg\": false, \"base_auto_trim\": true, \"base_scale\": 0.78, \"base_glow_color\": \"#8cff1a\", \"base_glow_radius\": 10, \"overlay_svg\": \"\", \"corner_radius_pct\": 22, \"save_svg_path\": \"\", \"outputs\": [{\"path\": \"app_icon.ico\", \"sizes\": [16,32,48,64,128,256]}, {\"path\": \"icon_192.png\", \"size\": 192}]}. ВАЖНО: генерируй PNG, Android mipmap и Windows .ico ВМЕСТЕ в outputs из одного мастер-холста с фоном (bg_color или bg_gradient_top/bottom), чтобы иконки на всех платформах были идентичны!")
+	if html_preview_mode:
+		lines.append("")
+		lines.append("=== РЕЖИМ ИНТЕРАКТИВНОГО HTML-МАКЕТА (.mwai_preview) ВКЛЮЧЁН ===")
+		lines.append("- Поддерживай в проекте живой интерактивный HTML/CSS/JS прототип в папке .mwai_preview/ (точка входа: .mwai_preview/index.html), отражающий текущий интерфейс, логику и дизайн приложения.")
+		lines.append("- При добавлении или изменении экранов/функций приложения обновляй .mwai_preview/index.html (без внешних CDN, самодостаточно; реальные файлы/иконки проекта доступны по URL /__project/<относительный_путь>).")
+		lines.append("- Папка .mwai_preview/ автоматически добавляется в .gitignore — НЕ добавляй её в коммиты Git! Пользователь открывает её кнопкой «🌐 Демо» в шапке проекта с автоматическим live-reload в браузере.")
+	else:
+		lines.append("- Подсказка: если пользователь попросит сделать интерактивный HTML-макет/демо проекта — создавай его в .mwai_preview/index.html (папка автоматически добавится в .gitignore, а в шапке проекта появится кнопка «🌐 Демо» с live-reload).")
 
 	if not reference_attachments.is_empty():
 		lines.append("\nПрикреплённые пользователем изображения-референсы (доступны для project_inspect_image и base_image в project_generate_icon по имени файла):")
@@ -1175,6 +1245,8 @@ func _tool_write_file(args: Dictionary) -> Dictionary:
 		return {"ok": false, "error": "Не удалось открыть файл на запись: " + rel_p}
 	if rel_p.to_lower().ends_with(".md"):
 		refresh_agents_docs_index()
+	if rel_p == PREVIEW_DIR_NAME or rel_p.begins_with(PREVIEW_DIR_NAME + "/"):
+		ensure_preview_in_gitignore()
 	var line_cnt: int = content.split("\n").size()
 	var action_word: String = "Перезаписан" if existed else "Создан"
 	var diff_info: Dictionary = build_unified_diff(rel_p, prev_content, content.replace("\r\n", "\n"), not existed)
@@ -1236,6 +1308,8 @@ func _tool_edit_file(args: Dictionary) -> Dictionary:
 		return {"ok": false, "error": "Не удалось сохранить изменения в файл: " + rel_p}
 	if rel_p.to_lower().ends_with(".md"):
 		refresh_agents_docs_index()
+	if rel_p == PREVIEW_DIR_NAME or rel_p.begins_with(PREVIEW_DIR_NAME + "/"):
+		ensure_preview_in_gitignore()
 	var diff_info: Dictionary = build_unified_diff(rel_p, orig, updated, false)
 	var diff_stats: String = str(diff_info.get("stats", ""))
 	var summary: String = "Файл %s обновлён (замен: %d, кодировка: %s%s)." % [

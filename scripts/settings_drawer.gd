@@ -22,6 +22,7 @@ signal input_min_lines_changed
 signal code_font_size_changed(new_size: int)
 signal code_word_wrap_changed(enabled: bool)
 signal project_contexts_dir_changed(new_dir: String)
+signal html_preview_mode_changed(enabled: bool)
 signal agent_max_steps_changed(new_limit: int)
 signal auto_compress_settings_changed
 
@@ -1835,6 +1836,26 @@ func build_ui() -> void:
 				perm_hint.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
 				perm_hint.add_theme_color_override("font_color", pal["text_muted"])
 				sec_perm.add_child(perm_hint)
+
+		# ===== 3.5. РЕЖИМ ИНТЕРАКТИВНОГО HTML-МАКЕТА (ДЕМО) =====
+		if project_manager != null:
+			var sec_demo: VBoxContainer = _make_section_card(root_vbox, "🌐 Интерактивный HTML-макет (Демо)")
+			var demo_cb: CheckBox = CheckBox.new()
+			demo_cb.text = "Режим HTML-макета (.mwai_preview с live-reload)"
+			demo_cb.button_pressed = project_manager.html_preview_mode
+			demo_cb.add_theme_font_size_override("font_size", small_f)
+			demo_cb.toggled.connect(func(v: bool):
+				project_manager.set_html_preview_mode(v)
+				html_preview_mode_changed.emit(v)
+			)
+			sec_demo.add_child(demo_cb)
+
+			var demo_hint: Label = Label.new()
+			demo_hint.text = "Агент поддерживает интерактивный HTML/CSS/JS прототип в папке .mwai_preview/ (автоматически добавляется в .gitignore и не попадает в Git). Открывается кнопкой «🌐 Демо» в шапке проекта через встроенный локальный сервер 127.0.0.1 с автообновлением страницы в браузере."
+			demo_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			demo_hint.add_theme_font_size_override("font_size", CommonStyle.caption_font_size())
+			demo_hint.add_theme_color_override("font_color", pal["text_muted"])
+			sec_demo.add_child(demo_hint)
 
 		# ===== 4. СВОРАЧИВАЕМЫЕ ПУТИ: ПАПКИ ПРОЕКТОВ И ВНЕШНИЙ .GIT =====
 		var sec_paths: VBoxContainer = _make_section_card(root_vbox, "📁 Папки проектов и внешний .git")

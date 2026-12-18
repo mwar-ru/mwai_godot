@@ -137,6 +137,7 @@ var image_viewer_modal: ImageViewerModal = null
 var pending_attachments: Array = []
 var _file_picker_dialog: FileDialog = null
 var project_manager: ProjectModeManager = null
+var preview_server: PreviewServer = null
 var git_manager: GitGithubManager = null
 var _last_auto_compress_log_size: int = -1
 var project_picker_modal: ProjectPickerModal = null
@@ -147,6 +148,7 @@ var _project_banner_chrome: PanelContainer = null
 var _project_banner_icon: TextureRect = null
 var _project_banner_title_btn: Button = null
 var _project_banner_badge: Label = null
+var _project_banner_demo_btn: Button = null
 var _project_banner_agents_btn: Button = null
 var _project_banner_switch_btn: Button = null
 var _project_banner_exit_btn: Button = null
@@ -430,6 +432,8 @@ func _finish_startup_async() -> void:
 		settings_drawer.code_word_wrap_changed.connect(_on_code_word_wrap_changed)
 	if settings_drawer.has_signal("project_contexts_dir_changed"):
 		settings_drawer.project_contexts_dir_changed.connect(_on_project_contexts_dir_changed)
+	if settings_drawer.has_signal("html_preview_mode_changed"):
+		settings_drawer.html_preview_mode_changed.connect(_on_html_preview_mode_changed)
 	if settings_drawer.has_signal("agent_max_steps_changed"):
 		settings_drawer.agent_max_steps_changed.connect(_on_agent_max_steps_changed)
 
@@ -491,6 +495,8 @@ func _finish_startup_async() -> void:
 	)
 	mcp_agent.set_slash_manager(slash_manager)
 	project_manager = ProjectModeManager.new()
+	preview_server = PreviewServer.new()
+	add_child(preview_server)
 	git_manager = GitGithubManager.new()
 	project_manager.set_git_manager(git_manager)
 	mcp_agent.set_project_manager(project_manager)
@@ -6146,6 +6152,15 @@ func _setup_project_banner() -> void:
 	btns.add_theme_constant_override("separation", 6)
 	flow.add_child(btns)
 
+	_project_banner_demo_btn = Button.new()
+	_project_banner_demo_btn.text = "🌐 Демо"
+	_project_banner_demo_btn.tooltip_text = "Открыть интерактивный HTML-макет (.mwai_preview/index.html) в браузере"
+	_project_banner_demo_btn.focus_mode = Control.FOCUS_NONE
+	_project_banner_demo_btn.custom_minimum_size = Vector2(0, 28)
+	_project_banner_demo_btn.visible = false
+	_project_banner_demo_btn.pressed.connect(_on_project_demo_btn_pressed)
+	btns.add_child(_project_banner_demo_btn)
+
 	_project_banner_agents_btn = Button.new()
 	_project_banner_agents_btn.text = "⇄ AGENTS.md"
 	_project_banner_agents_btn.tooltip_text = "Слить AGENTS.md проекта со стандартным шаблоном через ИИ (не теряя правила проекта)"
@@ -6530,10 +6545,11 @@ func _style_project_banner() -> void:
 	if _project_banner_badge != null:
 		_project_banner_badge.add_theme_font_size_override("font_size", maxi(10, fs - 1))
 		_project_banner_badge.add_theme_color_override("font_color", green_c)
-	for b in [_project_banner_agents_btn, _project_banner_switch_btn, _project_banner_exit_btn]:
+	var demo_srv_live: bool = preview_server != null and preview_server.is_running() and project_manager != null and preview_server.get_project_dir() == project_manager.active_project_dir
+	for b in [_project_banner_demo_btn, _project_banner_agents_btn, _project_banner_switch_btn, _project_banner_exit_btn]:
 		if b != null:
 			b.add_theme_font_size_override("font_size", maxi(11, fs - 1))
-			CommonStyle.apply_accent_button_style(b, false, 8, 8, 3)
+			CommonStyle.apply_accent_button_style(b, (b == _project_banner_demo_btn and demo_srv_live), 8, 8, 3)
 	if _project_banner_switch_btn != null:
 		IconManager.apply_button_icon(_project_banner_switch_btn, "folder_open", 14, pal["text"])
 	if _project_tree_wrap != null:
@@ -6594,6 +6610,8 @@ func _on_toggle_project_file_tree() -> void:
 	call_deferred("_sync_feed_vscrollbar_values")
 
 func _refresh_project_tree_if_open() -> void:
+	if preview_server != null and preview_server.is_running():
+		preview_server.bump_version()
 	if project_manager != null and project_manager.is_active:
 		project_manager.refresh_agents_docs_index()
 		_refresh_project_agents_banner_state()
@@ -6615,6 +6633,19 @@ func _refresh_project_agents_banner_state() -> void:
 			_project_banner_badge.visible = true
 		else:
 			_project_banner_badge.visible = false
+	if _project_banner_demo_btn != null:
+		var has_demo: bool = project_manager.has_html_preview()
+		var demo_mode_on: bool = project_manager.html_preview_mode
+		_project_banner_demo_btn.visible = has_demo or demo_mode_on
+		if has_demo:
+			var srv_live: bool = preview_server != null and preview_server.is_running() and preview_server.get_project_dir() == project_manager.active_project_dir
+			_project_banner_demo_btn.text = "🌐 Демо ●" if srv_live else "🌐 Демо"
+			_project_banner_demo_btn.tooltip_text = ("Открыть живое HTML-демо в браузере (" + preview_server.get_url() + ", автообновление активно)") if srv_live else "Запустить локальный сервер (.mwai_preview/index.html) и открыть интерактивное демо в браузере"
+			CommonStyle.apply_accent_button_style(_project_banner_demo_btn, srv_live, 8, 8, 3)
+		elif demo_mode_on:
+			_project_banner_demo_btn.text = "🌐 Создать демо"
+			_project_banner_demo_btn.tooltip_text = "Попросить ИИ создать интерактивный HTML-макет текущего проекта в .mwai_preview/index.html (в .gitignore)"
+			CommonStyle.apply_accent_button_style(_project_banner_demo_btn, false, 8, 8, 3)
 	if _project_banner_agents_btn != null:
 		var upd_info: Dictionary = project_manager.needs_agents_md_update() if project_manager.has_method("needs_agents_md_update") else {"needs": false, "reason": ""}
 		var needs_upd: bool = bool(upd_info.get("needs", false))
@@ -6622,6 +6653,34 @@ func _refresh_project_agents_banner_state() -> void:
 		if needs_upd:
 			_project_banner_agents_btn.text = "⇄ Обновить AGENTS.md"
 			_project_banner_agents_btn.tooltip_text = str(upd_info.get("reason", "Объединить AGENTS.md с актуальным шаблоном через ИИ"))
+
+func _on_html_preview_mode_changed(enabled: bool) -> void:
+	_refresh_project_agents_banner_state()
+	show_toast("🌐 Режим HTML-макета (.mwai_preview) включён" if enabled else "🌐 Режим HTML-макета выключен")
+
+func _on_project_demo_btn_pressed() -> void:
+	if project_manager == null or not project_manager.is_active:
+		return
+	if project_manager.has_html_preview():
+		if preview_server == null:
+			preview_server = PreviewServer.new()
+			add_child(preview_server)
+		var srv_res: Dictionary = preview_server.start_for_project(project_manager.active_project_dir, ProjectModeManager.PREVIEW_DIR_NAME)
+		if bool(srv_res.get("ok", false)):
+			var demo_url: String = str(srv_res.get("url", ""))
+			OS.shell_open(demo_url)
+			_refresh_project_agents_banner_state()
+			show_toast("🌐 HTML-демо открыто: %s (live-reload)" % demo_url)
+		else:
+			show_toast("❌ " + str(srv_res.get("error", "Не удалось запустить локальный сервер предпросмотра")))
+		return
+	if is_generating:
+		show_toast("Дождитесь завершения текущего ответа")
+		return
+	if story.current_mode != "chat":
+		set_mode("chat")
+	project_manager.ensure_preview_in_gitignore()
+	_launch_chat_request(project_manager.build_html_preview_create_prompt(), false, false, "", [])
 
 func _rebuild_project_file_tree() -> void:
 	if _project_tree == null or project_manager == null or not project_manager.is_active:
@@ -6822,25 +6881,7 @@ func _update_project_banner() -> void:
 		_project_banner_title_btn.tooltip_text = "Рабочая папка: " + p_dir + "\nНажмите, чтобы раскрыть или скрыть дерево файлов проекта."
 	if _project_tree_wrap != null:
 		_project_tree_wrap.visible = _project_tree_expanded
-	if _project_banner_badge != null:
-		var docs_n: int = project_manager.loaded_agents_files.size()
-		if docs_n == 1:
-			_project_banner_badge.text = "· 📄 AGENTS.md"
-			_project_banner_badge.tooltip_text = "Загруженная инструкция проекта: " + str(project_manager.loaded_agents_files[0])
-			_project_banner_badge.visible = true
-		elif docs_n > 1:
-			_project_banner_badge.text = "· 📄 AGENTS.md +%d док." % (docs_n - 1)
-			_project_banner_badge.tooltip_text = "Загруженные инструкции (%d шт.): %s" % [docs_n, ", ".join(project_manager.loaded_agents_files)]
-			_project_banner_badge.visible = true
-		else:
-			_project_banner_badge.visible = false
-	if _project_banner_agents_btn != null:
-		var upd_info: Dictionary = project_manager.needs_agents_md_update() if project_manager.has_method("needs_agents_md_update") else {"needs": false, "reason": ""}
-		var needs_upd: bool = bool(upd_info.get("needs", false))
-		_project_banner_agents_btn.visible = needs_upd
-		if needs_upd:
-			_project_banner_agents_btn.text = "⇄ Обновить AGENTS.md"
-			_project_banner_agents_btn.tooltip_text = str(upd_info.get("reason", "Объединить AGENTS.md с актуальным шаблоном через ИИ"))
+	_refresh_project_agents_banner_state()
 	_style_project_banner()
 	if _project_tree_expanded:
 		_update_project_tree_adaptive_height()
@@ -7218,7 +7259,11 @@ func _enter_project_mode(dir_path: String, silent: bool = false) -> void:
 		}
 		_flush_auto_save()
 
+	if preview_server != null and preview_server.is_running():
+		preview_server.stop_server()
 	var act_res: Dictionary = project_manager.activate_project(target_norm)
+	if bool(act_res.get("ok", false)) and project_manager.html_preview_mode:
+		project_manager.ensure_preview_in_gitignore()
 	if not bool(act_res.get("ok", false)):
 		show_toast("❌ " + str(act_res.get("error", "Не удалось открыть папку проекта")))
 		return
@@ -7258,6 +7303,8 @@ func _exit_project_mode() -> void:
 	if is_generating:
 		show_toast("Дождитесь завершения текущего ответа")
 		return
+	if preview_server != null and preview_server.is_running():
+		preview_server.stop_server()
 	project_manager.save_project_context(story.chat_story_log, story.chat_tokens, story.chat_context_tokens)
 	project_manager.deactivate_project()
 	if mcp_agent != null and (mcp_agent.is_paused() or mcp_agent.is_active()):
