@@ -2,15 +2,37 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.8.8]
+### Fixed & Improved
+- **Host & Client Parity: Device Badges, Synced Queue & Queue Actions** (`scripts/mcp_agent_controller.gd`, `scripts/narrative_manager.gd`, `scripts/main.gd`):
+  - Fixed `McpAgentController` wiping `sender_device` on its second `begin_live_stream()` call; added `_cur_step_sender_device` across queued/step/final agent turns and rendered the `📱 <device>` badge on live, queued, step, and final user cards on both host and client.
+  - Exported full queue metadata (`id`, `mode`, `target_kind`, `text`, `timestamp`, `no_context`, `temp_context`, `sender_device`) and `q_sig` in `_build_remote_host_snapshot()`, rendered synced queue cards on remote clients via `_remote_queue_items`, stopped client sends during active generation from clobbering the live card, and forwarded `remove_queue_item` / `interrupt_queue_item` actions to the host.
+- **Real-Time Tool Call Visibility (Host & Client)** (`scripts/mcp_agent_controller.gd`, `scripts/main.gd`):
+  - Tracked `_active_running_trace` inside `_sync_live_traces()` and included it in `peek_live_snapshot()`, replaced `live_tr.size()` with a status-aware `_compute_traces_sig()` hash in `rev_s` and on the client so `running -> OK/ERR` transitions push immediately, and yielded one `process_frame` before synchronous `project_manager.execute_tool()` calls so the running tool card renders immediately on the host.
+- **Remote Client Thinking Toggle, Auto-Scroll, Typewriter Streaming & Per-Step Cards** (`scripts/mcp_agent_controller.gd`, `scripts/main.gd`):
+  - Revealed `live_thinking_toggle_btn` during remote streaming whenever `live_thinking` is non-empty and persisted expanded finished thinking cards across `log_rev` rebuilds.
+  - Replaced poll-time distance checks with user-scroll-aware `_remote_client_follow_bottom` so bottom auto-scroll stays active when new content arrives.
+  - Fed polled `live_text` into the smooth typewriter reveal loop (with a client-tuned rate curve) instead of replacing card text in chunky jumps.
+  - Exported current-step-only `live_traces` and `live_step_idx` so clients split multi-step agent turns into separate cards matching the host.
+- **Web Search & Online Fetch Hardening** (`scripts/web_search_manager.gd`):
+  - Deduplicated HTTP headers case-insensitively in `_http_request_raw()` (eliminating duplicate `User-Agent`/`Accept` headers that caused HTTP 400/422 errors), bumped `USER_AGENT` to `0.8.8`, and applied `BROWSER_UA` on HTML search/fetch endpoints.
+  - Added `_sanitize_url()` (quotes/backticks/spaces/auto-`https://`), `_sanitize_search_query()`, numeric/typographic HTML entity decoding (`&#NNN;`, `&#xHHH;`, smart quotes, ellipses), HTML comment/embedded tag stripping, and `172.16.0.0/12`/`[::1]` safety checks.
+  - Fixed `_extract_dev_tags()` with word-boundary matching, kept StackExchange `tagged` `;` separators unencoded, sanitized GitHub Issues qualifiers, validated SearXNG URL schemes, captured response `content-type` to skip binary downloads and preserve JSON/Markdown/plain text, and returned actionable hints on HTTP 401/403/404/429.
+- **Ultra-Short Reasoning Loop Detector & Present-Tense Intent Continuation** (`scripts/main.gd`, `scripts/mcp_agent_controller.gd`):
+  - Lowered `_detect_reasoning_loop()` minimum length to `56` and check cadence to `40`, added Rule 3a for ultra-short hesitation/action-chatter oscillation (`>= 8` lines such as `Пишу./Финал./Действую./OK./Хорошо.`), and lowered Rule 3b threshold to `14`.
+  - Added Russian and English present-continuous intent prefixes and markers (such as `"читаю"`, `"смотрю"`, `"проверяю"`, `"reading "`, `"checking "`) to `_looks_like_unexecuted_intent()` so the auto-continue nudge catches mid-task stalls with zero tool calls.
+- **Mobile Overflow, PC Feed Clipping & Device Back on Image Preview** (`scripts/ui/remote_connect_modal.gd`, `scripts/narrative_manager.gd`, `scripts/ui/image_viewer_modal.gd`, `scripts/main.gd`):
+  - Converted rigid `HBoxContainer` rows/tabs/actions in `RemoteConnectModal` to responsive `HFlowContainer`, enabled autowrap/clip on checkboxes and labels, clipped sub-cards, removed rigid button widths, and connected viewport `size_changed` to `resize_modal()`.
+  - Fixed `hdr_rtl` inheriting `SIZE_EXPAND_FILL` with `AUTOWRAP_OFF` inside `HFlowContainer`, enabled `clip_contents` and right margin on message/queued/code/trace/thinking/mode-box panels, and added a throttled deferred width-refit guard inside `_on_messages_list_sorted()`.
+  - Handled `KEY_BACK`, `physical_keycode == KEY_BACK`, `ui_cancel`, and `MOUSE_BUTTON_XBUTTON1` in `ImageViewerModal`, checked `is_open or visible` consistently across handlers, and released GUI focus on open.
+
 ## [0.8.7]
 ### Fixed & Improved
-- **Instant Client Message Visibility** (`scripts/main.gd`):
-  - Exported `live_user_text` and `live_sender_device` in `_build_remote_host_snapshot()`, rendered an immediate optimistic user bubble on client send, and synced host `live_user_text` onto the live card while generating instead of waiting until the final reply.
-- **Reduced Remote Host/Client Lag** (`scripts/remote_host_manager.gd`, `scripts/main.gd`):
-  - Added separate `log_rev` query parameter and delta check so `chat_log` (36 deep-duplicated entries) is only serialized and sent when history actually changes, not on every live token tick.
-  - Cached host `project_tree_rev` disk scanning for 5 seconds per project directory and gated client `update_smartbar_ui()` behind a state signature.
+- **Instant Client Message Visibility & Reduced Lag** (`scripts/remote_host_manager.gd`, `scripts/main.gd`):
+  - Exported `live_user_text` and `live_sender_device` in `_build_remote_host_snapshot()`, rendered an immediate optimistic user bubble on client send, and synced host `live_user_text` onto the live card while generating.
+  - Added separate `log_rev` delta caching so `chat_log` is only serialized/sent on real history changes, cached host `project_tree_rev` scans for 5 seconds, and gated client `update_smartbar_ui()` updates.
 - **Independent Per-Device Scrolling** (`scripts/narrative_manager.gd`, `scripts/main.gd`):
-  - Added `_keep_scroll_for_next_live_card` so a device scrolled up reading history stays locked in place even when another device submits a new message with non-empty `live_user_text`.
+  - Added `_keep_scroll_for_next_live_card` so a device scrolled up reading history stays pinned even when another device submits a new message.
 
 ## [0.8.6]
 ### Added & Improved

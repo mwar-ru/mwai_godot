@@ -950,6 +950,7 @@ static func _create_code_block_panel(code_text: String, lang: String, font_size:
 	var dark: bool = ThemeManager.is_dark()
 	var panel: PanelContainer = PanelContainer.new()
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.clip_contents = true
 	var sb: StyleBoxFlat = StyleBoxFlat.new()
 	sb.bg_color = Color("#0b1020") if dark else Color("#f1f5f9")
 	sb.border_color = pal["border"]
@@ -1154,6 +1155,7 @@ static func _get_or_create_mode_box(ui: Dictionary, mode: String) -> VBoxContain
 	var box: VBoxContainer = VBoxContainer.new()
 	box.name = "ModeCards_" + mode
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.clip_contents = true
 	box.add_theme_constant_override("separation", list.get_theme_constant("separation"))
 	list.add_child(box)
 	boxes[mode] = box
@@ -1423,6 +1425,14 @@ static func _on_messages_list_sorted(ui: Dictionary) -> void:
 	if sc == null or not is_instance_valid(sc) or list == null or not is_instance_valid(list):
 		return
 	var now_ms: int = Time.get_ticks_msec()
+	if sc.size.x > 64.0 and now_ms >= int(ui.get("_next_width_refit_ms", 0)):
+		var vb_wf: VScrollBar = sc.get_v_scroll_bar()
+		var avail_wf: float = sc.size.x - (vb_wf.size.x if (vb_wf != null and vb_wf.visible) else 0.0)
+		if list.size.x > avail_wf + 2.0:
+			ui["_next_width_refit_ms"] = now_ms + 180
+			list.custom_minimum_size.x = 0.0
+			list.call_deferred("queue_sort")
+			sc.call_deferred("queue_sort")
 	# 1) Фиксация позиции чтения при повороте экрана / смене ориентации (0 скачков)
 	if ui.has("_rotation_anchor") and ui["_rotation_anchor"] is Dictionary:
 		var rot_lk: Dictionary = ui["_rotation_anchor"] as Dictionary
@@ -1476,6 +1486,7 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 		var u_in_tmp: bool = bool(e.get("user_temp_context", false))
 		var user_panel: PanelContainer = PanelContainer.new()
 		user_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		user_panel.clip_contents = true
 		var u_sb: StyleBoxFlat = _make_message_card_style(true)
 		if current_mode == "chat" and u_in_tmp:
 			var tmp_c_u: Color = Color("#f59e0b") if ThemeManager.is_dark() else Color("#d97706")
@@ -1509,6 +1520,8 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			u_det_btn.text = "▶ Показать переданный контекст продолжения"
 			u_det_btn.flat = true
 			u_det_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			u_det_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			u_det_btn.clip_text = true
 			u_det_btn.focus_mode = Control.FOCUS_NONE
 			u_det_btn.add_theme_color_override("font_color", accent_col)
 			u_det_btn.add_theme_font_size_override("font_size", maxi(12, current_font_size - 2))
@@ -1543,6 +1556,8 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			u_tok_lbl.add_theme_color_override("font_color", muted_col)
 			u_tok_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.82))))
 			u_tok_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			u_tok_lbl.clip_text = true
+			u_tok_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 			u_tok_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 			u_actions.add_child(u_tok_lbl)
 		else:
@@ -1582,6 +1597,7 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 		user_panel.add_child(u_vbox)
 		user_wrap = MarginContainer.new()
 		user_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		user_wrap.clip_contents = true
 		user_wrap.add_theme_constant_override("margin_left", 18)
 		user_wrap.add_theme_constant_override("margin_right", 0)
 		user_wrap.add_child(user_panel)
@@ -1594,6 +1610,7 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 		var is_summary_card: bool = bool(e.get("is_summary", false))
 		var asst_panel: PanelContainer = PanelContainer.new()
 		asst_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		asst_panel.clip_contents = true
 		var a_sb: StyleBoxFlat = _make_message_card_style(false)
 		if is_summary_card:
 			a_sb.border_color = Color(accent_col.r, accent_col.g, accent_col.b, 0.55)
@@ -1627,6 +1644,7 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			var hdr_bb: String = "[color=#%s][b]🗜️ Сжатый контекст[/b][/color]" % accent_col.to_html(false) if is_summary_card else ChatStyle.format_assistant_header(current_font_size).strip_edges()
 			var hdr_rtl: RichTextLabel = _make_rich_label(hdr_bb, current_font_size)
 			hdr_rtl.autowrap_mode = TextServer.AUTOWRAP_OFF
+			hdr_rtl.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 			hdr_row.add_child(hdr_rtl)
 			entry_ref["asst_panel"] = asst_panel
 			var a_ctx_b: Button = _create_context_status_button(a_in_ctx, current_font_size, idx_box, false, on_toggle_context)
@@ -1794,6 +1812,8 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 
 		if thinking_str != "" and bool(e.get("thinking_expanded", false)):
 			var th_panel: PanelContainer = PanelContainer.new()
+			th_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			th_panel.clip_contents = true
 			var th_sb: StyleBoxFlat = _make_message_card_style(true)
 			th_panel.add_theme_stylebox_override("panel", th_sb)
 			var th_vbox: VBoxContainer = VBoxContainer.new()
@@ -1868,6 +1888,7 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 		asst_panel.add_child(a_vbox)
 		asst_wrap = MarginContainer.new()
 		asst_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		asst_wrap.clip_contents = true
 		asst_wrap.add_theme_constant_override("margin_left", 0)
 		asst_wrap.add_theme_constant_override("margin_right", 6)
 		asst_wrap.add_child(asst_panel)
@@ -2570,6 +2591,7 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 
 	var panel: PanelContainer = PanelContainer.new()
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.clip_contents = true
 	var sb: StyleBoxFlat = StyleBoxFlat.new()
 	var err_c: Color = Color("#f87171") if dark else Color("#dc2626")
 	var ok_c: Color = Color("#34d399") if dark else Color("#15803d")
@@ -2942,6 +2964,7 @@ static func _create_live_code_panel(lang: String, font_size: int) -> Dictionary:
 	var dark: bool = ThemeManager.is_dark()
 	var panel: PanelContainer = PanelContainer.new()
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.clip_contents = true
 	var sb: StyleBoxFlat = StyleBoxFlat.new()
 	sb.bg_color = Color("#0b1020") if dark else Color("#f1f5f9")
 	sb.border_color = pal["border"]
@@ -3167,7 +3190,7 @@ static func clear_live_stream_card(ui: Dictionary) -> void:
 	ui.erase("_live_stream_last_raw")
 	ui.erase("_live_stream_state")
 
-static func begin_live_stream_card(ui: Dictionary, user_text: String, status_text: String, current_mode: String, current_font_size: int, visible_mode: String = "", user_attachments: Array = []) -> void:
+static func begin_live_stream_card(ui: Dictionary, user_text: String, status_text: String, current_mode: String, current_font_size: int, visible_mode: String = "", user_attachments: Array = [], sender_device: String = "") -> void:
 	ui.erase("_prepend_lock")
 	clear_live_stream_card(ui)
 	if not ui.has("messages_list"):
@@ -3195,11 +3218,21 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 			u_box_live.add_child(_make_rich_label("[color=%s][b]Вы:[/b][/color]" % ("#38bdf8" if ThemeManager.is_dark() else "#1d4ed8"), current_font_size))
 		if not user_attachments.is_empty():
 			u_box_live.add_child(_create_attachments_flow(user_attachments, current_font_size, false))
+		var s_dev_clean: String = sender_device.strip_edges()
+		if s_dev_clean != "":
+			var u_dev_live: Label = Label.new()
+			u_dev_live.text = "📱 " + s_dev_clean
+			u_dev_live.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+			u_dev_live.add_theme_color_override("font_color", pal["accent"])
+			u_dev_live.add_theme_font_size_override("font_size", maxi(12, int(roundf(float(current_font_size) * 0.80))))
+			u_box_live.add_child(u_dev_live)
+		u_panel.clip_contents = true
 		u_panel.add_child(u_box_live)
 		user_wrap = MarginContainer.new()
 		user_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		user_wrap.clip_contents = true
 		user_wrap.add_theme_constant_override("margin_left", 18)
-		user_wrap.add_theme_constant_override("margin_right", 0)
+		user_wrap.add_theme_constant_override("margin_right", 6)
 		user_wrap.visible = show_now
 		user_wrap.add_child(u_panel)
 		list.add_child(user_wrap)
@@ -3208,6 +3241,7 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 
 	var asst_panel: PanelContainer = PanelContainer.new()
 	asst_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	asst_panel.clip_contents = true
 	var a_sb: StyleBoxFlat = _make_message_card_style(false)
 	a_sb.border_color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.50)
 	asst_panel.add_theme_stylebox_override("panel", a_sb)
@@ -3255,8 +3289,9 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 
 	var asst_wrap: MarginContainer = MarginContainer.new()
 	asst_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	asst_wrap.clip_contents = true
 	asst_wrap.add_theme_constant_override("margin_left", 0)
-	asst_wrap.add_theme_constant_override("margin_right", 0)
+	asst_wrap.add_theme_constant_override("margin_right", 6)
 	asst_wrap.visible = show_now
 	asst_wrap.add_child(asst_panel)
 	list.add_child(asst_wrap)
@@ -3366,6 +3401,7 @@ static func render_queued_placeholders(
 		# 1. Запланированный запрос пользователя
 		var u_panel: PanelContainer = PanelContainer.new()
 		u_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		u_panel.clip_contents = true
 		var u_sb: StyleBoxFlat = _make_message_card_style(true)
 		u_sb.bg_color = Color(u_sb.bg_color.r, u_sb.bg_color.g, u_sb.bg_color.b, 0.78)
 		u_sb.border_color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.42)
@@ -3378,6 +3414,9 @@ static func render_queued_placeholders(
 		var u_hdr: HBoxContainer = HBoxContainer.new()
 		u_hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var u_tag_parts: PackedStringArray = PackedStringArray(["⏳ В очереди #%d" % g_pos])
+		var item_sdev: String = str(item.get("sender_device", "")).strip_edges()
+		if item_sdev != "":
+			u_tag_parts.append("📱 " + item_sdev)
 		if item_no_ctx:
 			u_tag_parts.append("🧹 без контекста")
 		elif item_tmp_ctx:
@@ -3403,14 +3442,16 @@ static func render_queued_placeholders(
 
 		var u_wrap: MarginContainer = MarginContainer.new()
 		u_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		u_wrap.clip_contents = true
 		u_wrap.add_theme_constant_override("margin_left", 18)
-		u_wrap.add_theme_constant_override("margin_right", 0)
+		u_wrap.add_theme_constant_override("margin_right", 6)
 		u_wrap.add_child(u_panel)
 		q_box.add_child(u_wrap)
 
 		# 2. Плейсхолдер ответа ИИ / Мастера с кнопками «⚡ Вклиниться» и «✕ Убрать»
 		var a_panel: PanelContainer = PanelContainer.new()
 		a_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		a_panel.clip_contents = true
 		var a_sb: StyleBoxFlat = _make_message_card_style(false)
 		a_sb.bg_color = Color(pal["bg_subtle"].r, pal["bg_subtle"].g, pal["bg_subtle"].b, 0.72 if dark else 0.88)
 		a_sb.border_color = Color(pal["border"].r, pal["border"].g, pal["border"].b, 0.85)
@@ -3496,8 +3537,9 @@ static func render_queued_placeholders(
 
 		var a_wrap: MarginContainer = MarginContainer.new()
 		a_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		a_wrap.clip_contents = true
 		a_wrap.add_theme_constant_override("margin_left", 0)
-		a_wrap.add_theme_constant_override("margin_right", 0)
+		a_wrap.add_theme_constant_override("margin_right", 6)
 		a_wrap.add_child(a_panel)
 		q_box.add_child(a_wrap)
 

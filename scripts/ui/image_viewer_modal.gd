@@ -210,6 +210,9 @@ func open_preview(preview_data: Dictionary) -> void:
 	apply_theme()
 	visible = true
 	is_open = true
+	var vp_f: Viewport = get_viewport()
+	if vp_f != null:
+		vp_f.gui_release_focus()
 	_rel_zoom = 1.0
 	_pan_offset = Vector2.ZERO
 	_layout_overlay()
@@ -317,9 +320,9 @@ func _update_image_transform() -> void:
 		_btn_zoom_pct.text = "%d%%" % pct
 
 func handle_shortcut_key(ke: InputEventKey) -> bool:
-	if not is_open or not ke.pressed:
+	if (not is_open and not visible) or not ke.pressed:
 		return false
-	if ke.keycode == KEY_ESCAPE:
+	if ke.keycode == KEY_ESCAPE or ke.keycode == KEY_BACK or ke.physical_keycode == KEY_BACK or ke.is_action("ui_cancel"):
 		close()
 		return true
 	if ke.ctrl_pressed or ke.meta_pressed:
@@ -445,7 +448,7 @@ func _update_pinch_from_touches() -> void:
 	set_zoom_at(_rel_zoom * factor, cur_mid)
 
 func close() -> void:
-	if not is_open:
+	if not is_open and not visible:
 		return
 	is_open = false
 	visible = false

@@ -93,8 +93,26 @@ func _ensure_ui() -> void:
 	_content.add_theme_constant_override("separation", 10)
 	_scroll.add_child(_content)
 
+var _resize_connected: bool = false
+
+func _ready() -> void:
+	_connect_resize()
+
+func _connect_resize() -> void:
+	if _resize_connected:
+		return
+	var vp: Viewport = get_viewport()
+	if vp != null and not vp.size_changed.is_connected(_on_viewport_resized):
+		vp.size_changed.connect(_on_viewport_resized)
+		_resize_connected = true
+
+func _on_viewport_resized() -> void:
+	if visible:
+		resize_modal()
+
 func open_modal(initial_tab: String = "") -> void:
 	_ensure_ui()
+	_connect_resize()
 	if initial_tab != "":
 		_tab = initial_tab
 	_status_msg = ""
@@ -115,9 +133,10 @@ func resize_modal() -> void:
 	if _card == null or not is_instance_valid(_card):
 		return
 	var vp: Vector2 = get_viewport_rect().size
-	var w: float = minf(vp.x - 20.0, 580.0)
-	var h: float = minf(vp.y - 36.0, 680.0)
-	_card.position = Vector2(maxf(10.0, floorf((vp.x - w) * 0.5)), maxf(14.0, floorf((vp.y - h) * 0.5)))
+	var w: float = minf(maxf(200.0, vp.x - 16.0), 580.0)
+	var h: float = minf(maxf(200.0, vp.y - 28.0), 680.0)
+	_card.custom_minimum_size = Vector2.ZERO
+	_card.position = Vector2(maxf(8.0, floorf((vp.x - w) * 0.5)), maxf(12.0, floorf((vp.y - h) * 0.5)))
 	_card.size = Vector2(w, h)
 
 func _style_input(le: LineEdit) -> void:
@@ -133,6 +152,7 @@ func _make_card(title: String) -> VBoxContainer:
 	var pal: Dictionary = ThemeManager.get_palette()
 	var pc: PanelContainer = PanelContainer.new()
 	pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pc.clip_contents = true
 	pc.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 10, 12, 10))
 	_content.add_child(pc)
 	var vb: VBoxContainer = VBoxContainer.new()
@@ -142,6 +162,8 @@ func _make_card(title: String) -> VBoxContainer:
 	if title != "":
 		var l: Label = Label.new()
 		l.text = title
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		l.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(0, 14))
 		l.add_theme_color_override("font_color", pal["text"])
 		vb.add_child(l)
@@ -162,9 +184,12 @@ func _rebuild() -> void:
 
 	var hdr: HBoxContainer = HBoxContainer.new()
 	hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr.add_theme_constant_override("separation", 8)
 	var t_lbl: Label = Label.new()
-	t_lbl.text = "🌐 Удалённый доступ (LAN / Tailscale)"
+	t_lbl.text = "🌐 Удалённый доступ"
+	t_lbl.tooltip_text = "Удалённый доступ (LAN / Tailscale)"
 	t_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	t_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	t_lbl.add_theme_font_size_override("font_size", CommonStyle.heading_font_size())
 	t_lbl.add_theme_color_override("font_color", pal["text"])
 	hdr.add_child(t_lbl)
@@ -176,13 +201,15 @@ func _rebuild() -> void:
 	_content.add_child(hdr)
 
 	# Switcher tabs
-	var tabs: HBoxContainer = HBoxContainer.new()
+	var tabs: HFlowContainer = HFlowContainer.new()
 	tabs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	tabs.add_theme_constant_override("separation", 8)
+	tabs.add_theme_constant_override("h_separation", 8)
+	tabs.add_theme_constant_override("v_separation", 6)
 	var btn_cli: Button = Button.new()
-	btn_cli.text = "📱 Подключиться к устройству"
+	btn_cli.text = "📱 Подключение"
 	btn_cli.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn_cli.custom_minimum_size = Vector2(0, 36)
+	btn_cli.custom_minimum_size = Vector2(128, 36)
+	btn_cli.clip_text = true
 	CommonStyle.apply_accent_button_style(btn_cli, _tab == "client", 8, 10, 4)
 	btn_cli.pressed.connect(func(): _tab = "client"; _rebuild())
 	tabs.add_child(btn_cli)
@@ -191,7 +218,8 @@ func _rebuild() -> void:
 	var btn_host: Button = Button.new()
 	btn_host.text = "%s Режим сервера" % srv_dot
 	btn_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn_host.custom_minimum_size = Vector2(0, 36)
+	btn_host.custom_minimum_size = Vector2(128, 36)
+	btn_host.clip_text = true
 	CommonStyle.apply_accent_button_style(btn_host, _tab == "host", 8, 10, 4)
 	btn_host.pressed.connect(func(): _tab = "host"; _rebuild())
 	tabs.add_child(btn_host)
@@ -200,6 +228,7 @@ func _rebuild() -> void:
 	if _status_msg != "":
 		var st_l: Label = Label.new()
 		st_l.text = _status_msg
+		st_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		st_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		st_l.add_theme_font_size_override("font_size", small_f)
 		st_l.add_theme_color_override("font_color", err_col if _status_is_err else ok_col)
@@ -226,6 +255,8 @@ func _build_host_tab(pal: Dictionary, small_f: int, ok_col: Color) -> void:
 
 	_host_en_cb = CheckBox.new()
 	_host_en_cb.text = "Включить режим сервера (сохранять между запусками)"
+	_host_en_cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_host_en_cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_host_en_cb.button_pressed = remote_manager.server_enabled
 	_host_en_cb.add_theme_font_size_override("font_size", small_f)
 	_host_en_cb.add_theme_color_override("font_color", pal["text"])
@@ -233,6 +264,8 @@ func _build_host_tab(pal: Dictionary, small_f: int, ok_col: Color) -> void:
 
 	var nl: Label = Label.new()
 	nl.text = "Имя устройства (показывается клиентам):"
+	nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	nl.add_theme_font_size_override("font_size", small_f)
 	nl.add_theme_color_override("font_color", pal["text_muted"])
 	vb.add_child(nl)
@@ -244,6 +277,8 @@ func _build_host_tab(pal: Dictionary, small_f: int, ok_col: Color) -> void:
 
 	var pl: Label = Label.new()
 	pl.text = "Пароль подключения:"
+	pl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	pl.add_theme_font_size_override("font_size", small_f)
 	pl.add_theme_color_override("font_color", pal["text_muted"])
 	vb.add_child(pl)
@@ -254,33 +289,42 @@ func _build_host_tab(pal: Dictionary, small_f: int, ok_col: Color) -> void:
 	_style_input(_host_pwd_le)
 	vb.add_child(_host_pwd_le)
 
-	var pr_row: HBoxContainer = HBoxContainer.new()
-	pr_row.add_theme_constant_override("separation", 8)
+	var pr_row: HFlowContainer = HFlowContainer.new()
+	pr_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pr_row.add_theme_constant_override("h_separation", 8)
+	pr_row.add_theme_constant_override("v_separation", 4)
 	var pr_lbl: Label = Label.new()
 	pr_lbl.text = "Порт (TCP):"
+	pr_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	pr_lbl.add_theme_font_size_override("font_size", small_f)
 	pr_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	pr_row.add_child(pr_lbl)
 	_host_port_le = LineEdit.new()
 	_host_port_le.text = str(remote_manager.server_port)
-	_host_port_le.custom_minimum_size = Vector2(110, 34)
 	_style_input(_host_port_le)
+	_host_port_le.size_flags_horizontal = Control.SIZE_FILL
+	_host_port_le.custom_minimum_size = Vector2(92, 34)
 	pr_row.add_child(_host_port_le)
 	vb.add_child(pr_row)
 
 	_host_req_pwd_cb = CheckBox.new()
 	_host_req_pwd_cb.text = "🔒 Запрашивать пароль при каждом подключении"
+	_host_req_pwd_cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_host_req_pwd_cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_host_req_pwd_cb.button_pressed = remote_manager.require_password_every_time
 	_host_req_pwd_cb.add_theme_font_size_override("font_size", small_f)
 	_host_req_pwd_cb.add_theme_color_override("font_color", pal["text"])
 	vb.add_child(_host_req_pwd_cb)
 
-	var act_row: HBoxContainer = HBoxContainer.new()
-	act_row.add_theme_constant_override("separation", 8)
+	var act_row: HFlowContainer = HFlowContainer.new()
+	act_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	act_row.add_theme_constant_override("h_separation", 8)
+	act_row.add_theme_constant_override("v_separation", 6)
 	var save_b: Button = Button.new()
 	save_b.text = "💾 Сохранить и применить"
 	save_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	save_b.custom_minimum_size = Vector2(0, 38)
+	save_b.custom_minimum_size = Vector2(160, 38)
+	save_b.clip_text = true
 	CommonStyle.apply_accent_button_style(save_b, true, 8, 12, 4)
 	save_b.pressed.connect(func():
 		var res: Dictionary = remote_manager.configure_and_apply_server(
@@ -302,7 +346,9 @@ func _build_host_tab(pal: Dictionary, small_f: int, ok_col: Color) -> void:
 
 	var rev_b: Button = Button.new()
 	rev_b.text = "🔑 Сбросить токены"
-	rev_b.custom_minimum_size = Vector2(0, 38)
+	rev_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rev_b.custom_minimum_size = Vector2(140, 38)
+	rev_b.clip_text = true
 	CommonStyle.apply_accent_button_style(rev_b, false, 8, 10, 4)
 	rev_b.pressed.connect(func():
 		remote_manager.revoke_all_trusted_tokens()
@@ -318,19 +364,24 @@ func _build_host_tab(pal: Dictionary, small_f: int, ok_col: Color) -> void:
 	if not ips.is_empty():
 		var ip_vb: VBoxContainer = _make_card("📡 Адреса этого устройства (LAN / Tailscale)")
 		for ip in ips:
-			var r: HBoxContainer = HBoxContainer.new()
+			var r: HFlowContainer = HFlowContainer.new()
+			r.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			r.add_theme_constant_override("h_separation", 8)
+			r.add_theme_constant_override("v_separation", 4)
 			var addr_s: String = "%s:%d" % [ip, remote_manager.server_port]
 			var tag: String = " (Tailscale)" if ip.begins_with("100.") else " (LAN)"
 			var il: Label = Label.new()
 			il.text = addr_s + tag
 			il.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			il.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			il.custom_minimum_size = Vector2(140, 0)
 			il.add_theme_font_size_override("font_size", small_f)
 			il.add_theme_color_override("font_color", pal["text"])
 			r.add_child(il)
 			var cb: Button = Button.new()
 			cb.text = "Копировать"
-			cb.custom_minimum_size = Vector2(96, 30)
-			CommonStyle.apply_accent_button_style(cb, false, 7, 8, 2)
+			cb.custom_minimum_size = Vector2(0, 30)
+			CommonStyle.apply_accent_button_style(cb, false, 7, 10, 2)
 			var copy_ip: String = ip
 			cb.pressed.connect(func():
 				DisplayServer.clipboard_set(copy_ip)
@@ -346,13 +397,16 @@ func _build_client_tab(pal: Dictionary, small_f: int, ok_col: Color) -> void:
 		var act_vb: VBoxContainer = _make_card("🟢 Активное подключение")
 		var al: Label = Label.new()
 		al.text = "Подключено к: %s (%s:%d)\nЛокальная сессия на этом устройстве сохранена отдельно и не изменяется." % [remote_manager.client_device_name, remote_manager.client_host, remote_manager.client_port]
+		al.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		al.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		al.add_theme_font_size_override("font_size", small_f)
 		al.add_theme_color_override("font_color", ok_col)
 		act_vb.add_child(al)
 		var dc_b: Button = Button.new()
 		dc_b.text = "🔌 Отключиться от сервера"
+		dc_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		dc_b.custom_minimum_size = Vector2(0, 36)
+		dc_b.clip_text = true
 		CommonStyle.apply_accent_button_style(dc_b, false, 8, 12, 4)
 		dc_b.pressed.connect(func():
 			remote_manager.disconnect_client("Отключено пользователем")
@@ -372,19 +426,24 @@ func _build_client_tab(pal: Dictionary, small_f: int, ok_col: Color) -> void:
 			var d_host: String = str(dev.get("host", ""))
 			var d_port: int = int(dev.get("port", RemoteHostManager.DEFAULT_PORT))
 			var d_tok: String = str(dev.get("token", ""))
-			var row: HBoxContainer = HBoxContainer.new()
-			row.add_theme_constant_override("separation", 6)
+			var row: HFlowContainer = HFlowContainer.new()
+			row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			row.add_theme_constant_override("h_separation", 6)
+			row.add_theme_constant_override("v_separation", 4)
 			var lbl: Label = Label.new()
 			lbl.text = "%s (%s:%d)%s" % [d_name, d_host, d_port, " · авто-вход" if d_tok != "" else " · по паролю"]
 			lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			lbl.custom_minimum_size = Vector2(140, 0)
 			lbl.add_theme_font_size_override("font_size", small_f)
 			lbl.add_theme_color_override("font_color", pal["text"])
 			row.add_child(lbl)
+			var btns_hb: HBoxContainer = HBoxContainer.new()
+			btns_hb.add_theme_constant_override("separation", 6)
 			var conn_b: Button = Button.new()
 			conn_b.text = "Подключить"
-			conn_b.custom_minimum_size = Vector2(106, 32)
-			CommonStyle.apply_accent_button_style(conn_b, true, 7, 8, 2)
+			conn_b.custom_minimum_size = Vector2(0, 32)
+			CommonStyle.apply_accent_button_style(conn_b, true, 7, 10, 2)
 			conn_b.pressed.connect(func():
 				if d_tok != "":
 					_status_msg = "⏳ Подключаюсь к %s..." % d_name
@@ -397,7 +456,7 @@ func _build_client_tab(pal: Dictionary, small_f: int, ok_col: Color) -> void:
 					_status_is_err = false
 					_rebuild()
 			)
-			row.add_child(conn_b)
+			btns_hb.add_child(conn_b)
 			var del_b: Button = Button.new()
 			del_b.text = "🗑"
 			del_b.custom_minimum_size = Vector2(34, 32)
@@ -406,7 +465,8 @@ func _build_client_tab(pal: Dictionary, small_f: int, ok_col: Color) -> void:
 				remote_manager.remove_saved_device(d_id)
 				_rebuild()
 			)
-			row.add_child(del_b)
+			btns_hb.add_child(del_b)
+			row.add_child(btns_hb)
 			sv_vb.add_child(row)
 
 	# Discovered LAN devices
@@ -415,6 +475,7 @@ func _build_client_tab(pal: Dictionary, small_f: int, ok_col: Color) -> void:
 	if found_devs.is_empty():
 		var empty_l: Label = Label.new()
 		empty_l.text = "Поиск серверов в локальной сети... Для Tailscale или другой подсети введите адрес вручную ниже."
+		empty_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		empty_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		empty_l.add_theme_font_size_override("font_size", small_f)
 		empty_l.add_theme_color_override("font_color", pal["text_muted"])
@@ -425,17 +486,22 @@ func _build_client_tab(pal: Dictionary, small_f: int, ok_col: Color) -> void:
 			var fn: String = str(fd.get("name", ""))
 			var fh: String = str(fd.get("host", ""))
 			var fp: int = int(fd.get("port", RemoteHostManager.DEFAULT_PORT))
-			var fr: HBoxContainer = HBoxContainer.new()
+			var fr: HFlowContainer = HFlowContainer.new()
+			fr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			fr.add_theme_constant_override("h_separation", 6)
+			fr.add_theme_constant_override("v_separation", 4)
 			var fl: Label = Label.new()
 			fl.text = "🖥️ %s (%s:%d)" % [fn, fh, fp]
 			fl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			fl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			fl.custom_minimum_size = Vector2(140, 0)
 			fl.add_theme_font_size_override("font_size", small_f)
 			fl.add_theme_color_override("font_color", pal["text"])
 			fr.add_child(fl)
 			var pick_b: Button = Button.new()
 			pick_b.text = "Выбрать"
-			pick_b.custom_minimum_size = Vector2(88, 30)
-			CommonStyle.apply_accent_button_style(pick_b, false, 7, 8, 2)
+			pick_b.custom_minimum_size = Vector2(0, 30)
+			CommonStyle.apply_accent_button_style(pick_b, false, 7, 10, 2)
 			pick_b.pressed.connect(func():
 				_cli_draft["host"] = fh
 				_cli_draft["port"] = str(fp)
@@ -449,27 +515,30 @@ func _build_client_tab(pal: Dictionary, small_f: int, ok_col: Color) -> void:
 	var man_vb: VBoxContainer = _make_card("🔗 Подключение вручную (LAN / Tailscale)")
 	_cli_host_le = LineEdit.new()
 	_cli_host_le.text = str(_cli_draft.get("host", ""))
-	_cli_host_le.placeholder_text = "IP-адрес или Tailscale-имя (например 100.x.y.z или 192.168.1.10)"
+	_cli_host_le.placeholder_text = "IP-адрес или Tailscale-имя"
 	_cli_host_le.text_changed.connect(func(v: String): _cli_draft["host"] = v)
 	_style_input(_cli_host_le)
 	man_vb.add_child(_cli_host_le)
 
-	var hp_row: HBoxContainer = HBoxContainer.new()
-	hp_row.add_theme_constant_override("separation", 8)
+	var hp_row: HFlowContainer = HFlowContainer.new()
+	hp_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hp_row.add_theme_constant_override("h_separation", 8)
+	hp_row.add_theme_constant_override("v_separation", 6)
 	_cli_name_le = LineEdit.new()
 	_cli_name_le.text = str(_cli_draft.get("name", ""))
-	_cli_name_le.placeholder_text = "Имя устройства (необязательно для проверки)"
+	_cli_name_le.placeholder_text = "Имя устройства (необязательно)"
 	_cli_name_le.text_changed.connect(func(v: String): _cli_draft["name"] = v)
 	_style_input(_cli_name_le)
+	_cli_name_le.custom_minimum_size = Vector2(140, 34)
 	hp_row.add_child(_cli_name_le)
 
 	_cli_port_le = LineEdit.new()
 	_cli_port_le.text = str(_cli_draft.get("port", "18480"))
 	_cli_port_le.placeholder_text = "Порт"
-	_cli_port_le.size_flags_horizontal = Control.SIZE_FILL
-	_cli_port_le.custom_minimum_size = Vector2(96, 34)
 	_cli_port_le.text_changed.connect(func(v: String): _cli_draft["port"] = v)
 	_style_input(_cli_port_le)
+	_cli_port_le.size_flags_horizontal = Control.SIZE_FILL
+	_cli_port_le.custom_minimum_size = Vector2(84, 34)
 	hp_row.add_child(_cli_port_le)
 	man_vb.add_child(hp_row)
 
@@ -483,6 +552,7 @@ func _build_client_tab(pal: Dictionary, small_f: int, ok_col: Color) -> void:
 
 	var go_b: Button = Button.new()
 	go_b.text = "🌐 Подключиться"
+	go_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	go_b.custom_minimum_size = Vector2(0, 38)
 	CommonStyle.apply_accent_button_style(go_b, true, 8, 12, 4)
 	go_b.pressed.connect(func():

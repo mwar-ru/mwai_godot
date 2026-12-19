@@ -3,7 +3,8 @@ extends RefCounted
 
 const SERVER_ID: String = "__builtin_web__"
 const SERVER_NAME: String = "Веб-поиск"
-const USER_AGENT: String = "Mozilla/5.0 (compatible; mwai-playground/0.5.7; +https://github.com/mwar-ru/mwai_godot)"
+const USER_AGENT: String = "Mozilla/5.0 (compatible; mwai-playground/0.8.8; +https://github.com/mwar-ru/mwai_godot)"
+const BROWSER_UA: String = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 const CONFIG_PATH: String = "user://web_search_config.json"
 const DEFAULT_INSTRUCTIONS: String = "Проверяй актуальность дат и цифр с учётом текущей даты пользователя.\nПредпочитай официальные, первичные и авторитетные источники (документация, госреестры, официальные релизы, ведущие СМИ).\nЕсли сниппета из web_search недостаточно — открывай страницу через web_fetch и проверяй факты по тексту источника.\nПри спорных или свежих фактах сопоставляй минимум 2 источника и указывай ссылки и даты публикаций в итоговом ответе.\nЕсли точных данных не найдено — прямо сообщи об этом, не выдумывай ссылки и показатели."
 
@@ -144,7 +145,9 @@ func build_agent_system_prompt() -> String:
 
 static func _strip_html(raw: String) -> String:
 	var s: String = raw
-	var re_script: RegEx = RegEx.create_from_string("(?is)<(script|style|noscript|svg)[^>]*>[\\s\\S]*?</\\1>")
+	var re_cmt: RegEx = RegEx.create_from_string("(?s)<!--[\\s\\S]*?-->")
+	s = re_cmt.sub(s, " ", true)
+	var re_script: RegEx = RegEx.create_from_string("(?is)<(script|style|noscript|svg|iframe|object|embed|template)[^>]*>[\\s\\S]*?</\\1>")
 	s = re_script.sub(s, " ", true)
 	var re_br: RegEx = RegEx.create_from_string("(?i)<(br|p|div|li|tr|h[1-6])[^>]*>")
 	s = re_br.sub(s, "\n", true)
@@ -163,6 +166,26 @@ static func _decode_entities(text: String) -> String:
 	out = out.replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
 	out = out.replace("&nbsp;", " ").replace("&mdash;", "—").replace("&ndash;", "–")
 	out = out.replace("&laquo;", "«").replace("&raquo;", "»")
+	out = out.replace("&rsquo;", "’").replace("&lsquo;", "‘").replace("&rdquo;", "”").replace("&ldquo;", "“")
+	out = out.replace("&hellip;", "…").replace("&copy;", "©").replace("&reg;", "®").replace("&trade;", "™")
+	var re_hex: RegEx = RegEx.create_from_string("&#[xX]([0-9a-fA-F]{1,6});")
+	var hm: RegExMatch = re_hex.search(out)
+	var hex_guard: int = 0
+	while hm != null and hex_guard < 80:
+		hex_guard += 1
+		var hv: int = ("0x" + hm.get_string(1)).hex_to_int()
+		var h_rep: String = String.chr(hv) if (hv >= 32 and hv <= 0x10FFFF) else " "
+		out = out.substr(0, hm.get_start()) + h_rep + out.substr(hm.get_end())
+		hm = re_hex.search(out)
+	var re_dec: RegEx = RegEx.create_from_string("&#([0-9]{1,7});")
+	var dm: RegExMatch = re_dec.search(out)
+	var dec_guard: int = 0
+	while dm != null and dec_guard < 80:
+		dec_guard += 1
+		var dv: int = int(dm.get_string(1))
+		var d_rep: String = String.chr(dv) if (dv >= 32 and dv <= 0x10FFFF) else " "
+		out = out.substr(0, dm.get_start()) + d_rep + out.substr(dm.get_end())
+		dm = re_dec.search(out)
 	return out
 
 static func _is_safe_public_url(url_str: String) -> bool:
@@ -177,9 +200,37 @@ static func _is_safe_public_url(url_str: String) -> bool:
 		host = host.substr(0, colon_i)
 	if host == "" or host == "localhost" or host.ends_with(".local") or host == "0.0.0.0" or host == "::1":
 		return false
-	if host.begins_with("127.") or host.begins_with("10.") or host.begins_with("192.168.") or host.begins_with("169.254."):
+	if host.begins_with("127.") or host.begins_with("10.") or host.begins_with("192.168.") or host.begins_with("169.254.") or host.begins_with("[::1]"):
 		return false
+	if host.begins_with("172."):
+		var octs: PackedStringArray = host.split(".")
+		if octs.size() >= 2 and octs[1].is_valid_int():
+			var second_o: int = int(octs[1])
+			if second_o >= 16 and second_o <= 31:
+				return false
 	return true
+
+static func _sanitize_url(raw_url: String) -> String:
+	var u: String = raw_url.strip_edges()
+	while u.length() >= 2 and ((u.begins_with("\"") and u.ends_with("\"")) or (u.begins_with("'") and u.ends_with("'")) or (u.begins_with("<") and u.ends_with(">")) or (u.begins_with("`") and u.ends_with("`"))):
+		u = u.substr(1, u.length() - 2).strip_edges()
+	u = u.replace("\r", "").replace("\n", "").replace("\t", "")
+	if u == "":
+		return ""
+	var low: String = u.to_lower()
+	if not low.begins_with("http://") and not low.begins_with("https://"):
+		if not u.contains("://") and u.contains(".") and not u.contains(" "):
+			u = "https://" + u
+	u = u.replace(" ", "%20")
+	return u
+
+static func _sanitize_search_query(raw_q: String) -> String:
+	var q: String = raw_q.replace("\r", " ").replace("\n", " ").replace("\t", " ").replace("`", " ").strip_edges()
+	var re_ws: RegEx = RegEx.create_from_string("\\s+")
+	q = re_ws.sub(q, " ", true)
+	while q.length() >= 2 and ((q.begins_with("\"") and q.ends_with("\"")) or (q.begins_with("'") and q.ends_with("'"))):
+		q = q.substr(1, q.length() - 2).strip_edges()
+	return q.substr(0, 260).strip_edges()
 
 static func _is_desktop_os() -> bool:
 	return OS.get_name() in ["Windows", "macOS", "Linux", "FreeBSD", "NetBSD", "OpenBSD", "BSD"]
@@ -274,14 +325,20 @@ func _curl_request_async(tree: SceneTree, url_str: String, method_str: String, h
 	return {"ok": ok_c, "code": http_code, "body": resp_body, "error": "" if ok_c else ("curl HTTP %d (ec=%d)" % [http_code, int(st["ec"])])}
 
 func _http_request_raw(tree: SceneTree, url_str: String, method: int = HTTPClient.METHOD_GET, extra_headers: PackedStringArray = PackedStringArray(), body_str: String = "", timeout_sec: float = 12.0) -> Dictionary:
-	var headers: PackedStringArray = PackedStringArray([
-		"User-Agent: " + USER_AGENT,
-		"Accept: text/html,application/xhtml+xml,application/xml,application/json;q=0.9,*/*;q=0.8",
-		"Accept-Language: ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
-		"Connection: close"
-	])
+	var hdr_map: Dictionary = {
+		"user-agent": "User-Agent: " + USER_AGENT,
+		"accept": "Accept: text/html,application/xhtml+xml,application/xml,application/json;q=0.9,*/*;q=0.8",
+		"accept-language": "Accept-Language: ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
+		"connection": "Connection: close"
+	}
 	for eh in extra_headers:
-		headers.append(str(eh))
+		var ehs: String = str(eh).strip_edges()
+		var ci: int = ehs.find(":")
+		if ci > 0:
+			hdr_map[ehs.substr(0, ci).strip_edges().to_lower()] = ehs
+	var headers: PackedStringArray = PackedStringArray()
+	for hk in hdr_map.keys():
+		headers.append(str(hdr_map[hk]))
 	var req: HTTPRequest = HTTPRequest.new()
 	req.timeout = timeout_sec
 	req.max_redirects = 5
@@ -293,11 +350,18 @@ func _http_request_raw(tree: SceneTree, url_str: String, method: int = HTTPClien
 		req.queue_free()
 		if _is_desktop_os():
 			return await _curl_request_async(tree, url_str, method_str, headers, body_str, timeout_sec)
-		return {"ok": false, "code": 0, "body": "", "error": "HTTPRequest init failed (%d)" % err}
+		return {"ok": false, "code": 0, "body": "", "content_type": "", "error": "HTTPRequest init failed (%d)" % err}
 	var res: Array = await req.request_completed
 	req.queue_free()
 	var r_code: int = int(res[0])
 	var http_code: int = int(res[1])
+	var resp_hdrs: PackedStringArray = res[2] if res.size() > 2 and res[2] is PackedStringArray else PackedStringArray()
+	var ctype: String = ""
+	for rh in resp_hdrs:
+		var rhs: String = str(rh)
+		if rhs.to_lower().begins_with("content-type:"):
+			ctype = rhs.substr(13).strip_edges().to_lower()
+			break
 	var body_bytes: PackedByteArray = res[3]
 	var body_str_out: String = _decode_http_body(body_bytes)
 	if r_code != HTTPRequest.RESULT_SUCCESS:
@@ -305,10 +369,10 @@ func _http_request_raw(tree: SceneTree, url_str: String, method: int = HTTPClien
 			var cres: Dictionary = await _curl_request_async(tree, url_str, method_str, headers, body_str, timeout_sec)
 			if bool(cres.get("ok", false)) or int(cres.get("code", 0)) > 0:
 				return cres
-		return {"ok": false, "code": http_code, "body": body_str_out, "error": "HTTP %d (result=%d)" % [http_code, r_code]}
-	if http_code < 200 or http_code >= 400:
-		return {"ok": false, "code": http_code, "body": body_str_out, "error": "HTTP %d" % http_code}
-	return {"ok": true, "code": http_code, "body": body_str_out, "error": ""}
+		return {"ok": false, "code": http_code, "body": body_str_out, "content_type": ctype, "error": "HTTP %d (result=%d)" % [http_code, r_code]}
+	if http_code < 200 or http_code >= 300:
+		return {"ok": false, "code": http_code, "body": body_str_out, "content_type": ctype, "error": "HTTP %d" % http_code}
+	return {"ok": true, "code": http_code, "body": body_str_out, "content_type": ctype, "error": ""}
 
 static func _decode_http_body(raw_bytes: PackedByteArray) -> String:
 	if raw_bytes.size() >= 2 and raw_bytes[0] == 0x1F and raw_bytes[1] == 0x8B:
@@ -395,7 +459,7 @@ func _parse_ddg_anchors(html: String, max_results: int) -> Array[Dictionary]:
 func _search_ddg_lite(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
 	var url: String = "https://lite.duckduckgo.com/lite/"
 	var body_p: String = "q=" + query.uri_encode()
-	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_POST, PackedStringArray(["Content-Type: application/x-www-form-urlencoded", "Referer: https://lite.duckduckgo.com/"]), body_p, 12.0)
+	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_POST, PackedStringArray(["User-Agent: " + BROWSER_UA, "Content-Type: application/x-www-form-urlencoded", "Referer: https://lite.duckduckgo.com/"]), body_p, 12.0)
 	if not bool(resp.get("ok", false)):
 		diag.append("DuckDuckGo Lite: " + str(resp.get("error", "ошибка")))
 		return []
@@ -408,7 +472,7 @@ func _search_ddg_lite(tree: SceneTree, query: String, max_results: int, diag: Ar
 func _search_ddg_html(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
 	var url: String = "https://html.duckduckgo.com/html/"
 	var body_p: String = "q=" + query.uri_encode() + "&kl=wt-wt"
-	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_POST, PackedStringArray(["Content-Type: application/x-www-form-urlencoded", "Referer: https://html.duckduckgo.com/", "Origin: https://html.duckduckgo.com"]), body_p, 12.0)
+	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_POST, PackedStringArray(["User-Agent: " + BROWSER_UA, "Content-Type: application/x-www-form-urlencoded", "Referer: https://html.duckduckgo.com/", "Origin: https://html.duckduckgo.com"]), body_p, 12.0)
 	if not bool(resp.get("ok", false)):
 		diag.append("DuckDuckGo HTML: " + str(resp.get("error", "ошибка")))
 		return []
@@ -435,7 +499,7 @@ static func _unwrap_yahoo_url(raw_href: String) -> String:
 func _search_yahoo_html(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	var url: String = "https://search.yahoo.com/search?p=" + query.uri_encode() + "&n=" + str(maxi(max_results, 8))
-	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_GET, PackedStringArray(["Referer: https://search.yahoo.com/"]), "", 12.0)
+	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_GET, PackedStringArray(["User-Agent: " + BROWSER_UA, "Referer: https://search.yahoo.com/"]), "", 12.0)
 	if not bool(resp.get("ok", false)):
 		diag.append("Yahoo: " + str(resp.get("error", "ошибка")))
 		return out
@@ -500,7 +564,8 @@ static func _extract_dev_tags(query: String) -> Array[String]:
 	]
 	var found: Array[String] = []
 	for t in known_tags:
-		if q_l.contains(" " + t + " ") or q_l.contains("/" + t) or q_l.contains(t + "-") or q_l.contains(t + "_") or (t.length() >= 5 and q_l.contains(t)):
+		var re_tb: RegEx = RegEx.create_from_string("(?i)(?:^|[^a-z0-9_])" + t.replace("-", "\\-") + "(?:$|[^a-z0-9_])")
+		if re_tb != null and re_tb.search(q_l) != null:
 			if not found.has(t):
 				found.append(t)
 	return found
@@ -523,7 +588,7 @@ func _search_stackoverflow(tree: SceneTree, query: String, max_results: int, dia
 		if focused_words.size() >= 4:
 			break
 	var q_param: String = " ".join(focused_words) if not focused_words.is_empty() else query
-	var tag_param: String = ("&tagged=" + ";".join(primary_tags).uri_encode()) if not primary_tags.is_empty() else ""
+	var tag_param: String = ("&tagged=" + ";".join(primary_tags)) if not primary_tags.is_empty() else ""
 	var url: String = "https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&site=stackoverflow&pagesize=%d%s&q=%s" % [clampi(max_results, 1, 8), tag_param, q_param.uri_encode()]
 	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_GET, PackedStringArray(["Accept: application/json"]), "", 10.0)
 	if not bool(resp.get("ok", false)):
@@ -558,9 +623,12 @@ func _search_stackoverflow(tree: SceneTree, query: String, max_results: int, dia
 func _search_github_issues(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	var kws: Array[String] = _extract_query_keywords(query)
-	var trimmed: String = " ".join(kws.slice(0, mini(5, kws.size()))) if not kws.is_empty() else query
+	var raw_trim: String = " ".join(kws.slice(0, mini(5, kws.size()))) if not kws.is_empty() else query
+	var trimmed: String = raw_trim.replace(":", " ").replace("\"", " ").replace("(", " ").replace(")", " ").strip_edges()
+	if trimmed == "":
+		return out
 	var url: String = "https://api.github.com/search/issues?q=%s&sort=relevance&per_page=%d" % [(trimmed + " is:issue").uri_encode(), clampi(max_results, 1, 8)]
-	var hdrs: PackedStringArray = PackedStringArray(["Accept: application/vnd.github+json", "User-Agent: mwai-playground/0.8.4"])
+	var hdrs: PackedStringArray = PackedStringArray(["Accept: application/vnd.github+json", "User-Agent: " + USER_AGENT])
 	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_GET, hdrs, "", 10.0)
 	if not bool(resp.get("ok", false)):
 		diag.append("GitHub Issues API: " + str(resp.get("error", "ошибка")))
@@ -704,11 +772,11 @@ func _search_searxng(tree: SceneTree, query: String, max_results: int, diag: Arr
 	var base_u: String = searxng_url.strip_edges()
 	while base_u.ends_with("/"):
 		base_u = base_u.substr(0, base_u.length() - 1)
-	if base_u == "":
-		diag.append("SearXNG: не указан URL сервера")
+	if base_u == "" or (not base_u.to_lower().begins_with("http://") and not base_u.to_lower().begins_with("https://")):
+		diag.append("SearXNG: некорректный URL сервера")
 		return out
 	var url: String = "%s/search?format=json&q=%s" % [base_u, query.uri_encode()]
-	var resp: Dictionary = await _http_get(tree, url, 15.0)
+	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_GET, PackedStringArray(["Accept: application/json"]), "", 15.0)
 	if not bool(resp.get("ok", false)):
 		diag.append("SearXNG: " + str(resp.get("error", "ошибка")))
 		return out
@@ -926,30 +994,46 @@ static func _filter_relevant_results(query: String, results: Array[Dictionary], 
 func execute_tool(tree: SceneTree, tool_name: String, arguments: Dictionary) -> Dictionary:
 	var clean_tool: String = tool_name.strip_edges().to_lower()
 	if clean_tool == "web_fetch":
-		var raw_url: String = str(arguments.get("url", arguments.get("link", ""))).strip_edges()
+		var raw_url: String = _sanitize_url(str(arguments.get("url", arguments.get("link", ""))))
 		if raw_url == "":
-			return {"ok": false, "is_error": true, "output": "Ошибка: укажите параметр \"url\" (https://...) для чтения страницы."}
+			return {"ok": false, "is_error": true, "output": "Ошибка: укажите корректный параметр \"url\" (https://...) для чтения страницы."}
 		if not _is_safe_public_url(raw_url):
-			return {"ok": false, "is_error": true, "output": "Ошибка: разрешены только публичные http/https адреса."}
-		var fetch_res: Dictionary = await _http_get(tree, raw_url, 15.0)
+			return {"ok": false, "is_error": true, "output": "Ошибка: разрешены только публичные http/https адреса (получено: %s)." % raw_url}
+		var fetch_res: Dictionary = await _http_request_raw(tree, raw_url, HTTPClient.METHOD_GET, PackedStringArray(["User-Agent: " + BROWSER_UA]), "", 15.0)
 		if not bool(fetch_res.get("ok", false)):
-			return {"ok": false, "is_error": true, "output": "Не удалось загрузить страницу: " + str(fetch_res.get("error", "ошибка сети"))}
-		var raw_html: String = str(fetch_res.get("body", ""))
+			var f_code: int = int(fetch_res.get("code", 0))
+			var f_hint: String = ""
+			if f_code == 403 or f_code == 401 or f_code == 429:
+				f_hint = " (сайт ограничил автоматический доступ — выберите другой источник из web_search или официальный API)"
+			elif f_code == 404:
+				f_hint = " (страница не найдена — проверьте URL или выполните новый web_search)"
+			return {"ok": false, "is_error": true, "output": "Не удалось загрузить страницу %s: %s%s" % [raw_url, str(fetch_res.get("error", "ошибка сети")), f_hint]}
+		var f_ctype: String = str(fetch_res.get("content_type", "")).to_lower()
+		if f_ctype.contains("application/pdf") or f_ctype.contains("application/zip") or f_ctype.contains("application/octet-stream") or f_ctype.begins_with("image/") or f_ctype.begins_with("audio/") or f_ctype.begins_with("video/"):
+			return {"ok": false, "is_error": true, "output": "Страница %s имеет бинарный тип (%s) и не может быть прочитана как текст. Найдите текстовую страницу или документацию." % [raw_url, f_ctype]}
+		var raw_body: String = str(fetch_res.get("body", ""))
+		var is_plain_or_json: bool = f_ctype.contains("application/json") or f_ctype.contains("text/plain") or f_ctype.contains("text/markdown") or raw_url.to_lower().ends_with(".md") or raw_url.to_lower().ends_with(".json") or raw_url.to_lower().ends_with(".txt")
 		var title_str: String = ""
-		var re_t: RegEx = RegEx.create_from_string("(?is)<title[^>]*>([\\s\\S]*?)</title>")
-		var tm: RegExMatch = re_t.search(raw_html)
-		if tm != null:
-			title_str = _strip_html(tm.get_string(1)).substr(0, 180)
-		var text_clean: String = _strip_html(raw_html).substr(0, 9000)
+		var text_clean: String = ""
+		if is_plain_or_json:
+			text_clean = raw_body.strip_edges().substr(0, 10000)
+		else:
+			var re_t: RegEx = RegEx.create_from_string("(?is)<title[^>]*>([\\s\\S]*?)</title>")
+			var tm: RegExMatch = re_t.search(raw_body)
+			if tm != null:
+				title_str = _strip_html(tm.get_string(1)).substr(0, 180)
+			text_clean = _strip_html(raw_body).substr(0, 9000)
 		var hdr_parts: Array[String] = []
 		if title_str != "":
 			hdr_parts.append("Заголовок: " + title_str)
 		hdr_parts.append("URL: " + raw_url)
+		if f_ctype != "":
+			hdr_parts.append("Тип: " + f_ctype.split(";")[0].strip_edges())
 		var final_out: String = "\n".join(hdr_parts) + "\n\n" + (text_clean if text_clean != "" else "(страница не содержит текста)")
 		return {"ok": true, "is_error": false, "output": final_out}
 
 	# Default: web_search
-	var query: String = str(arguments.get("query", arguments.get("q", arguments.get("text", "")))).strip_edges()
+	var query: String = _sanitize_search_query(str(arguments.get("query", arguments.get("q", arguments.get("text", "")))))
 	if query == "":
 		return {"ok": false, "is_error": true, "output": "Ошибка: укажите непустой параметр \"query\" для поиска в сети."}
 	var max_res: int = clampi(int(arguments.get("max_results", arguments.get("limit", 5))), 1, 8)

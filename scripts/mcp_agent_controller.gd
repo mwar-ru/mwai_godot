@@ -72,6 +72,8 @@ var _cur_step_user_ts: String = ""
 var _cur_step_user_atts: Array = []
 var _cur_step_collapsed_title: String = ""
 var _cur_step_collapsed_body: String = ""
+var _cur_step_sender_device: String = ""
+var _active_running_trace: Dictionary = {}
 
 var _banner: PanelContainer = null
 var _label: Label = null
@@ -268,6 +270,8 @@ func clear_paused_state() -> void:
 	_cur_step_user_atts.clear()
 	_cur_step_collapsed_title = ""
 	_cur_step_collapsed_body = ""
+	_cur_step_sender_device = ""
+	_active_running_trace.clear()
 	_user_timestamp = ""
 	_user_attachments.clear()
 	_thinking = ""
@@ -447,7 +451,7 @@ func clear_result_buffer() -> void:
 	if result_processor != null:
 		result_processor.clear()
 
-func start_chat(user_text: String, user_ts: String, no_context: bool = false, use_temp_context: bool = false, user_attachments: Array = []) -> void:
+func start_chat(user_text: String, user_ts: String, no_context: bool = false, use_temp_context: bool = false, user_attachments: Array = [], sender_device: String = "") -> void:
 	if _paused:
 		clear_paused_state()
 	if story != null and story.chat_story_log.is_empty():
@@ -488,6 +492,7 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 	_cur_step_user_atts = user_attachments.duplicate(true)
 	_cur_step_collapsed_title = ""
 	_cur_step_collapsed_body = ""
+	_cur_step_sender_device = sender_device.strip_edges()
 	if host != null and host.has_method("consume_pending_user_collapsed_meta"):
 		var cm_v: Variant = host.call("consume_pending_user_collapsed_meta")
 		if cm_v is Dictionary:
@@ -616,7 +621,7 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 	var start_status: String = "🤖 Думаю (инструменты активны)..."
 	ui["live_status_label"].text = start_status
 	if host != null and host.has_method("begin_live_stream"):
-		host.call("begin_live_stream", user_text, start_status, "chat", _user_attachments)
+		host.call("begin_live_stream", user_text, start_status, "chat", _user_attachments, _cur_step_sender_device)
 	api.send_chat(_messages, host.get_tree(), false)
 
 static func _now_hms() -> String:
@@ -640,7 +645,10 @@ func _sync_live_traces(active_call: Dictionary = {}) -> void:
 		var ac_copy: Dictionary = active_call.duplicate(true)
 		if str(ac_copy.get("called_at", "")).strip_edges() == "":
 			ac_copy["called_at"] = now_s
+		_active_running_trace = ac_copy.duplicate(true)
 		combined.append(ac_copy)
+	else:
+		_active_running_trace.clear()
 	host.call("update_live_stream_traces", combined)
 	if active_call.is_empty() and host.has_method("save_live_recovery_checkpoint"):
 		host.call("save_live_recovery_checkpoint", true)
@@ -688,6 +696,8 @@ func _commit_agent_step_card(step_commentary: String) -> void:
 		"user_temp_context": show_user and _use_temp_context,
 		"assistant_temp_context": _use_temp_context
 	}
+	if show_user and _cur_step_sender_device != "":
+		step_entry["sender_device"] = _cur_step_sender_device
 	if show_user and _cur_step_collapsed_title != "":
 		step_entry["action_collapsed_title"] = _cur_step_collapsed_title
 		step_entry["action_collapsed_body"] = _cur_step_collapsed_body
@@ -702,6 +712,8 @@ func _commit_agent_step_card(step_commentary: String) -> void:
 	_cur_step_user_atts.clear()
 	_cur_step_collapsed_title = ""
 	_cur_step_collapsed_body = ""
+	_cur_step_sender_device = ""
+	_active_running_trace.clear()
 
 func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 	_step += 1
@@ -747,6 +759,11 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				"expanded": false
 			})
 			var p_t0: int = Time.get_ticks_msec()
+			if host != null and host.get_tree() != null:
+				await host.get_tree().process_frame
+				if _canceled_by_user:
+					_active_running_trace.clear()
+					return
 			var p_res: Dictionary = project_manager.execute_tool(tool_name, args_dict)
 			var p_dt: int = maxi(1, Time.get_ticks_msec() - p_t0)
 			var p_ok: bool = bool(p_res.get("ok", false))
@@ -1174,6 +1191,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 	var queued_addon: String = ""
 	var injected_u_text: String = ""
 	var injected_u_atts: Array = []
+	var injected_s_dev: String = ""
 	if host != null and host.has_method("drain_queued_chat_requests_for_agent"):
 		var q_v: Variant = host.call("drain_queued_chat_requests_for_agent")
 		if q_v is Array and not (q_v as Array).is_empty():
@@ -1187,6 +1205,8 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 						q_parts.append(qt)
 					if first_q_ts == "":
 						first_q_ts = str(qi.get("timestamp", ""))
+					if injected_s_dev == "":
+						injected_s_dev = str(qi.get("sender_device", "")).strip_edges()
 					var qa_v: Variant = qi.get("attachments", [])
 					if qa_v is Array:
 						for qa in (qa_v as Array):
@@ -1197,6 +1217,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				_cur_step_user_text = injected_u_text
 				_cur_step_user_ts = first_q_ts if first_q_ts != "" else _on_format_now.call()
 				_cur_step_user_atts = injected_u_atts.duplicate(true)
+				_cur_step_sender_device = injected_s_dev
 				queued_addon = "\n\n[НОВОЕ СООБЩЕНИЕ ПОЛЬЗОВАТЕЛЯ ВО ВРЕМЯ ВЫПОЛНЕНИЯ ЗАДАЧИ]:\n" + (injected_u_text if injected_u_text != "" else "(пользователь прикрепил файлы)") + "\nОБЯЗАТЕЛЬНО учти это сообщение прямо сейчас в следующих шагах!"
 				if _on_toast.is_valid():
 					_on_toast.call("⚡ Учтено сообщений из очереди на лету: %d" % (q_v as Array).size())
@@ -1214,7 +1235,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 	var next_status: String = "🤖 Формирую ответ по данным инструментов (шаг %d)..." % (_step + 1)
 	ui["live_status_label"].text = next_status
 	if host != null and host.has_method("commit_agent_step_card_to_ui"):
-		host.call("commit_agent_step_card_to_ui", next_status, injected_u_text, injected_u_atts)
+		host.call("commit_agent_step_card_to_ui", next_status, injected_u_text, injected_u_atts, injected_s_dev)
 	elif host != null and host.has_method("reset_live_stream_turn"):
 		host.call("reset_live_stream_turn", next_status)
 	elif host != null and host.has_method("set_live_stream_status"):
@@ -1442,14 +1463,26 @@ func _looks_like_unexecuted_intent(raw_text: String) -> bool:
 			return false
 	if txt.ends_with(":") and txt.length() <= 220:
 		return true
+	var intent_prefixes: Array[String] = [
+		"читаю", "дочитываю", "смотрю", "просматриваю", "проверяю", "перепроверяю",
+		"изучаю", "ищу", "открываю", "анализирую", "исследую", "сверяю",
+		"выполняю", "запускаю", "правлю", "редактирую", "обновляю", "приступаю", "начинаю",
+		"reading ", "checking ", "inspecting ", "searching ", "looking at", "opening ",
+		"analyzing ", "running ", "updating ", "editing ", "fixing ", "writing "
+	]
+	for ip in intent_prefixes:
+		if lo.begins_with(ip):
+			return true
 	var intent_markers: Array[String] = [
 		"проверю", "посмотрю", "изучу", "открою", "прочитаю", "ознакомлюсь",
-		"начну с", "сначала провер", "сначала посмотр", "сначала изуч",
-		"сейчас провер", "сейчас посмотр", "сейчас изуч", "сейчас запущ", "сейчас откро",
+		"начну с", "сначала провер", "сначала посмотр", "сначала изуч", "сначала прочита",
+		"сейчас провер", "сейчас посмотр", "сейчас изуч", "сейчас чита", "сейчас запущ", "сейчас откро", "сейчас ищ",
+		"теперь провер", "теперь посмотр", "теперь изуч", "теперь чита", "далее чита", "далее провер",
 		"давай провер", "давайте провер", "давайте посмотр", "перейду к", "приступлю к",
-		"выполню проверку", "проанализирую текущ",
+		"выполню проверку", "проанализирую текущ", "продолжаю чтен", "продолжаю провер",
 		"let me check", "let me inspect", "let me look", "let me read", "let me examine",
-		"i will check", "i'll check", "i'll inspect", "i'll look", "i'll start by", "let's check", "first, let me"
+		"i will check", "i'll check", "i'll inspect", "i'll look", "i'll read", "i'll start by", "let's check", "first, let me",
+		"i'm reading", "i'm checking", "i am reading", "i am checking", "now reading", "now checking"
 	]
 	for im in intent_markers:
 		if lo.contains(im):
@@ -1714,6 +1747,8 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		"user_temp_context": final_show_user and _use_temp_context,
 		"assistant_temp_context": _use_temp_context
 	}
+	if final_show_user and _cur_step_sender_device != "":
+		entry["sender_device"] = _cur_step_sender_device
 	if final_show_user and _cur_step_collapsed_title != "":
 		entry["action_collapsed_title"] = _cur_step_collapsed_title
 		entry["action_collapsed_body"] = _cur_step_collapsed_body
@@ -1746,15 +1781,22 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		host.call_deferred("_dispatch_next_queued_request")
 
 func peek_live_snapshot() -> Dictionary:
-	if not _active and not _paused and _traces.is_empty() and _thinking.strip_edges() == "" and _pending_narrative.strip_edges() == "":
+	if not _active and not _paused and _traces.is_empty() and _active_running_trace.is_empty() and _thinking.strip_edges() == "" and _pending_narrative.strip_edges() == "":
 		return {}
+	var cur_tr: Array = []
+	for pti in range(_cur_step_traces_start, _traces.size()):
+		cur_tr.append(_traces[pti].duplicate(true))
+	if not _active_running_trace.is_empty():
+		cur_tr.append(_active_running_trace.duplicate(true))
 	return {
-		"user_text": _user_text,
-		"user_timestamp": _user_timestamp,
-		"attachments": FileAttachmentManager.strip_heavy_fields_for_history(_user_attachments),
-		"traces": _traces.duplicate(true),
+		"user_text": _cur_step_user_text if _user_bubble_committed else _user_text,
+		"user_timestamp": _cur_step_user_ts if _user_bubble_committed else _user_timestamp,
+		"sender_device": _cur_step_sender_device,
+		"step_cards_emitted": _step_cards_emitted,
+		"attachments": FileAttachmentManager.strip_heavy_fields_for_history(_cur_step_user_atts if _user_bubble_committed else _user_attachments),
+		"traces": cur_tr,
 		"mcp_calls": _traces.duplicate(true),
-		"thinking": _thinking,
+		"thinking": _cur_step_thinking if _step_cards_emitted > 0 else _thinking,
 		"partial_narrative": _pending_narrative,
 		"no_context": _no_context,
 		"temp_context": _use_temp_context,
