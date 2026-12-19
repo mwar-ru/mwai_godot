@@ -21,13 +21,18 @@ static var _re_char: RegEx
 static var _re_danger: RegEx
 static var _re_any_entity: RegEx
 static var _re_bold_md: RegEx
+static var _re_bold_italic_md: RegEx
 static var _re_multi_space: RegEx
 static var _re_md_code: RegEx
 static var _re_md_link: RegEx
+static var _re_angle_url: RegEx
 static var _re_bare_url: RegEx
 static var _re_bbcode_protect: RegEx
 static var _re_md_strike: RegEx
 static var _re_md_italic: RegEx
+static var _re_md_italic_under: RegEx
+static var _re_ordered_list: RegEx
+static var _re_md_table_sep: RegEx
 static var _regex_ready: bool = false
 
 static func _ensure_regexes() -> void:
@@ -38,14 +43,19 @@ static func _ensure_regexes() -> void:
 	_re_char = RegEx.create_from_string("(?i)(?:\\[|<)\\s*(?:персонаж|npc|перс)\\s*:\\s*([^\\]>]+)(?:\\]|>)")
 	_re_danger = RegEx.create_from_string("(?i)(?:\\[|<)\\s*(?:важно|опасность|danger|секрет|clue|цель|враг|событие|статус)\\s*:\\s*([^\\]>]+)(?:\\]|>)")
 	_re_any_entity = RegEx.create_from_string("(?i)(?:\\[|<)\\s*(?:предмет|item|вещь|находка|локация|место|place|персонаж|npc|перс|важно|опасность|danger|секрет|clue|цель|враг|событие|статус)\\s*:\\s*([^\\]>]+)(?:\\]|>)")
+	_re_bold_italic_md = RegEx.create_from_string("(?<!\\*)\\*\\*\\*([^*\\n]+)\\*\\*\\*(?!\\*)")
 	_re_bold_md = RegEx.create_from_string("\\*\\*([^*\\n]+)\\*\\*")
 	_re_multi_space = RegEx.create_from_string("\\s{2,}")
 	_re_md_code = RegEx.create_from_string("\\x60([^\\x60\\n]+)\\x60")
-	_re_md_link = RegEx.create_from_string("\\[lb\\]([^\\]]+)\\]\\((https?://[^)\\s]+)\\)")
+	_re_md_link = RegEx.create_from_string("\\[lb\\]([^\\]\\n]+)\\]\\((https?://[^()\\s]+(?:\\([^()\\s]*\\)[^()\\s]*)*)(?:\\s+\"[^\"]*\")?\\)")
+	_re_angle_url = RegEx.create_from_string("<(https?://[^<>\\s]+)>")
 	_re_bare_url = RegEx.create_from_string("(?i)(?:https?://|(?<![\\w/])www\\.)[^\\s<>\"'\\x60]+")
 	_re_bbcode_protect = RegEx.create_from_string("\\[(?:url=[^\\]]+\\][\\s\\S]*?\\[/url|code\\][\\s\\S]*?\\[/code)\\]")
 	_re_md_strike = RegEx.create_from_string("~~([^~\\n]+)~~")
 	_re_md_italic = RegEx.create_from_string("(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)")
+	_re_md_italic_under = RegEx.create_from_string("(?<![A-Za-zА-Яа-яЁё0-9_/])_([^_\\s\\n](?:[^_\\n]*[^_\\s\\n])?)_(?![A-Za-zА-Яа-яЁё0-9_/])")
+	_re_ordered_list = RegEx.create_from_string("^(\\s*)(\\d{1,3})\\.\\s+(.*)$")
+	_re_md_table_sep = RegEx.create_from_string("^\\|?(?:\\s*:?-{2,}:?\\s*\\|)+\\s*:?-{2,}:?\\s*\\|?$|^\\|\\s*:?-{2,}:?\\s*\\|$")
 	_regex_ready = true
 
 static func escape_bbcode(text: String) -> String:
@@ -55,8 +65,12 @@ static func _split_url_trailing(raw_url: String) -> Array[String]:
 	var u: String = raw_url
 	var tail: String = ""
 	while u.length() > 0:
+		if u.ends_with("[lb]"):
+			tail = "[lb]" + tail
+			u = u.substr(0, u.length() - 4)
+			continue
 		var last: String = u.substr(u.length() - 1, 1)
-		if last == "." or last == "," or last == ";" or last == ":" or last == "!" or last == "?" or last == "]" or last == "}" or last == ">":
+		if last == "." or last == "," or last == ";" or last == ":" or last == "!" or last == "?" or last == "]" or last == "}" or last == ">" or last == "*" or last == "_" or last == "~" or last == "\"" or last == "'" or last.unicode_at(0) == 96:
 			tail = last + tail
 			u = u.substr(0, u.length() - 1)
 			continue
@@ -102,6 +116,7 @@ static func linkify_user_bbcode(raw_text: String) -> String:
 	var c_link: String = "#38bdf8" if dark else "#1d4ed8"
 	var s: String = escape_bbcode(raw_text)
 	s = _re_md_link.sub(s, "[url=$2][color=" + c_link + "][u]$1[/u][/color][/url]", true)
+	s = _re_angle_url.sub(s, "[url=$1][color=" + c_link + "][u]$1[/u][/color][/url]", true)
 	s = _linkify_bare_urls(s, c_link)
 	return s
 
@@ -131,17 +146,72 @@ static func format_bbcode(text: String) -> String:
 	res = _re_bold_md.sub(res, "[b]$1[/b]", true)
 	return res
 
+static func _apply_inline_emphasis(text: String) -> String:
+	var s: String = text
+	s = _re_bold_italic_md.sub(s, "[b][i]$1[/i][/b]", true)
+	s = _re_bold_md.sub(s, "[b]$1[/b]", true)
+	s = _re_md_strike.sub(s, "[s]$1[/s]", true)
+	s = _re_md_italic.sub(s, "[i]$1[/i]", true)
+	s = _re_md_italic_under.sub(s, "[i]$1[/i]", true)
+	return s
+
 static func _format_md_inline(line: String, dark: bool) -> String:
 	_ensure_regexes()
 	var c_code: String = "#7dd3fc" if dark else "#0369a1"
 	var c_link: String = "#38bdf8" if dark else "#1d4ed8"
 	var s: String = escape_bbcode(line)
-	s = _re_md_link.sub(s, "[url=$2][color=" + c_link + "][u]$1[/u][/color][/url]", true)
-	s = _re_md_code.sub(s, "[code][color=" + c_code + "]$1[/color][/code]", true)
-	s = _linkify_bare_urls(s, c_link)
-	s = _re_bold_md.sub(s, "[b]$1[/b]", true)
-	s = _re_md_strike.sub(s, "[s]$1[/s]", true)
-	s = _re_md_italic.sub(s, "[i]$1[/i]", true)
+
+	# 1. Изолируем инлайн-код ('...'), чтобы символы *, _, ~ и URL внутри не искажались
+	var code_tokens: Array[String] = []
+	var code_matches: Array[RegExMatch] = _re_md_code.search_all(s)
+	for i in range(code_matches.size() - 1, -1, -1):
+		var cm: RegExMatch = code_matches[i]
+		var tok: String = "%%MWC_%d%%" % code_tokens.size()
+		code_tokens.append("[code][color=%s]%s[/color][/code]" % [c_code, cm.get_string(1)])
+		s = s.substr(0, cm.get_start()) + tok + s.substr(cm.get_end())
+
+	# 2. Изолируем Markdown-ссылки [текст](url) — форматируем текст внутри, НЕ трогая href
+	var link_tokens: Array[String] = []
+	var md_matches: Array[RegExMatch] = _re_md_link.search_all(s)
+	for i in range(md_matches.size() - 1, -1, -1):
+		var lm: RegExMatch = md_matches[i]
+		var lbl_fmt: String = _apply_inline_emphasis(lm.get_string(1))
+		var href_s: String = lm.get_string(2)
+		var tok: String = "%%MWL_%d%%" % link_tokens.size()
+		link_tokens.append("[url=%s][color=%s][u]%s[/u][/color][/url]" % [href_s, c_link, lbl_fmt])
+		s = s.substr(0, lm.get_start()) + tok + s.substr(lm.get_end())
+
+	# 3. Изолируем авто-ссылки <https://...>
+	var ang_matches: Array[RegExMatch] = _re_angle_url.search_all(s)
+	for i in range(ang_matches.size() - 1, -1, -1):
+		var am: RegExMatch = ang_matches[i]
+		var au: String = am.get_string(1)
+		var tok: String = "%%MWL_%d%%" % link_tokens.size()
+		link_tokens.append("[url=%s][color=%s][u]%s[/u][/color][/url]" % [au, c_link, au])
+		s = s.substr(0, am.get_start()) + tok + s.substr(am.get_end())
+
+	# 4. Изолируем голые URL (с отсечением хвостовых **, _, ~, знаков препинания и несбалансированных скобок)
+	var bare_matches: Array[RegExMatch] = _re_bare_url.search_all(s)
+	for i in range(bare_matches.size() - 1, -1, -1):
+		var um: RegExMatch = bare_matches[i]
+		var parts: Array[String] = _split_url_trailing(um.get_string(0))
+		var clean_u: String = parts[0]
+		var tail: String = parts[1]
+		if clean_u == "":
+			continue
+		var href: String = ("https://" + clean_u) if clean_u.to_lower().begins_with("www.") else clean_u
+		var tok: String = "%%MWL_%d%%" % link_tokens.size()
+		link_tokens.append("[url=%s][color=%s][u]%s[/u][/color][/url]" % [href, c_link, clean_u])
+		s = s.substr(0, um.get_start()) + tok + tail + s.substr(um.get_end())
+
+	# 5. Применяем жирный / зачёркнутый / курсив только к безопасному тексту с плейсхолдерами
+	s = _apply_inline_emphasis(s)
+
+	# 6. Восстанавливаем ссылки, затем инлайн-код (позволяет коду быть внутри текста ссылки)
+	for idx in range(link_tokens.size()):
+		s = s.replace("%%MWL_%d%%" % idx, link_tokens[idx])
+	for idx in range(code_tokens.size()):
+		s = s.replace("%%MWC_%d%%" % idx, code_tokens[idx])
 	return s
 
 static func markdown_to_bbcode(text: String, base_font_size: int = 16) -> String:
@@ -152,16 +222,39 @@ static func markdown_to_bbcode(text: String, base_font_size: int = 16) -> String
 	var c_bullet: String = "#38bdf8" if dark else "#0284c7"
 	var lines: PackedStringArray = text.replace("\r\n", "\n").split("\n")
 	var out: Array[String] = []
-	for raw_ln in lines:
+	var prev_was_table: bool = false
+	for idx in range(lines.size()):
+		var raw_ln: String = lines[idx]
 		var t: String = raw_ln.strip_edges()
 		if t == "":
+			prev_was_table = false
 			out.append("")
 			continue
-		if t == "---" or t == "***" or t == "___":
+		if _re_md_table_sep.search(t) != null:
+			prev_was_table = true
+			continue
+		if t.begins_with("|") and t.ends_with("|") and t.count("|") >= 2:
+			var next_is_sep: bool = (idx + 1 < lines.size()) and (_re_md_table_sep.search(lines[idx + 1].strip_edges()) != null)
+			if prev_was_table or next_is_sep:
+				var inner: String = t.substr(1, t.length() - 2)
+				var raw_cells: PackedStringArray = inner.split("|")
+				var fmt_cells: Array[String] = []
+				for rc in raw_cells:
+					var cell_s: String = _format_md_inline(rc.strip_edges(), dark)
+					if next_is_sep:
+						fmt_cells.append("[b]%s[/b]" % cell_s)
+					else:
+						fmt_cells.append(cell_s)
+				out.append(("  [color=%s]│[/color] " % c_quote).join(fmt_cells))
+				prev_was_table = true
+				continue
+		prev_was_table = false
+		if t == "---" or t == "***" or t == "___" or (t.length() >= 4 and (t == "-".repeat(t.length()) or t == "*".repeat(t.length()) or t == "_".repeat(t.length()))):
 			out.append("[color=" + c_quote + "]────────────────────[/color]")
 			continue
-		if t.begins_with("#### "):
-			out.append("[font_size=%d][color=%s][b]%s[/b][/color][/font_size]" % [base_font_size + 1, c_head, _format_md_inline(t.substr(5), dark)])
+		if t.begins_with("###### ") or t.begins_with("##### ") or t.begins_with("#### "):
+			var cut4: int = t.find(" ") + 1
+			out.append("[font_size=%d][color=%s][b]%s[/b][/color][/font_size]" % [base_font_size + 1, c_head, _format_md_inline(t.substr(cut4), dark)])
 			continue
 		if t.begins_with("### "):
 			out.append("[font_size=%d][color=%s][b]%s[/b][/color][/font_size]" % [base_font_size + 2, c_head, _format_md_inline(t.substr(4), dark)])
@@ -172,11 +265,20 @@ static func markdown_to_bbcode(text: String, base_font_size: int = 16) -> String
 		if t.begins_with("# "):
 			out.append("[font_size=%d][color=%s][b]%s[/b][/color][/font_size]" % [base_font_size + 5, c_head, _format_md_inline(t.substr(2), dark)])
 			continue
-		if t.begins_with("> "):
-			out.append("[color=" + c_quote + "]│ " + _format_md_inline(t.substr(2), dark) + "[/color]")
+		if t == ">" or t.begins_with("> "):
+			var q_body: String = t.substr(2) if t.begins_with("> ") else ""
+			out.append("[color=" + c_quote + "]│ " + _format_md_inline(q_body, dark) + "[/color]")
 			continue
+		var lead_ws_len: int = raw_ln.length() - raw_ln.strip_edges(true, false).length()
+		var indent_s: String = "  ".repeat(mini(3, lead_ws_len / 2)) if lead_ws_len >= 2 else ""
 		if t.begins_with("- ") or t.begins_with("* ") or t.begins_with("• "):
-			out.append("[color=" + c_bullet + "]•[/color] " + _format_md_inline(t.substr(2), dark))
+			out.append(indent_s + "[color=" + c_bullet + "]•[/color] " + _format_md_inline(t.substr(2), dark))
+			continue
+		var ol_m: RegExMatch = _re_ordered_list.search(raw_ln)
+		if ol_m != null:
+			var ol_ws: String = ol_m.get_string(1)
+			var ol_ind: String = "  ".repeat(mini(3, ol_ws.length() / 2)) if ol_ws.length() >= 2 else ""
+			out.append(ol_ind + "[color=" + c_bullet + "][b]" + ol_m.get_string(2) + ".[/b][/color] " + _format_md_inline(ol_m.get_string(3), dark))
 			continue
 		out.append(_format_md_inline(raw_ln, dark))
 	return "\n".join(out)

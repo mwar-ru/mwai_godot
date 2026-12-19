@@ -2460,20 +2460,24 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		"prompt_tokens": int(state["prompt_tokens"]),
 		"usage_exact": bool(state["usage_exact"])
 	}
-	_has_active_request = false
 	_last_partial_narrative = narrative_str.strip_edges()
 	_last_partial_thinking = thinking_str
 	var fin_reason: String = str(state.get("finish_reason", "")).strip_edges()
 	if not is_game and _last_partial_narrative == "" and _last_partial_thinking.strip_edges() == "":
-		if raw_bytes_received == 0 and retry_attempt == 0 and not _cancel_requested and tree != null:
-			stream_status_changed.emit("🔄 Пустой поток — переподключаюсь к серверу...", total_sec, 0)
-			await tree.create_timer(0.65).timeout
-			if not _cancel_requested:
-				send_chat(messages, tree, is_game, expect_json, 1)
-				return
 		var fr_diag: String = fin_reason if fin_reason != "" else "none"
+		if retry_attempt == 0 and not _cancel_requested and tree != null:
+			stream_status_changed.emit("🔄 Пустой поток (finish_reason=%s) — повторяю запрос к модели..." % fr_diag, total_sec, 0)
+			await tree.create_timer(0.8).timeout
+			if _cancel_requested:
+				_emit_stream_canceled(state, req_fast_mode, start_time, effective_msgs)
+				return
+			_has_active_request = false
+			send_chat(messages, tree, is_game, expect_json, 1)
+			return
+		_has_active_request = false
 		stream_error.emit("Сервер закрыл поток, не вернув текста ответа (HTTP %d, байт=%d, SSE=%d, finish_reason=%s, %.1fs). Возможно, сервер перезагружал модель или оборвал соединение — можно нажать «Продолжить»." % [response_code, raw_bytes_received, int(state.get("sse_events_count", 0)), fr_diag, total_sec])
 		return
+	_has_active_request = false
 	if not is_game and _last_partial_narrative == "" and _last_partial_thinking.strip_edges() != "":
 		if fin_reason == "length":
 			narrative_str = "⚠️ Модель исчерпала лимит вывода (max_tokens / контекст) на этапе размышлений и не успела вывести ответ. Нажмите «Продолжить» или понизьте уровень размышлений."

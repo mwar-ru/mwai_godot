@@ -489,6 +489,140 @@ static func _on_rich_meta_clicked(meta: Variant) -> void:
 	elif url_s.to_lower().begins_with("www."):
 		OS.shell_open("https://" + url_s)
 
+static func _sanitize_chat_legacy_bbcode(raw_text: String) -> String:
+	if raw_text == "" or raw_text.find("[color=") == -1:
+		return raw_text
+	var lines: PackedStringArray = raw_text.replace("\r\n", "\n").split("\n")
+	var out: Array[String] = []
+	var in_code: bool = false
+	var re_legacy_open: RegEx = RegEx.create_from_string("(?i)\\[color=#[0-9a-f]{3,8}\\]")
+	for ln in lines:
+		var tr: String = ln.strip_edges()
+		if not in_code and tr.begins_with("```"):
+			in_code = true
+			out.append(ln)
+			continue
+		if in_code and tr == "```":
+			in_code = false
+			out.append(ln)
+			continue
+		if in_code:
+			out.append(ln)
+		else:
+			var cleaned_ln: String = re_legacy_open.sub(ln, "", true)
+			if cleaned_ln != ln or cleaned_ln.find("[/color]") != -1:
+				cleaned_ln = cleaned_ln.replace("[/color]", "")
+			out.append(cleaned_ln)
+	return "\n".join(out)
+
+static func _parse_md_table_cells(line: String) -> PackedStringArray:
+	var s: String = line.strip_edges()
+	var has_trailing_esc: bool = s.ends_with("\\|")
+	var safe: String = s.replace("\\|", "%%MWPIPE%%")
+	if safe.begins_with("|"):
+		safe = safe.substr(1)
+	if not has_trailing_esc and safe.ends_with("|"):
+		safe = safe.substr(0, safe.length() - 1)
+	var raw_parts: PackedStringArray = safe.split("|")
+	var out: PackedStringArray = PackedStringArray()
+	for rp in raw_parts:
+		out.append(rp.strip_edges().replace("%%MWPIPE%%", "|"))
+	return out
+
+static func _is_md_table_row_candidate(line: String) -> bool:
+	var t: String = line.strip_edges()
+	if t == "" or not t.contains("|"):
+		return false
+	if t.begins_with("```") or t.begins_with(">"):
+		return false
+	return true
+
+static func _is_md_table_sep_line(line: String) -> bool:
+	var t: String = line.strip_edges()
+	if t == "" or not t.contains("|") or not t.contains("-"):
+		return false
+	var cells: PackedStringArray = _parse_md_table_cells(t)
+	if cells.is_empty():
+		return false
+	if not t.begins_with("|") and cells.size() < 2:
+		return false
+	for c in cells:
+		var cs: String = c.strip_edges()
+		if cs.begins_with(":"):
+			cs = cs.substr(1)
+		if cs.ends_with(":"):
+			cs = cs.substr(0, cs.length() - 1)
+		if cs.length() < 2:
+			return false
+		for ci in range(cs.length()):
+			if cs.substr(ci, 1) != "-":
+				return false
+	return true
+
+static func _parse_md_table_aligns(sep_line: String, col_count: int) -> Array[int]:
+	var aligns: Array[int] = []
+	var cells: PackedStringArray = _parse_md_table_cells(sep_line)
+	for i in range(col_count):
+		var al: int = HORIZONTAL_ALIGNMENT_LEFT
+		if i < cells.size():
+			var cs: String = cells[i].strip_edges()
+			var lc: bool = cs.begins_with(":")
+			var rc: bool = cs.ends_with(":")
+			if lc and rc:
+				al = HORIZONTAL_ALIGNMENT_CENTER
+			elif rc:
+				al = HORIZONTAL_ALIGNMENT_RIGHT
+		aligns.append(al)
+	return aligns
+
+static func _flush_prose_with_tables(lines_arr: Array[String], segments: Array[Dictionary]) -> void:
+	if lines_arr.is_empty():
+		return
+	var prose_buf: Array[String] = []
+	var i: int = 0
+	var n: int = lines_arr.size()
+	while i < n:
+		if i + 1 < n and _is_md_table_row_candidate(lines_arr[i]) and _is_md_table_sep_line(lines_arr[i + 1]):
+			if not prose_buf.is_empty():
+				segments.append({"type": "prose", "content": "\n".join(prose_buf)})
+				prose_buf.clear()
+			var hdr_cells: PackedStringArray = _parse_md_table_cells(lines_arr[i])
+			var sep_cells: PackedStringArray = _parse_md_table_cells(lines_arr[i + 1])
+			var col_cnt: int = maxi(1, maxi(hdr_cells.size(), sep_cells.size()))
+			while hdr_cells.size() < col_cnt:
+				hdr_cells.append("")
+			var aligns: Array[int] = _parse_md_table_aligns(lines_arr[i + 1], col_cnt)
+			var raw_lines: Array[String] = [lines_arr[i], lines_arr[i + 1]]
+			var rows: Array = []
+			var rj: int = i + 2
+			while rj < n:
+				var rln: String = lines_arr[rj]
+				if rln.strip_edges() == "" or not _is_md_table_row_candidate(rln):
+					break
+				if rj + 1 < n and _is_md_table_sep_line(lines_arr[rj + 1]):
+					break
+				var rcells: PackedStringArray = _parse_md_table_cells(rln)
+				while rcells.size() < col_cnt:
+					rcells.append("")
+				if rcells.size() > col_cnt:
+					rcells.resize(col_cnt)
+				rows.append(rcells)
+				raw_lines.append(rln)
+				rj += 1
+			segments.append({
+				"type": "table",
+				"headers": hdr_cells,
+				"aligns": aligns,
+				"rows": rows,
+				"raw": "\n".join(raw_lines)
+			})
+			i = rj
+			continue
+		prose_buf.append(lines_arr[i])
+		i += 1
+	if not prose_buf.is_empty():
+		segments.append({"type": "prose", "content": "\n".join(prose_buf)})
+
 static func _split_markdown_segments(raw_text: String) -> Array[Dictionary]:
 	var segments: Array[Dictionary] = []
 	var lines: PackedStringArray = raw_text.replace("\r\n", "\n").split("\n")
@@ -498,9 +632,8 @@ static func _split_markdown_segments(raw_text: String) -> Array[Dictionary]:
 	for ln in lines:
 		var trimmed: String = ln.strip_edges()
 		if not in_code and trimmed.begins_with("```"):
-			if not buf.is_empty():
-				segments.append({"type": "prose", "content": "\n".join(buf)})
-				buf.clear()
+			_flush_prose_with_tables(buf, segments)
+			buf.clear()
 			in_code = true
 			code_lang = trimmed.substr(3).strip_edges()
 			continue
@@ -515,8 +648,185 @@ static func _split_markdown_segments(raw_text: String) -> Array[Dictionary]:
 		if in_code:
 			segments.append({"type": "code", "lang": code_lang, "content": "\n".join(buf)})
 		else:
-			segments.append({"type": "prose", "content": "\n".join(buf)})
+			_flush_prose_with_tables(buf, segments)
 	return segments
+
+static func _estimate_md_cell_visible_len(raw_cell: String) -> int:
+	var s: String = raw_cell.strip_edges()
+	var re_lnk: RegEx = RegEx.create_from_string("\\[([^\\]]+)\\]\\([^)]+\\)")
+	s = re_lnk.sub(s, "$1", true)
+	s = s.replace("`", "").replace("**", "").replace("~~", "")
+	return s.length()
+
+static func _create_table_block_panel(seg: Dictionary, font_size: int, on_copy_text: Callable = Callable()) -> PanelContainer:
+	var pal: Dictionary = ThemeManager.get_palette()
+	var dark: bool = ThemeManager.is_dark()
+	var headers: PackedStringArray = seg.get("headers", PackedStringArray())
+	var aligns_v: Variant = seg.get("aligns", [])
+	var aligns: Array = aligns_v if aligns_v is Array else []
+	var rows_v: Variant = seg.get("rows", [])
+	var rows: Array = rows_v if rows_v is Array else []
+	var col_cnt: int = maxi(1, headers.size())
+	var row_cnt: int = rows.size()
+	var cell_fs: int = maxi(13, int(roundf(float(font_size) * 0.92)))
+	var hdr_fs: int = maxi(12, int(roundf(float(font_size) * 0.80)))
+
+	var outer: PanelContainer = PanelContainer.new()
+	outer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	outer.clip_contents = true
+	var outer_sb: StyleBoxFlat = StyleBoxFlat.new()
+	outer_sb.bg_color = Color("#0b1121") if dark else Color("#f8fafc")
+	outer_sb.border_color = pal["border"]
+	outer_sb.set_border_width_all(1)
+	outer_sb.set_corner_radius_all(8)
+	outer_sb.content_margin_left = 8
+	outer_sb.content_margin_right = 8
+	outer_sb.content_margin_top = 6
+	outer_sb.content_margin_bottom = 8
+	outer.add_theme_stylebox_override("panel", outer_sb)
+
+	var vbox: VBoxContainer = VBoxContainer.new()
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vbox.add_theme_constant_override("separation", 5)
+	outer.add_child(vbox)
+
+	var top_row: HBoxContainer = HBoxContainer.new()
+	top_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_row.add_theme_constant_override("separation", 8)
+	vbox.add_child(top_row)
+
+	var tbl_lbl: Label = Label.new()
+	tbl_lbl.text = "📊 Таблица · %d стлб. × %d стр." % [col_cnt, row_cnt]
+	tbl_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tbl_lbl.clip_text = true
+	tbl_lbl.add_theme_color_override("font_color", pal["text_muted"])
+	tbl_lbl.add_theme_font_size_override("font_size", hdr_fs)
+	top_row.add_child(tbl_lbl)
+
+	var copy_btn: Button = Button.new()
+	copy_btn.text = "📋 Копировать"
+	copy_btn.focus_mode = Control.FOCUS_NONE
+	copy_btn.custom_minimum_size = Vector2(0, 24)
+	copy_btn.add_theme_font_size_override("font_size", hdr_fs)
+	_apply_compact_action_btn_style(copy_btn, pal, 8, 2)
+	var raw_capture: String = str(seg.get("raw", ""))
+	copy_btn.pressed.connect(func():
+		DisplayServer.clipboard_set(raw_capture)
+		if is_instance_valid(copy_btn):
+			copy_btn.text = "✓ Скопировано"
+		if on_copy_text.is_valid():
+			on_copy_text.call(raw_capture)
+	)
+	top_row.add_child(copy_btn)
+
+	var col_widths: Array[float] = []
+	var char_w: float = maxf(6.5, float(cell_fs) * 0.56)
+	for ci in range(col_cnt):
+		var max_len: int = _estimate_md_cell_visible_len(headers[ci] if ci < headers.size() else "")
+		for r_var in rows:
+			var rc_arr: PackedStringArray = r_var
+			if ci < rc_arr.size():
+				max_len = maxi(max_len, _estimate_md_cell_visible_len(rc_arr[ci]))
+		col_widths.append(clampf(float(max_len) * char_w + 22.0, 68.0, 220.0))
+
+	var sc: ScrollContainer = ScrollContainer.new()
+	sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	sc.clip_contents = true
+	sc.mouse_filter = Control.MOUSE_FILTER_PASS
+	vbox.add_child(sc)
+
+	var grid_bg: PanelContainer = PanelContainer.new()
+	grid_bg.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var gbg_sb: StyleBoxFlat = StyleBoxFlat.new()
+	gbg_sb.bg_color = Color(pal["border"].r, pal["border"].g, pal["border"].b, 0.72)
+	gbg_sb.set_border_width_all(0)
+	gbg_sb.set_corner_radius_all(6)
+	gbg_sb.set_content_margin_all(1)
+	grid_bg.add_theme_stylebox_override("panel", gbg_sb)
+	sc.add_child(grid_bg)
+
+	var grid: GridContainer = GridContainer.new()
+	grid.columns = col_cnt
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", 1)
+	grid.add_theme_constant_override("v_separation", 1)
+	grid_bg.add_child(grid)
+
+	var hdr_bg_c: Color = Color(pal["accent"].r, pal["accent"].g, pal["accent"].b, 0.16 if dark else 0.12)
+	var even_bg_c: Color = Color("#111a31") if dark else Color("#ffffff")
+	var odd_bg_c: Color = Color("#0e1529") if dark else Color("#f1f5f9")
+	var c_head_col: String = "#f1f5f9" if dark else "#0f172a"
+
+	for ci in range(col_cnt):
+		var h_cell: PanelContainer = PanelContainer.new()
+		h_cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h_cell.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		h_cell.custom_minimum_size = Vector2(col_widths[ci], 0)
+		var h_sb: StyleBoxFlat = StyleBoxFlat.new()
+		h_sb.bg_color = hdr_bg_c
+		h_sb.set_border_width_all(0)
+		h_sb.content_margin_left = 8
+		h_sb.content_margin_right = 8
+		h_sb.content_margin_top = 6
+		h_sb.content_margin_bottom = 6
+		h_cell.add_theme_stylebox_override("panel", h_sb)
+		var h_raw: String = headers[ci] if ci < headers.size() else ""
+		var h_bb: String = "[color=%s][b]%s[/b][/color]" % [c_head_col, CommonStyle._format_md_inline(h_raw, dark)]
+		var al_h: int = int(aligns[ci]) if ci < aligns.size() else HORIZONTAL_ALIGNMENT_LEFT
+		if al_h == HORIZONTAL_ALIGNMENT_CENTER:
+			h_bb = "[center]" + h_bb + "[/center]"
+		elif al_h == HORIZONTAL_ALIGNMENT_RIGHT:
+			h_bb = "[right]" + h_bb + "[/right]"
+		var h_rtl: RichTextLabel = _make_rich_label(h_bb, cell_fs)
+		h_rtl.custom_minimum_size = Vector2(maxf(44.0, col_widths[ci] - 16.0), 0)
+		h_rtl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		h_cell.add_child(h_rtl)
+		grid.add_child(h_cell)
+
+	for ri in range(rows.size()):
+		var row_cells: PackedStringArray = rows[ri]
+		var row_bg_c: Color = even_bg_c if (ri % 2 == 0) else odd_bg_c
+		for ci in range(col_cnt):
+			var d_cell: PanelContainer = PanelContainer.new()
+			d_cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			d_cell.size_flags_vertical = Control.SIZE_EXPAND_FILL
+			d_cell.custom_minimum_size = Vector2(col_widths[ci], 0)
+			var d_sb: StyleBoxFlat = StyleBoxFlat.new()
+			d_sb.bg_color = row_bg_c
+			d_sb.set_border_width_all(0)
+			d_sb.content_margin_left = 8
+			d_sb.content_margin_right = 8
+			d_sb.content_margin_top = 5
+			d_sb.content_margin_bottom = 5
+			d_cell.add_theme_stylebox_override("panel", d_sb)
+			var d_raw: String = row_cells[ci] if ci < row_cells.size() else ""
+			var d_bb: String = CommonStyle._format_md_inline(d_raw, dark)
+			var al_d: int = int(aligns[ci]) if ci < aligns.size() else HORIZONTAL_ALIGNMENT_LEFT
+			if al_d == HORIZONTAL_ALIGNMENT_CENTER:
+				d_bb = "[center]" + d_bb + "[/center]"
+			elif al_d == HORIZONTAL_ALIGNMENT_RIGHT:
+				d_bb = "[right]" + d_bb + "[/right]"
+			var d_rtl: RichTextLabel = _make_rich_label(d_bb, cell_fs)
+			d_rtl.custom_minimum_size = Vector2(maxf(44.0, col_widths[ci] - 16.0), 0)
+			d_rtl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			d_cell.add_child(d_rtl)
+			grid.add_child(d_cell)
+	return outer
+
+static func _append_rendered_segments(container: VBoxContainer, raw_md: String, font_size: int, on_copy_text: Callable) -> void:
+	var segments: Array[Dictionary] = _split_markdown_segments(raw_md)
+	for seg in segments:
+		var stype: String = str(seg.get("type", "prose"))
+		if stype == "code":
+			container.add_child(_create_code_block_panel(str(seg.get("content", "")), str(seg.get("lang", "")), font_size, on_copy_text))
+		elif stype == "table":
+			container.add_child(_create_table_block_panel(seg, font_size, on_copy_text))
+		else:
+			var prose_txt: String = str(seg.get("content", "")).strip_edges()
+			if prose_txt != "":
+				container.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(prose_txt, font_size), font_size))
 
 static func _make_bottom_collapse_btn(label_txt: String, font_size: int, on_collapse: Callable) -> Button:
 	var pal: Dictionary = ThemeManager.get_palette()
@@ -1612,8 +1922,12 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 		asst_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		asst_panel.clip_contents = true
 		var a_sb: StyleBoxFlat = _make_message_card_style(false)
+		var is_err_card: bool = bool(e.get("interrupted_error", false)) or ("❌ Ошибка обращения к модели:" in raw_narrative) or ("❌ **Ошибка" in raw_narrative)
 		if is_summary_card:
 			a_sb.border_color = Color(accent_col.r, accent_col.g, accent_col.b, 0.55)
+		elif current_mode == "chat" and is_err_card:
+			var err_c_a: Color = Color("#f87171") if ThemeManager.is_dark() else Color("#dc2626")
+			a_sb.border_color = Color(err_c_a.r, err_c_a.g, err_c_a.b, 0.68)
 		elif current_mode == "chat" and a_in_tmp:
 			var tmp_c_a: Color = Color("#f59e0b") if ThemeManager.is_dark() else Color("#d97706")
 			a_sb.border_color = Color(tmp_c_a.r, tmp_c_a.g, tmp_c_a.b, 0.62)
@@ -1658,14 +1972,8 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			if on_delete_message.is_valid():
 				hdr_row.add_child(_create_delete_icon_button(idx_box, false, current_font_size, on_delete_message))
 			a_vbox.add_child(hdr_row)
-			var segments: Array[Dictionary] = _split_markdown_segments(raw_narrative)
-			for seg in segments:
-				if str(seg.get("type", "prose")) == "code":
-					a_vbox.add_child(_create_code_block_panel(str(seg.get("content", "")), str(seg.get("lang", "")), current_font_size, on_copy_text))
-				else:
-					var prose_txt: String = str(seg.get("content", "")).strip_edges()
-					if prose_txt != "":
-						a_vbox.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(prose_txt, current_font_size), current_font_size))
+			var chat_nar_clean: String = _sanitize_chat_legacy_bbcode(raw_narrative)
+			_append_rendered_segments(a_vbox, chat_nar_clean, current_font_size, on_copy_text)
 		else:
 			var g_hdr: HBoxContainer = HBoxContainer.new()
 			g_hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2500,14 +2808,7 @@ static func _create_agent_note_block(mc: Dictionary, font_size: int, on_copy_tex
 	var vbox: VBoxContainer = VBoxContainer.new()
 	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vbox.add_theme_constant_override("separation", 5)
-	var segs: Array[Dictionary] = _split_markdown_segments(note_txt)
-	for seg in segs:
-		if str(seg.get("type", "prose")) == "code":
-			vbox.add_child(_create_code_block_panel(str(seg.get("content", "")), str(seg.get("lang", "")), font_size, on_copy_text))
-		else:
-			var pt: String = str(seg.get("content", "")).strip_edges()
-			if pt != "":
-				vbox.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(pt, font_size), font_size))
+	_append_rendered_segments(vbox, _sanitize_chat_legacy_bbcode(note_txt), font_size, on_copy_text)
 	panel.add_child(vbox)
 	return panel
 
@@ -3865,11 +4166,20 @@ static func update_live_stream_card(ui: Dictionary, raw_text: String, status_tex
 				if fence_idx > pos:
 					var pre_prose: String = preview.substr(pos, fence_idx - pos).strip_edges()
 					if pre_prose != "":
+						var pre_segs: Array[Dictionary] = _split_markdown_segments(pre_prose)
 						var p_node: Variant = state.get("active_node", null)
-						if p_node is RichTextLabel and is_instance_valid(p_node):
-							(p_node as RichTextLabel).text = CommonStyle.markdown_to_bbcode(pre_prose, current_font_size)
+						if pre_segs.size() == 1 and str(pre_segs[0].get("type", "")) == "prose":
+							if p_node is RichTextLabel and is_instance_valid(p_node):
+								(p_node as RichTextLabel).text = CommonStyle.markdown_to_bbcode(pre_prose, current_font_size)
+							else:
+								body_box.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(pre_prose, current_font_size), current_font_size))
 						else:
-							body_box.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(pre_prose, current_font_size), current_font_size))
+							if p_node is Node and is_instance_valid(p_node):
+								var pn_c: Node = p_node as Node
+								if pn_c.get_parent() == body_box:
+									body_box.remove_child(pn_c)
+								pn_c.queue_free()
+							_append_rendered_segments(body_box, pre_prose, current_font_size, on_copy_text)
 				var lang_s: String = preview.substr(fence_idx + 3, hdr_nl - (fence_idx + 3)).strip_edges()
 				var cp: Dictionary = _create_live_code_panel(lang_s, current_font_size)
 				body_box.add_child(cp["panel"] as PanelContainer)
@@ -3885,11 +4195,20 @@ static func update_live_stream_card(ui: Dictionary, raw_text: String, status_tex
 			elif para_break != -1:
 				var para_txt: String = preview.substr(pos, para_break - pos).strip_edges()
 				if para_txt != "":
+					var p_segs: Array[Dictionary] = _split_markdown_segments(para_txt)
 					var p_node2: Variant = state.get("active_node", null)
-					if p_node2 is RichTextLabel and is_instance_valid(p_node2):
-						(p_node2 as RichTextLabel).text = CommonStyle.markdown_to_bbcode(para_txt, current_font_size)
+					if p_segs.size() == 1 and str(p_segs[0].get("type", "")) == "prose":
+						if p_node2 is RichTextLabel and is_instance_valid(p_node2):
+							(p_node2 as RichTextLabel).text = CommonStyle.markdown_to_bbcode(para_txt, current_font_size)
+						else:
+							body_box.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(para_txt, current_font_size), current_font_size))
 					else:
-						body_box.add_child(_make_rich_label(CommonStyle.markdown_to_bbcode(para_txt, current_font_size), current_font_size))
+						if p_node2 is Node and is_instance_valid(p_node2):
+							var pn2_c: Node = p_node2 as Node
+							if pn2_c.get_parent() == body_box:
+								body_box.remove_child(pn2_c)
+							pn2_c.queue_free()
+						_append_rendered_segments(body_box, para_txt, current_font_size, on_copy_text)
 				pos = para_break + 2
 				active_type = ""
 				state["active_type"] = ""

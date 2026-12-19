@@ -2502,8 +2502,12 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 	call_deferred("_dispatch_next_queued_request")
 
 func _on_stream_error(msg: String) -> void:
-	active_pending_task.clear()
 	var err_origin_mode: String = _active_gen_mode if _active_gen_mode != "" else story.current_mode
+	if not (sandbox_manager and sandbox_manager.is_generating_game) and err_origin_mode == "chat" and mcp_agent != null and mcp_agent.is_active() and mcp_agent.has_method("can_auto_retry_stream_error") and bool(mcp_agent.call("can_auto_retry_stream_error", msg)):
+		_tray_has_error = false
+		mcp_agent.call("retry_after_stream_error", msg)
+		return
+	active_pending_task.clear()
 	_active_gen_mode = ""
 	_active_gen_kind = ""
 	_active_gen_action = ""
@@ -2563,8 +2567,9 @@ func _on_stream_error(msg: String) -> void:
 
 	if err_origin_mode == "chat":
 		var healed_err_part: String = NarrativeManager.heal_partial_markdown(partial_text)
-		var err_block: String = "[color=#f87171]❌ Ошибка обращения к модели:\n" + msg + "[/color]"
-		var combined_nar: String = (healed_err_part + "\n\n[color=#fbbf24]⚠️ Ответ прерван:[/color]\n" + err_block) if healed_err_part != "" else err_block
+		var quoted_msg: String = "> " + msg.strip_edges().replace("\n", "\n> ")
+		var err_block: String = "> ❌ **Ошибка обращения к модели:**\n" + quoted_msg
+		var combined_nar: String = (healed_err_part + "\n\n> ⚠️ **Ответ прерван:**\n" + err_block) if healed_err_part != "" else err_block
 		var err_atts: Array = []
 		if pc_copy.has("attachments") and pc_copy["attachments"] is Array:
 			err_atts = (pc_copy["attachments"] as Array).duplicate(true)
@@ -2644,13 +2649,15 @@ func _on_stream_error(msg: String) -> void:
 
 func _on_models_loaded(count: int, err: String) -> void:
 	if count > 0:
-		story.add_story_entry("", "[color=#38bdf8]🟢 Список моделей обновлен (%d шт.)[/color]" % count)
+		var ok_msg: String = ("🟢 **Список моделей обновлён (%d шт.)**" % count) if story.current_mode == "chat" else ("[color=#38bdf8]🟢 Список моделей обновлен (%d шт.)[/color]" % count)
+		story.add_story_entry("", ok_msg)
 		if api != null and api.has_method("fetch_active_model_context_limit"):
 			api.fetch_active_model_context_limit(get_tree())
 	else:
 		_tray_has_error = true
 		_update_tray_indicator()
-		story.add_story_entry("", "[color=#f87171]❌ Ошибка моделей от %s:\n%s[/color]" % [api.base_url, err])
+		var fail_msg: String = ("> ❌ **Ошибка моделей от %s:**\n> %s" % [api.base_url, err.replace("\n", "\n> ")]) if story.current_mode == "chat" else ("[color=#f87171]❌ Ошибка моделей от %s:\n%s[/color]" % [api.base_url, err])
+		story.add_story_entry("", fail_msg)
 
 func _on_clear_mode_pressed() -> void:
 	if remote_manager != null and remote_manager.client_active:
@@ -8485,7 +8492,7 @@ func _recover_crash_checkpoint_if_any() -> bool:
 		clear_live_recovery_checkpoint()
 		return false
 
-	var banner_txt: String = "[color=#fbbf24]⚠️ Сессия была аварийно завершена — восстановлены выполненные шаги (%d) и частичный ответ из автосохранения. Нажмите «▶ Продолжить с места обрыва», чтобы модель продолжила без повторения сделанной работы.[/color]" % cp_calls.size()
+	var banner_txt: String = "> ⚠️ **Сессия была аварийно завершена** — восстановлены выполненные шаги (%d) и частичный ответ из автосохранения. Нажмите «▶ Продолжить с места обрыва», чтобы модель продолжила без повторения сделанной работы." % cp_calls.size()
 	var combined_nar: String = (cp_nar + "\n\n" + banner_txt) if cp_nar != "" else banner_txt
 	var cp_no_ctx: bool = bool(cp.get("no_context", false))
 	var cp_tmp_ctx: bool = bool(cp.get("temp_context", false))
@@ -8532,6 +8539,10 @@ func _strip_interruption_banners(raw_nar: String) -> String:
 	for marker in [
 		"\n\n> ⏹️ _Ответ остановлен пользователем_",
 		"> ⏹️ _Генерация ответа остановлена пользователем_",
+		"\n\n> ⚠️ **Ответ прерван:**",
+		"> ⚠️ **Ответ прерван:**",
+		"\n\n> ⚠️ **Сессия была аварийно завершена**",
+		"> ⚠️ **Сессия была аварийно завершена**",
 		"\n\n[color=#fbbf24]⚠️ Ответ прерван:[/color]",
 		"\n\n[color=#fbbf24]⚠️ Сессия была аварийно завершена",
 		"[color=#fbbf24]⚠️ Сессия была аварийно завершена"
@@ -8539,9 +8550,14 @@ func _strip_interruption_banners(raw_nar: String) -> String:
 		var idx: int = out.find(marker)
 		if idx >= 0:
 			out = out.substr(0, idx)
-	var err_idx: int = out.find("[color=#f87171]❌ Ошибка обращения к модели:")
-	if err_idx >= 0:
-		out = out.substr(0, err_idx)
+	for err_m in [
+		"\n\n> ❌ **Ошибка обращения к модели:**",
+		"> ❌ **Ошибка обращения к модели:**",
+		"[color=#f87171]❌ Ошибка обращения к модели:"
+	]:
+		var err_idx: int = out.find(err_m)
+		if err_idx >= 0:
+			out = out.substr(0, err_idx)
 	return out.strip_edges()
 
 func resume_interrupted_entry(entry_idx: int) -> void:

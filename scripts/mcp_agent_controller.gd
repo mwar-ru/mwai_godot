@@ -30,6 +30,7 @@ var _waiting_user_approval: bool = false
 var _step: int = 0
 var _step_budget: int = 0
 var _overflow_retries: int = 0
+var _stream_error_retries: int = 0
 var _intent_nudges: int = 0
 var _truncated_call_retries: int = 0
 var _last_step_prompt_tokens: int = 0
@@ -246,6 +247,7 @@ func clear_paused_state() -> void:
 	_step = 0
 	_step_budget = max_steps_limit
 	_overflow_retries = 0
+	_stream_error_retries = 0
 	_intent_nudges = 0
 	_truncated_call_retries = 0
 	_self_check_nudges = 0
@@ -393,6 +395,41 @@ func retry_after_reasoning_loop() -> bool:
 	_compact_agent_messages_if_needed()
 	api.send_chat(_messages, host.get_tree(), false)
 	return true
+
+func can_auto_retry_stream_error(err_msg: String) -> bool:
+	if not _active or _canceled_by_user or _stream_error_retries >= 2:
+		return false
+	if api == null or host == null or host.get_tree() == null:
+		return false
+	var low: String = err_msg.to_lower()
+	for fatal_m in ["http 400", "http 401", "http 403", "http 404", "freeusagelimiterror", "free_limit", "modelnotfounderror", "exceed_context_size", "reasoning_effort", "неверный api", "unauthorized", "forbidden", "invalid_api_key"]:
+		if fatal_m in low:
+			return false
+	for trans_m in ["сервер закрыл поток", "пустой поток", "сбой соединения", "ошибка запроса", "таймаут", "соединение с сервером прервано", "ошибка подключения", "переподключ", "http 429", "http 500", "http 502", "http 503", "http 504", "timed out", "connection", "stream", "reset"]:
+		if trans_m in low:
+			return true
+	return false
+
+func retry_after_stream_error(err_msg: String) -> void:
+	if not can_auto_retry_stream_error(err_msg):
+		return
+	_stream_error_retries += 1
+	var attempt_n: int = _stream_error_retries
+	var wait_s: float = 2.0 if ("http 429" in err_msg.to_lower()) else (0.9 * float(attempt_n))
+	var st_msg: String = "🔄 Сбой потока — автоматически повторяю запрос (%d/2)..." % attempt_n
+	if ui.has("live_status_label") and ui["live_status_label"] != null:
+		ui["live_status_label"].text = st_msg
+	if host != null and host.has_method("reset_live_stream_turn"):
+		host.call("reset_live_stream_turn", st_msg)
+	elif host != null and host.has_method("set_live_stream_status"):
+		host.call("set_live_stream_status", st_msg)
+	var tr: SceneTree = host.get_tree()
+	if tr != null:
+		await tr.create_timer(wait_s).timeout
+	if not _active or _canceled_by_user or api == null or host == null:
+		return
+	_compact_agent_messages_if_needed()
+	api.send_chat(_messages, host.get_tree(), false)
 
 func on_stream_error() -> void:
 	clear_paused_state()
@@ -609,6 +646,7 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 	_messages.append(cur_u_msg)
 
 	_overflow_retries = 0
+	_stream_error_retries = 0
 	_intent_nudges = 0
 	_truncated_call_retries = 0
 	_self_check_nudges = 0
@@ -1565,6 +1603,7 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 	if _canceled_by_user:
 		return
 	_overflow_retries = 0
+	_stream_error_retries = 0
 	var clean_step_th: String = thinking.strip_edges()
 	if clean_step_th != "":
 		_thinking = (_thinking + "\n\n" + clean_step_th).strip_edges()

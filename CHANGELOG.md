@@ -2,6 +2,17 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.8.10]
+### Fixed & Improved
+- **Placeholder-Safe Markdown/URL Formatting & Structured Table Rendering (Host + Remote Client)** (`scripts/styles/common_style.gd`, `scripts/narrative_manager.gd`):
+  - Isolated inline code, Markdown links (supporting balanced parentheses inside URLs), angle autolinks, and bare URLs with trailing formatting/bracket trimming (`*`, `_`, `~`, quotes, `[lb]`) before applying bold/strikethrough/italic (including word-boundary `_italic_`), fixing broken `**https://...**` → `]https://...**` BBCode output.
+  - Added ordered list formatting and Markdown table fallback inside `CommonStyle.markdown_to_bbcode()` plus full GFM Markdown table parsing and responsive `GridContainer` + horizontal `ScrollContainer` rendering (`_create_table_block_panel()`) across finalized messages, intermediate agent notes, and live streaming on both host and remote client.
+- **Clean Error/Interruption Banners & Legacy `[color=...]` Cleanup** (`scripts/main.gd`, `scripts/narrative_manager.gd`):
+  - Replaced literal `[color=...]` BBCode tags emitted in Chat error, crash-recovery, model-refresh, and save entries with clean Markdown, updated `_strip_interruption_banners()`, added error card border tinting, and sanitized legacy `[color=...]` tags outside code blocks in Chat rendering.
+- **Automatic Empty-Stream & Transient Stream-Error Retries** (`scripts/api_client.gd`, `scripts/mcp_agent_controller.gd`, `scripts/main.gd`):
+  - Expanded `ApiClient`'s empty-stream auto-retry to recover even when the server returns non-zero bytes/SSE events (e.g. `finish_reason=tool_calls` with empty content) while keeping cancellation responsive during the retry timer.
+  - Added up to 2 automatic retries with backoff in `McpAgentController.retry_after_stream_error()` (wired from `Main._on_stream_error()`) for transient stream drops, timeouts, connection resets, and HTTP 429/5xx responses.
+
 ## [0.8.9]
 ### Fixed & Improved
 - **Native `tool_calls` Fallback, `<details>` Cleanup & Unparsed Tool-Call Recovery** (`scripts/api_client.gd`, `scripts/mcp_manager.gd`, `scripts/mcp_agent_controller.gd`, `scripts/narrative_manager.gd`, `scripts/project_mode_manager.gd`):
