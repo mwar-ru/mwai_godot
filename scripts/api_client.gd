@@ -1676,6 +1676,7 @@ func _build_openai_responses_request(messages: Array, is_game: bool, req_fast_mo
 func _extract_delta(json: Dictionary) -> Dictionary:
 	var r_chunk: String = ""
 	var c_chunk: String = ""
+	var tc_arr: Array = []
 	var ev_type: String = str(json.get("type", ""))
 	if ev_type == "response.output_text.delta":
 		c_chunk = str(json.get("delta", ""))
@@ -1694,11 +1695,17 @@ func _extract_delta(json: Dictionary) -> Dictionary:
 		r_chunk = str(raw_r) if raw_r != null else ""
 		var raw_c: Variant = delta_obj.get("content", "")
 		c_chunk = str(raw_c) if raw_c != null else ""
+		var raw_tc: Variant = delta_obj.get("tool_calls", null)
+		if raw_tc is Array:
+			tc_arr = raw_tc as Array
 	elif json.has("message"):
 		var msg_obj: Variant = json["message"]
 		if msg_obj is Dictionary:
-			r_chunk = str(msg_obj.get("thinking", ""))
-			c_chunk = str(msg_obj.get("content", ""))
+			r_chunk = str((msg_obj as Dictionary).get("thinking", ""))
+			c_chunk = str((msg_obj as Dictionary).get("content", ""))
+			var m_tc: Variant = (msg_obj as Dictionary).get("tool_calls", null)
+			if m_tc is Array:
+				tc_arr = m_tc as Array
 		elif msg_obj is String:
 			c_chunk = msg_obj
 	elif json.has("response") and json["response"] is String:
@@ -1711,6 +1718,8 @@ func _extract_delta(json: Dictionary) -> Dictionary:
 			if p is Dictionary:
 				if bool(p.get("thought", false)):
 					r_chunk += str(p.get("text", ""))
+				elif p.has("functionCall") and p["functionCall"] is Dictionary:
+					tc_arr.append(p["functionCall"])
 				else:
 					c_chunk += str(p.get("text", ""))
 	elif str(json.get("type", "")) == "content_block_delta":
@@ -1719,7 +1728,67 @@ func _extract_delta(json: Dictionary) -> Dictionary:
 			r_chunk = str(d.get("thinking", ""))
 		else:
 			c_chunk = str(d.get("text", ""))
-	return {"r": r_chunk, "c": c_chunk}
+	var res_d: Dictionary = {"r": r_chunk, "c": c_chunk}
+	if not tc_arr.is_empty():
+		res_d["tc"] = tc_arr
+	return res_d
+
+func _accumulate_native_tool_calls(tc_arr: Array, state: Dictionary) -> void:
+	if tc_arr.is_empty():
+		return
+	var ntc_v: Variant = state.get("native_tool_calls", {})
+	var ntc_map: Dictionary = (ntc_v as Dictionary) if ntc_v is Dictionary else {}
+	for tci in range(tc_arr.size()):
+		var tc_item: Variant = tc_arr[tci]
+		if not (tc_item is Dictionary):
+			continue
+		var tc_d: Dictionary = tc_item as Dictionary
+		var idx_key: String = str(int(tc_d.get("index", tci)))
+		if not ntc_map.has(idx_key):
+			ntc_map[idx_key] = {"name": "", "args_str": ""}
+		var slot: Dictionary = ntc_map[idx_key] as Dictionary
+		var fn_v: Variant = tc_d.get("function", null)
+		if fn_v is Dictionary:
+			var fn_d: Dictionary = fn_v as Dictionary
+			var fn_nm: String = str(fn_d.get("name", "")).strip_edges()
+			if fn_nm != "":
+				slot["name"] = fn_nm
+			var fn_args_v: Variant = fn_d.get("arguments", null)
+			if fn_args_v is Dictionary:
+				slot["args_str"] = JSON.stringify(fn_args_v)
+			elif fn_args_v != null:
+				slot["args_str"] = str(slot.get("args_str", "")) + str(fn_args_v)
+		elif tc_d.has("name"):
+			var direct_nm: String = str(tc_d.get("name", "")).strip_edges()
+			if direct_nm != "":
+				slot["name"] = direct_nm
+			if tc_d.has("args"):
+				slot["args_str"] = JSON.stringify(tc_d["args"]) if tc_d["args"] is Dictionary else str(tc_d["args"])
+	state["native_tool_calls"] = ntc_map
+
+func _materialize_native_tool_calls(state: Dictionary) -> String:
+	var ntc_v: Variant = state.get("native_tool_calls", {})
+	if not (ntc_v is Dictionary) or (ntc_v as Dictionary).is_empty():
+		return ""
+	var ntc_map: Dictionary = ntc_v as Dictionary
+	var idx_keys: Array[int] = []
+	for k in ntc_map.keys():
+		idx_keys.append(int(k))
+	idx_keys.sort()
+	var out_blocks: Array[String] = []
+	for ik in idx_keys:
+		var slot_v: Variant = ntc_map.get(str(ik), {})
+		if not (slot_v is Dictionary):
+			continue
+		var slot: Dictionary = slot_v as Dictionary
+		var t_nm: String = str(slot.get("name", "")).strip_edges()
+		if t_nm == "":
+			continue
+		var raw_a: String = str(slot.get("args_str", "")).strip_edges()
+		var parsed_a: Variant = JSON.parse_string(raw_a) if raw_a != "" else {}
+		var args_val: Variant = parsed_a if parsed_a is Dictionary else ({} if raw_a == "" else raw_a)
+		out_blocks.append("<mcp_call>" + safe_json_stringify({"tool": t_nm, "arguments": args_val}) + "</mcp_call>")
+	return "\n".join(out_blocks)
 
 func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool, state: Dictionary) -> void:
 	state["stream_parsed_any"] = true
@@ -1735,6 +1804,12 @@ func _process_stream_chunk(json: Dictionary, req_fast_mode: bool, is_game: bool,
 	var delta: Dictionary = _extract_delta(json)
 	var r_chunk: String = str(delta.get("r", ""))
 	var c_chunk: String = str(delta.get("c", ""))
+	if delta.has("tc") and delta["tc"] is Array:
+		_accumulate_native_tool_calls(delta["tc"] as Array, state)
+		var now_tok_tc: int = Time.get_ticks_msec()
+		if int(state.get("first_token_time", 0)) == 0:
+			state["first_token_time"] = now_tok_tc
+		state["last_token_time"] = now_tok_tc
 
 	if r_chunk != "":
 		state["is_in_reasoning_field"] = true
@@ -2116,7 +2191,7 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		"first_token_time": 0, "last_token_time": 0, "api_tok_per_sec": 0.0, "api_eval_duration_sec": 0.0,
 		"thinking_end_time": 0, "content_start_time": 0,
 		"stream_parsed_any": false, "is_in_think_tag": false, "is_in_reasoning_field": false,
-		"narrative_text": "", "thinking_text": "", "finish_reason": "", "sse_events_count": 0
+		"narrative_text": "", "thinking_text": "", "finish_reason": "", "sse_events_count": 0, "native_tool_calls": {}
 	}
 	var raw_bytes_received: int = 0
 	var raw_stream: String = ""
@@ -2239,7 +2314,10 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 				_has_active_request = false
 				stream_error.emit("Ошибка API: " + str(json_fb["error"]))
 				return
-			var extracted: String = str(_extract_delta(json_fb).get("c", ""))
+			var delta_fb: Dictionary = _extract_delta(json_fb)
+			if delta_fb.has("tc") and delta_fb["tc"] is Array:
+				_accumulate_native_tool_calls(delta_fb["tc"] as Array, state)
+			var extracted: String = str(delta_fb.get("c", ""))
 			if extracted == "" and json_fb.has("choices") and json_fb["choices"] is Array and json_fb["choices"].size() > 0:
 				extracted = str(json_fb["choices"][0].get("message", {}).get("content", ""))
 			if extracted != "":
@@ -2274,6 +2352,9 @@ func send_chat(messages: Array, tree: SceneTree, is_game: bool = false, expect_j
 		if thinking_str == "":
 			thinking_str = extracted_think
 		narrative_str = LLMJsonParser.strip_think_tag(narrative_str)
+	var native_calls_xml: String = _materialize_native_tool_calls(state)
+	if native_calls_xml != "" and not narrative_str.contains("<mcp_call") and not narrative_str.contains("<tool_call"):
+		narrative_str = (narrative_str.strip_edges() + "\n" + native_calls_xml).strip_edges()
 
 	var est_think_tok: int = int(state["thinking_tokens"])
 	var est_cont_tok: int = int(state["content_tokens"])

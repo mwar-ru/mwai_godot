@@ -2821,7 +2821,9 @@ static func clean_live_stream_preview(raw_text: String) -> String:
 		cleaned = _re_live_call.sub(cleaned, "", true)
 		cleaned = _re_live_learn.sub(cleaned, "", true)
 		cleaned = _re_live_think.sub(cleaned, "", true)
-		for open_xml in ["<mcp_call", "<mcp_learn", "<think", "<tool_call", "<api_call", "<function=mcp_call", "<function=tool_call"]:
+		var re_live_fn: RegEx = RegEx.create_from_string("(?si)<(function|invoke)(?:\\s*=|\\s+(?:name|tool)\\s*=)[^>]*>.*?</\\1>")
+		cleaned = re_live_fn.sub(cleaned, "", true)
+		for open_xml in ["<mcp_call", "<mcp_learn", "<think", "<tool_call", "<api_call", "<function=", "<function ", "<invoke=", "<invoke "]:
 			var ox: int = cleaned.to_lower().find(open_xml)
 			if ox != -1:
 				cleaned = cleaned.substr(0, ox)
@@ -2829,6 +2831,14 @@ static func clean_live_stream_preview(raw_text: String) -> String:
 			if cleaned.to_lower().contains(orphan_tag):
 				var re_orph: RegEx = RegEx.create_from_string("(?i)" + orphan_tag)
 				cleaned = re_orph.sub(cleaned, "", true)
+		var re_live_det: RegEx = RegEx.create_from_string("(?si)<details(?:\\s[^>]*)?>\\s*(?:<summary(?:\\s[^>]*)?>[\\s\\S]*?</summary>\\s*)?</details>")
+		for _ld_i in range(3):
+			var next_ld: String = re_live_det.sub(cleaned, "", true)
+			if next_ld == cleaned:
+				break
+			cleaned = next_ld
+		var re_live_det_open: RegEx = RegEx.create_from_string("(?si)<details(?:\\s[^>]*)?>\\s*(?:<summary(?:\\s[^>]*)?>[\\s\\S]*?</summary>)?\\s*$")
+		cleaned = re_live_det_open.sub(cleaned, "", true)
 	if cleaned.find("```") != -1:
 		if _re_live_fence_mcp == null:
 			_re_live_fence_mcp = RegEx.create_from_string("(?si)(?:^|\n)[ \t]*```[ \t]*(?:mcp_call|mcp_learn|tool_call|function_call)[^\n]*\n.*?\n[ \t]*```")

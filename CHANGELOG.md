@@ -2,6 +2,14 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.8.9]
+### Fixed & Improved
+- **Native `tool_calls` Fallback, `<details>` Cleanup & Unparsed Tool-Call Recovery** (`scripts/api_client.gd`, `scripts/mcp_manager.gd`, `scripts/mcp_agent_controller.gd`, `scripts/narrative_manager.gd`, `scripts/project_mode_manager.gd`):
+  - Captured OpenAI/Ollama/Gemini native `delta.tool_calls` / `functionCall` chunks in `ApiClient` and materialized them into `<mcp_call>` blocks when text content omits inline XML calls.
+  - Added balanced JSON trailing-junk trimming in `_try_parse_call_json_variant()`, `<invoke>` tag support, `has_unparsed_tool_call_block()` with auto-retry and transparent fallback warnings (never silently hiding unparsed blocks), multi-pass empty `<details>`/`<summary>` cleanup in `strip_mcp_call_blocks()` and `clean_live_stream_preview()`, and explicit prompt rules banning `<details>` wrappers and toolless intent stubs.
+- **Trailing Multi-Paragraph Intent Continuation & Thinking-Only Auto-Nudge** (`scripts/mcp_agent_controller.gd`):
+  - Upgraded `_looks_like_unexecuted_intent()` to strip `<details>`/`<summary>` tags, inspect the trailing non-empty line and last sentence across multi-paragraph replies (up to 2400 chars), recognize `"вызываю"` and tool-name stubs alongside Russian/English present-continuous prefixes, auto-nudge thinking-only stops, and raise the nudge limit to `3`.
+
 ## [0.8.8]
 ### Fixed & Improved
 - **Host & Client Parity: Device Badges, Synced Queue & Queue Actions** (`scripts/mcp_agent_controller.gd`, `scripts/narrative_manager.gd`, `scripts/main.gd`):

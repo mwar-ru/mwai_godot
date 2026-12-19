@@ -1120,6 +1120,7 @@ func build_project_system_prompt(compact: bool = false) -> String:
 	lines.append("7. Для вызова инструментов проекта используй ТОЧНО этот формат блока (можно вызывать несколько инструментов подряд):")
 	lines.append("<mcp_call>{\"server\":\"project\",\"tool\":\"project_read_file\",\"arguments\":{\"path\":\"README.md\"}}</mcp_call>")
 	lines.append("(Также поддерживаются блоки ```mcp_call ... ```.)")
+	lines.append("ЗАПРЕЩЕНО оборачивать <mcp_call> в HTML-теги <details>/<summary>, а также писать пустые фразы-обещания («Вызываю инструменты.», «Читаю код...») без реального блока <mcp_call> в том же ответе.")
 	lines.append("Доступные инструменты проекта (server: \"project\"):")
 	lines.append("- project_list_files: {\"path\": \"\", \"max_depth\": 3} — список файлов и папок в проекте")
 	lines.append("- project_read_file: {\"path\": \"dir/file.ext\", \"start_line\": 1, \"end_line\": 250} — чтение файла с номерами строк")

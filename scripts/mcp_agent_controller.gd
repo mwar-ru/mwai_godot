@@ -1449,44 +1449,94 @@ func _looks_like_unexecuted_intent(raw_text: String) -> bool:
 	var txt: String = mcp_manager.strip_mcp_call_blocks(raw_text) if mcp_manager != null else raw_text
 	if mcp_manager != null:
 		txt = mcp_manager.strip_mcp_learn_blocks(txt)
+	var re_det_tags: RegEx = RegEx.create_from_string("(?is)</?(?:details|summary)(?:\\s[^>]*)?>")
+	txt = re_det_tags.sub(txt, " ", true)
 	txt = txt.strip_edges()
-	if txt.is_empty() or txt.length() > 320:
+	if txt.is_empty() or txt.length() > 2400:
 		return false
-	if txt.contains("```") or txt.contains("?"):
+	var lo_full: String = txt.to_lower()
+	var ne_lines: Array[String] = []
+	for raw_ln in txt.split("\n"):
+		var tr_ln: String = raw_ln.strip_edges()
+		if tr_ln != "":
+			ne_lines.append(tr_ln)
+	if ne_lines.is_empty():
 		return false
-	if txt.contains("\n- ") or txt.contains("\n* ") or txt.contains("\n1."):
+	var strip_md_edges: Callable = func(s_in: String) -> String:
+		var res: String = s_in.strip_edges()
+		while res.length() > 0 and res.substr(0, 1) in ["*", "_", "`", ">", "-", " "]:
+			res = res.substr(1).strip_edges()
+		while res.length() > 0 and res.substr(res.length() - 1, 1) in ["*", "_", "`"]:
+			res = res.substr(0, res.length() - 1).strip_edges()
+		return res
+	var last_line: String = str(strip_md_edges.call(ne_lines[ne_lines.size() - 1]))
+	if last_line == "" or last_line.ends_with("?"):
 		return false
-	var lo: String = txt.to_lower()
-	var done_markers: Array[String] = ["готово", "выполнено", "завершено", "сделано", "исправлено", "добавлено", "обновлено", "done", "completed", "finished"]
+	var last_dot: int = last_line.rfind(". ")
+	var last_bang: int = last_line.rfind("! ")
+	var sep_idx: int = maxi(last_dot, last_bang)
+	var last_sent: String = str(strip_md_edges.call(last_line.substr(sep_idx + 2) if sep_idx != -1 else last_line))
+	var last_line_lo: String = last_line.to_lower()
+	var last_sent_lo: String = last_sent.to_lower()
+	var cond_markers: Array[String] = ["если ", "при необходимости", "могу ", "вы можете", "можно ", "if needed", "if you want", "i can "]
+	var is_conditional_tail: bool = false
+	for cm in cond_markers:
+		if last_sent_lo.contains(cm):
+			is_conditional_tail = true
+			break
+	var done_markers: Array[String] = ["готово", "выполнено", "завершено", "сделано", "исправлено", "добавлено", "обновлено", "исправил", "добавил", "обновил", "done", "completed", "finished"]
+	var check_done_target: String = lo_full if txt.length() <= 320 else last_sent_lo
 	for dm in done_markers:
-		if lo.contains(dm):
+		if check_done_target.contains(dm):
 			return false
-	if txt.ends_with(":") and txt.length() <= 220:
-		return true
 	var intent_prefixes: Array[String] = [
-		"читаю", "дочитываю", "смотрю", "просматриваю", "проверяю", "перепроверяю",
-		"изучаю", "ищу", "открываю", "анализирую", "исследую", "сверяю",
-		"выполняю", "запускаю", "правлю", "редактирую", "обновляю", "приступаю", "начинаю",
-		"reading ", "checking ", "inspecting ", "searching ", "looking at", "opening ",
-		"analyzing ", "running ", "updating ", "editing ", "fixing ", "writing "
+		"вызываю", "читаю", "дочитываю", "смотрю", "просматриваю", "проверяю", "перепроверяю",
+		"изучаю", "ищу", "открываю", "анализирую", "исследую", "сверяю", "выполняю",
+		"запускаю", "правлю", "редактирую", "обновляю", "приступаю", "начинаю",
+		"дополняю", "пишу", "создаю", "исправляю", "продолжаю",
+		"calling ", "invoking ", "reading ", "checking ", "inspecting ", "searching ", "looking at", "opening ",
+		"analyzing ", "running ", "updating ", "editing ", "fixing ", "writing ",
+		"project_list_files", "project_read_file", "project_write_file", "project_edit_file", "project_search_text", "project_inspect_image", "web_search", "web_fetch"
 	]
-	for ip in intent_prefixes:
-		if lo.begins_with(ip):
-			return true
+	var match_prefix: Callable = func(cand: String, ip: String) -> bool:
+		if ip.ends_with(" "):
+			return cand.begins_with(ip)
+		return cand == ip or cand.begins_with(ip + " ") or cand.begins_with(ip + ".") or cand.begins_with(ip + ",") or cand.begins_with(ip + ":") or cand.begins_with(ip + "—") or cand.begins_with(ip + "-")
+	var tail_safe: bool = (not is_conditional_tail) and (not last_sent_lo.contains("```")) and (not last_sent_lo.contains("?")) and last_sent.length() <= 220
+	if tail_safe:
+		for ip in intent_prefixes:
+			if bool(match_prefix.call(last_sent_lo, ip)) or bool(match_prefix.call(last_line_lo, ip)):
+				return true
+		if last_line.ends_with(":") and last_line.length() <= 180:
+			if txt.length() <= 220:
+				return true
+			for act_w in ["читаю", "вызываю", "провер", "посмотр", "изуч", "откро", "запущ", "инструмент", "reading", "checking", "calling", "inspect"]:
+				if last_line_lo.contains(act_w):
+					return true
 	var intent_markers: Array[String] = [
+		"вызываю инструмент", "для чтения кода", "читаю хвост", "прочитаю хвост", "продолжу чтение",
 		"проверю", "посмотрю", "изучу", "открою", "прочитаю", "ознакомлюсь",
 		"начну с", "сначала провер", "сначала посмотр", "сначала изуч", "сначала прочита",
 		"сейчас провер", "сейчас посмотр", "сейчас изуч", "сейчас чита", "сейчас запущ", "сейчас откро", "сейчас ищ",
 		"теперь провер", "теперь посмотр", "теперь изуч", "теперь чита", "далее чита", "далее провер",
 		"давай провер", "давайте провер", "давайте посмотр", "перейду к", "приступлю к",
 		"выполню проверку", "проанализирую текущ", "продолжаю чтен", "продолжаю провер",
+		"calling tool", "invoking tool",
 		"let me check", "let me inspect", "let me look", "let me read", "let me examine",
 		"i will check", "i'll check", "i'll inspect", "i'll look", "i'll read", "i'll start by", "let's check", "first, let me",
 		"i'm reading", "i'm checking", "i am reading", "i am checking", "now reading", "now checking"
 	]
-	for im in intent_markers:
-		if lo.contains(im):
-			return true
+	if tail_safe:
+		for im in intent_markers:
+			if last_sent_lo.contains(im):
+				return true
+	if txt.length() <= 320 and not txt.contains("```") and not txt.contains("?") and not txt.contains("\n- ") and not txt.contains("\n* ") and not txt.contains("\n1."):
+		for ip in intent_prefixes:
+			if bool(match_prefix.call(lo_full, ip)):
+				return true
+		for im in intent_markers:
+			if lo_full.contains(im) and not is_conditional_tail:
+				return true
 	return false
 
 func _looks_like_hallucinated_work(raw_text: String) -> bool:
@@ -1594,8 +1644,9 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		NarrativeManager.scroll_to_bottom(ui)
 		return
 
-	# Авто-повтор при оборванном/повреждённом блоке вызова инструмента (<tool_call>/<mcp_call> без закрытия или битый JSON)
-	if _truncated_call_retries < 2 and _has_actionable_tools() and mcp_manager != null and mcp_manager.has_truncated_tool_call(narrative):
+	# Авто-повтор при оборванном/повреждённом блоке вызова инструмента (<tool_call>/<mcp_call> без закрытия или нераспознанный блок)
+	var has_unparsed_call: bool = (mcp_manager != null and (mcp_manager.has_unparsed_tool_call_block(narrative) if mcp_manager.has_method("has_unparsed_tool_call_block") else mcp_manager.has_truncated_tool_call(narrative)))
+	if _truncated_call_retries < 2 and _has_actionable_tools() and has_unparsed_call:
 		_truncated_call_retries += 1
 		var partial_clean: String = mcp_manager.strip_mcp_call_blocks(narrative)
 		partial_clean = mcp_manager.strip_mcp_learn_blocks(partial_clean).strip_edges()
@@ -1603,7 +1654,7 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 			_messages.append({"role": "assistant", "content": partial_clean})
 		_messages.append({
 			"role": "user",
-			"content": "[TOOL_CALL_SYNTAX_ERROR] Твой последний вызов инструмента был оборван или имел некорректный синтаксис (XML/JSON не закрыт или смешаны теги <function=...>/<parameter=...>). НЕ пиши XML-параметры — отправь СТРОГО валидный JSON внутри <mcp_call>{\"server\":\"...\",\"tool\":\"...\",\"arguments\":{...}}</mcp_call>. Если редактируешь большой файл, используй project_edit_file вместо перезаписи целиком."
+			"content": "[TOOL_CALL_SYNTAX_ERROR] Твой последний вызов инструмента был оборван или имел некорректный синтаксис (битый JSON, смешанный XML <function=...>/<parameter=...> или лишние HTML-теги <details>). НЕ оборачивай вызов в <details>/<summary> и НЕ пиши XML-параметры — отправь СТРОГО валидный JSON внутри <mcp_call>{\"server\":\"...\",\"tool\":\"...\",\"arguments\":{...}}</mcp_call>. Если редактируешь большой файл, используй project_edit_file вместо перезаписи целиком."
 		})
 		var retry_st: String = "🔧 Вызов инструмента был повреждён/оборван — прошу модель повторить корректно (%d/2)..." % _truncated_call_retries
 		ui["live_status_label"].text = retry_st
@@ -1615,17 +1666,20 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		api.send_chat(_messages, host.get_tree(), false)
 		return
 
-	# Авто-подталкивание при «холостом намерении» (модель пообещала проверить/посмотреть, но забыла вызвать <mcp_call>)
-	if _intent_nudges < 2 and _has_actionable_tools() and _looks_like_unexecuted_intent(narrative):
+	# Авто-подталкивание при «холостом намерении» (модель пообещала проверить/вызвать инструменты, но не вывела <mcp_call>) или при остановке на одних размышлениях
+	var is_think_only_stub: bool = narrative.strip_edges().begins_with("⚠️ Модель вернула только блок размышлений")
+	if _intent_nudges < 3 and _has_actionable_tools() and (is_think_only_stub or _looks_like_unexecuted_intent(narrative)):
 		_intent_nudges += 1
-		var stub_txt: String = mcp_manager.strip_mcp_call_blocks(narrative)
-		stub_txt = mcp_manager.strip_mcp_learn_blocks(stub_txt).strip_edges()
-		_messages.append({"role": "assistant", "content": stub_txt})
-		_messages.append({
-			"role": "user",
-			"content": "[AGENT_CONTINUE] Ты описал намерение выполнить действие («%s»), но не вызвал ни одного инструмента. Сразу вызови нужный инструмент в блоке <mcp_call>{\"server\":\"...\",\"tool\":\"...\",\"arguments\":{...}}</mcp_call> и выполни задачу до конца. Если инструменты не требуются, дай полноценный итоговый ответ пользователю." % stub_txt.substr(0, 160)
-		})
-		var nudge_st: String = "🤖 Модель описала намерение без вызова инструмента — автоматически продолжаю (%d/2)..." % _intent_nudges
+		var stub_txt: String = "" if is_think_only_stub else mcp_manager.strip_mcp_call_blocks(narrative)
+		if stub_txt != "":
+			stub_txt = mcp_manager.strip_mcp_learn_blocks(stub_txt).strip_edges()
+			var re_st_det: RegEx = RegEx.create_from_string("(?is)</?(?:details|summary)(?:\\s[^>]*)?>")
+			stub_txt = re_st_det.sub(stub_txt, " ", true).strip_edges()
+			if stub_txt != "":
+				_messages.append({"role": "assistant", "content": stub_txt})
+		var continue_prompt: String = "[AGENT_CONTINUE] Ты завершил размышления без текстового ответа и без вызова инструмента. Сразу выведи <mcp_call>{\"server\":\"...\",\"tool\":\"...\",\"arguments\":{...}}</mcp_call> или дай полноценный итоговый ответ пользователю." if is_think_only_stub else ("[AGENT_CONTINUE] Ты описал намерение выполнить действие («%s»), но не вызвал ни одного инструмента. НЕ пиши текстовые заглушки вроде «Вызываю инструменты.» / «Читаю...» и НЕ оборачивай вызов в <details>. Сразу вызови нужный инструмент в блоке <mcp_call>{\"server\":\"...\",\"tool\":\"...\",\"arguments\":{...}}</mcp_call> и выполни задачу до конца. Если инструменты больше не требуются, дай полноценный итоговый ответ пользователю." % stub_txt.substr(0, 160))
+		_messages.append({"role": "user", "content": continue_prompt})
+		var nudge_st: String = "🤖 Модель описала намерение без вызова инструмента — автоматически продолжаю (%d/3)..." % _intent_nudges
 		ui["live_status_label"].text = nudge_st
 		if host != null and host.has_method("reset_live_stream_turn"):
 			host.call("reset_live_stream_turn", nudge_st)
@@ -1679,10 +1733,12 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 	var clean_answer: String = mcp_manager.strip_mcp_call_blocks(narrative)
 	clean_answer = mcp_manager.strip_mcp_learn_blocks(clean_answer)
 	if clean_answer == "":
-		if mcp_manager.has_truncated_tool_call(narrative):
-			clean_answer = "⚠️ Вызов инструмента моделью оказался оборван или некорректен. Нажмите «▶ Продолжить», чтобы модель повторила шаг."
+		if has_unparsed_call:
+			clean_answer = "⚠️ Вызов инструмента моделью оказался оборван или нераспознан (нажмите «▶ Продолжить», чтобы модель повторила шаг):\n\n" + narrative.strip_edges()
 		else:
 			clean_answer = narrative.strip_edges()
+	elif has_unparsed_call:
+		clean_answer += "\n\n⚠️ В ответе содержался нераспознанный блок вызова инструмента (не выполнен)."
 
 	if learn_notes.size() > 0:
 		var applied: Array[String] = mcp_manager.apply_mcp_learn_notes(learn_notes, web_search_manager)
