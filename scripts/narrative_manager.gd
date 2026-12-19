@@ -255,13 +255,17 @@ static func build_entry_full_context(e: Dictionary, is_user_msg: bool) -> String
 	var parts: Array[String] = []
 	if is_user_msg:
 		var uts: String = str(e.get("user_timestamp", e.get("timestamp", ""))).strip_edges()
-		var hdr: String = "=== Пользователь" + ((" · " + uts) if uts != "" else "") + " ==="
+		var u_role_h: String = "⚙️ Система" if bool(e.get("is_system_trigger", false)) else "Пользователь"
+		var hdr: String = "=== " + u_role_h + ((" · " + uts) if uts != "" else "") + " ==="
 		parts.append(hdr)
 		parts.append(clean_text_for_copy(str(e.get("action", ""))))
 		return "\n".join(parts).strip_edges()
 
 	var ats: String = str(e.get("timestamp", "")).strip_edges()
 	parts.append("=== Ассистент" + ((" · " + ats) if ats != "" else "") + " ===")
+	var issue_ctx_s: String = str(e.get("step_issue_label", "")).strip_edges()
+	if issue_ctx_s != "":
+		parts.append("Статус шага: " + issue_ctx_s)
 	var saved_model: String = str(e.get("model", "")).strip_edges()
 	var saved_addr: String = str(e.get("address", "")).strip_edges()
 	var stats_var: Variant = e.get("stats", {})
@@ -673,6 +677,7 @@ static func _create_table_block_panel(seg: Dictionary, font_size: int, on_copy_t
 
 	var outer: PanelContainer = PanelContainer.new()
 	outer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	outer.custom_minimum_size = Vector2(0, 0)
 	outer.clip_contents = true
 	var outer_sb: StyleBoxFlat = StyleBoxFlat.new()
 	outer_sb.bg_color = Color("#0b1121") if dark else Color("#f8fafc")
@@ -731,6 +736,7 @@ static func _create_table_block_panel(seg: Dictionary, font_size: int, on_copy_t
 
 	var sc: ScrollContainer = ScrollContainer.new()
 	sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.custom_minimum_size = Vector2(0, 0)
 	sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	sc.clip_contents = true
@@ -1794,13 +1800,17 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 	if action_text != "" or not user_atts.is_empty():
 		var u_in_ctx: bool = bool(e.get("user_in_context", true))
 		var u_in_tmp: bool = bool(e.get("user_temp_context", false))
+		var is_sys_trig: bool = (current_mode == "chat") and bool(e.get("is_system_trigger", false))
 		var user_panel: PanelContainer = PanelContainer.new()
 		user_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		user_panel.clip_contents = true
 		var u_sb: StyleBoxFlat = _make_message_card_style(true)
+		var sys_c_u: Color = Color("#f59e0b") if ThemeManager.is_dark() else Color("#b45309")
 		if current_mode == "chat" and u_in_tmp:
 			var tmp_c_u: Color = Color("#f59e0b") if ThemeManager.is_dark() else Color("#d97706")
 			u_sb.border_color = Color(tmp_c_u.r, tmp_c_u.g, tmp_c_u.b, 0.62)
+		elif is_sys_trig:
+			u_sb.border_color = Color(sys_c_u.r, sys_c_u.g, sys_c_u.b, 0.65 if u_in_ctx else 0.40)
 		elif current_mode == "chat" and not u_in_ctx:
 			u_sb.border_color = Color(muted_col.r, muted_col.g, muted_col.b, 0.35)
 		user_panel.add_theme_stylebox_override("panel", u_sb)
@@ -1808,36 +1818,40 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 		var u_vbox: VBoxContainer = VBoxContainer.new()
 		u_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		u_vbox.add_theme_constant_override("separation", 4)
+		var u_prefix_word: String = "⚙️ Система:" if is_sys_trig else "Вы:"
+		var u_col_hex: String = ("#f59e0b" if ThemeManager.is_dark() else "#b45309") if is_sys_trig else ("#38bdf8" if ThemeManager.is_dark() else "#1d4ed8")
 		var u_bbcode: String = ""
 		if current_mode == "game":
 			u_bbcode = GameStyle.format_player_action(action_text, current_font_size).strip_edges()
 		else:
-			var u_col: String = "#38bdf8" if ThemeManager.is_dark() else "#1d4ed8"
-			u_bbcode = "[color=%s][b]Вы:[/b][/color] %s" % [u_col, CommonStyle.linkify_user_bbcode(action_text)]
+			u_bbcode = "[color=%s][b]%s[/b][/color] %s" % [u_col_hex, u_prefix_word, CommonStyle.linkify_user_bbcode(action_text)]
 		var col_title: String = str(e.get("action_collapsed_title", "")).strip_edges()
 		var col_body: String = str(e.get("action_collapsed_body", "")).strip_edges()
 		if current_mode == "chat" and col_title != "" and col_body != "":
-			var u_col_c: String = "#38bdf8" if ThemeManager.is_dark() else "#1d4ed8"
-			var u_hdr_c: RichTextLabel = _make_rich_label("[color=%s][b]Вы:[/b][/color] %s" % [u_col_c, CommonStyle.escape_bbcode(col_title)], current_font_size)
+			var u_hdr_c: RichTextLabel = _make_rich_label("[color=%s][b]%s[/b][/color] %s" % [u_col_hex, u_prefix_word, CommonStyle.escape_bbcode(col_title)], current_font_size)
 			u_vbox.add_child(u_hdr_c)
 			var u_det_box: PanelContainer = PanelContainer.new()
 			u_det_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			u_det_box.visible = false
-			u_det_box.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(Color(accent_col.r, accent_col.g, accent_col.b, 0.08), Color(accent_col.r, accent_col.g, accent_col.b, 0.28), 1, 8, 10, 8))
+			var det_acc: Color = sys_c_u if is_sys_trig else accent_col
+			u_det_box.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(Color(det_acc.r, det_acc.g, det_acc.b, 0.08), Color(det_acc.r, det_acc.g, det_acc.b, 0.28), 1, 8, 10, 8))
 			var u_det_rtl: RichTextLabel = _make_rich_label(CommonStyle.linkify_user_bbcode(col_body), maxi(13, current_font_size - 2))
 			u_det_box.add_child(u_det_rtl)
+			var show_lbl_s: String = "▶ Показать текст триггера" if is_sys_trig else "▶ Показать переданный контекст продолжения"
+			var hide_lbl_s: String = "▼ Скрыть текст триггера" if is_sys_trig else "▼ Скрыть переданный контекст продолжения"
 			var u_det_btn: Button = Button.new()
-			u_det_btn.text = "▶ Показать переданный контекст продолжения"
+			u_det_btn.text = show_lbl_s
 			u_det_btn.flat = true
 			u_det_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			u_det_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			u_det_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			u_det_btn.clip_text = true
 			u_det_btn.focus_mode = Control.FOCUS_NONE
-			u_det_btn.add_theme_color_override("font_color", accent_col)
+			u_det_btn.add_theme_color_override("font_color", det_acc)
 			u_det_btn.add_theme_font_size_override("font_size", maxi(12, current_font_size - 2))
 			u_det_btn.pressed.connect(func():
 				u_det_box.visible = not u_det_box.visible
-				u_det_btn.text = "▼ Скрыть переданный контекст продолжения" if u_det_box.visible else "▶ Показать переданный контекст продолжения"
+				u_det_btn.text = hide_lbl_s if u_det_box.visible else show_lbl_s
 			)
 			u_vbox.add_child(u_det_btn)
 			u_vbox.add_child(u_det_box)
@@ -1845,7 +1859,7 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			var u_rtl: RichTextLabel = _make_rich_label(u_bbcode, current_font_size)
 			u_vbox.add_child(u_rtl)
 		else:
-			var u_hdr_only: RichTextLabel = _make_rich_label("[color=%s][b]Вы:[/b][/color]" % ("#38bdf8" if ThemeManager.is_dark() else "#1d4ed8"), current_font_size)
+			var u_hdr_only: RichTextLabel = _make_rich_label("[color=%s][b]%s[/b][/color]" % [u_col_hex, u_prefix_word], current_font_size)
 			u_vbox.add_child(u_hdr_only)
 		if not user_atts.is_empty():
 			u_vbox.add_child(_create_attachments_flow(user_atts, current_font_size, false))
@@ -1875,9 +1889,10 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			u_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			u_actions.add_child(u_spacer)
 		var u_sdev: String = str(e.get("sender_device", "")).strip_edges()
-		if u_sdev != "":
+		if u_sdev != "" and not is_sys_trig:
 			var u_dev_lbl: Label = Label.new()
 			u_dev_lbl.text = "📱 " + u_sdev
+			u_dev_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			u_dev_lbl.tooltip_text = "Отправлено с устройства: " + u_sdev
 			u_dev_lbl.add_theme_color_override("font_color", accent_col)
 			u_dev_lbl.add_theme_font_size_override("font_size", maxi(12, int(roundf(float(current_font_size) * 0.80))))
@@ -1914,7 +1929,13 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 		entry_ref["user_wrap"] = user_wrap
 
 	var raw_narrative: String = str(e.get("narrative", "")).strip_edges()
-	if raw_narrative != "":
+	var mcp_calls_chk: Variant = e.get("mcp_calls", [])
+	var has_mcp_calls_card: bool = (mcp_calls_chk is Array and (mcp_calls_chk as Array).size() > 0)
+	var has_thinking_card: bool = (str(e.get("thinking", "")).strip_edges() != "")
+	var gen_files_chk: Variant = e.get("generated_files", [])
+	var has_gen_files_card: bool = (gen_files_chk is Array and (gen_files_chk as Array).size() > 0)
+	var step_issue_lbl: String = str(e.get("step_issue_label", "")).strip_edges()
+	if raw_narrative != "" or has_mcp_calls_card or has_thinking_card or has_gen_files_card or step_issue_lbl != "":
 		var a_in_ctx: bool = bool(e.get("assistant_in_context", true))
 		var a_in_tmp: bool = bool(e.get("assistant_temp_context", false))
 		var is_summary_card: bool = bool(e.get("is_summary", false))
@@ -1928,6 +1949,9 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 		elif current_mode == "chat" and is_err_card:
 			var err_c_a: Color = Color("#f87171") if ThemeManager.is_dark() else Color("#dc2626")
 			a_sb.border_color = Color(err_c_a.r, err_c_a.g, err_c_a.b, 0.68)
+		elif current_mode == "chat" and step_issue_lbl != "":
+			var warn_c_a: Color = Color("#f59e0b") if ThemeManager.is_dark() else Color("#d97706")
+			a_sb.border_color = Color(warn_c_a.r, warn_c_a.g, warn_c_a.b, 0.60)
 		elif current_mode == "chat" and a_in_tmp:
 			var tmp_c_a: Color = Color("#f59e0b") if ThemeManager.is_dark() else Color("#d97706")
 			a_sb.border_color = Color(tmp_c_a.r, tmp_c_a.g, tmp_c_a.b, 0.62)
@@ -1956,6 +1980,11 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			hdr_row.add_theme_constant_override("h_separation", 6)
 			hdr_row.add_theme_constant_override("v_separation", 4)
 			var hdr_bb: String = "[color=#%s][b]🗜️ Сжатый контекст[/b][/color]" % accent_col.to_html(false) if is_summary_card else ChatStyle.format_assistant_header(current_font_size).strip_edges()
+			if not is_summary_card and bool(e.get("is_agent_step_card", false)):
+				var st_hdr_v: Variant = e.get("stats", {})
+				var st_idx_h: int = int((st_hdr_v as Dictionary).get("agent_step_index", 0)) if st_hdr_v is Dictionary else 0
+				if st_idx_h > 0:
+					hdr_bb += " [color=#%s]· шаг %d[/color]" % [muted_col.to_html(false), st_idx_h]
 			var hdr_rtl: RichTextLabel = _make_rich_label(hdr_bb, current_font_size)
 			hdr_rtl.autowrap_mode = TextServer.AUTOWRAP_OFF
 			hdr_rtl.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
@@ -1968,12 +1997,17 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			hdr_row.add_child(a_ctx_b)
 			hdr_row.add_child(a_tmp_b)
 			hdr_row.add_child(_create_copy_context_button(e, current_font_size, on_copy_text, false))
-			hdr_row.add_child(_create_copy_icon_button(raw_narrative, on_copy_text))
+			hdr_row.add_child(_create_copy_icon_button(raw_narrative if raw_narrative != "" else build_entry_full_context(e, false), on_copy_text))
 			if on_delete_message.is_valid():
 				hdr_row.add_child(_create_delete_icon_button(idx_box, false, current_font_size, on_delete_message))
 			a_vbox.add_child(hdr_row)
-			var chat_nar_clean: String = _sanitize_chat_legacy_bbcode(raw_narrative)
-			_append_rendered_segments(a_vbox, chat_nar_clean, current_font_size, on_copy_text)
+			if step_issue_lbl != "":
+				var iss_c: Color = Color("#f87171") if is_err_card else (Color("#f59e0b") if ThemeManager.is_dark() else Color("#b45309"))
+				var iss_rtl: RichTextLabel = _make_rich_label("[color=#%s][b]%s[/b][/color]" % [iss_c.to_html(false), CommonStyle.escape_bbcode(step_issue_lbl)], maxi(12, current_font_size - 1))
+				a_vbox.add_child(iss_rtl)
+			if raw_narrative != "":
+				var chat_nar_clean: String = _sanitize_chat_legacy_bbcode(raw_narrative)
+				_append_rendered_segments(a_vbox, chat_nar_clean, current_font_size, on_copy_text)
 		else:
 			var g_hdr: HBoxContainer = HBoxContainer.new()
 			g_hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2044,7 +2078,7 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 
 			if model_seg != "":
 				var m_lbl: Label = Label.new()
-				m_lbl.text = model_seg
+				m_lbl.text = model_seg if model_seg.length() <= 44 else (model_seg.substr(0, 41) + "...")
 				m_lbl.tooltip_text = saved_model + ((" (" + saved_addr + ")") if saved_addr != "" else "")
 				m_lbl.add_theme_color_override("font_color", muted_col)
 				m_lbl.add_theme_font_size_override("font_size", footer_fs)
@@ -3497,11 +3531,14 @@ static func clear_live_stream_card(ui: Dictionary) -> void:
 	ui.erase("live_stream_hdr_rtl")
 	ui.erase("_live_stream_user_text")
 	ui.erase("_live_stream_user_attachments")
+	ui.erase("_live_stream_is_system")
+	ui.erase("_live_stream_system_title")
+	ui.erase("_live_stream_sender_device")
 	ui.erase("_live_stream_last_traces")
 	ui.erase("_live_stream_last_raw")
 	ui.erase("_live_stream_state")
 
-static func begin_live_stream_card(ui: Dictionary, user_text: String, status_text: String, current_mode: String, current_font_size: int, visible_mode: String = "", user_attachments: Array = [], sender_device: String = "") -> void:
+static func begin_live_stream_card(ui: Dictionary, user_text: String, status_text: String, current_mode: String, current_font_size: int, visible_mode: String = "", user_attachments: Array = [], sender_device: String = "", system_title: String = "", is_system_trigger: bool = false) -> void:
 	ui.erase("_prepend_lock")
 	clear_live_stream_card(ui)
 	if not ui.has("messages_list"):
@@ -3514,25 +3551,38 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 	var show_now: bool = (visible_mode == "" or visible_mode == current_mode)
 	ui["live_stream_mode"] = current_mode
 
+	ui["_live_stream_is_system"] = is_system_trigger
+	ui["_live_stream_system_title"] = system_title
+	ui["_live_stream_sender_device"] = sender_device.strip_edges()
 	var user_wrap: MarginContainer = null
-	if user_text.strip_edges() != "" or not user_attachments.is_empty():
+	var eff_live_u_display: String = system_title.strip_edges() if (is_system_trigger and system_title.strip_edges() != "") else user_text
+	if eff_live_u_display.strip_edges() != "" or not user_attachments.is_empty():
 		var u_panel: PanelContainer = PanelContainer.new()
 		u_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		u_panel.add_theme_stylebox_override("panel", _make_message_card_style(true))
+		var u_live_sb: StyleBoxFlat = _make_message_card_style(true)
+		if is_system_trigger:
+			var sys_live_c: Color = Color("#f59e0b") if ThemeManager.is_dark() else Color("#b45309")
+			u_live_sb.border_color = Color(sys_live_c.r, sys_live_c.g, sys_live_c.b, 0.55)
+		u_panel.add_theme_stylebox_override("panel", u_live_sb)
 		var u_box_live: VBoxContainer = VBoxContainer.new()
 		u_box_live.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		u_box_live.add_theme_constant_override("separation", 4)
-		if user_text.strip_edges() != "":
-			var u_bb: String = GameStyle.format_player_action(user_text, current_font_size).strip_edges() if current_mode == "game" else ("[color=%s][b]Вы:[/b][/color] %s" % ["#38bdf8" if ThemeManager.is_dark() else "#1d4ed8", CommonStyle.linkify_user_bbcode(user_text)])
+		var live_u_prefix: String = "⚙️ Система:" if is_system_trigger else "Вы:"
+		var live_u_col: String = ("#f59e0b" if ThemeManager.is_dark() else "#b45309") if is_system_trigger else ("#38bdf8" if ThemeManager.is_dark() else "#1d4ed8")
+		if eff_live_u_display.strip_edges() != "":
+			var u_bb: String = GameStyle.format_player_action(eff_live_u_display, current_font_size).strip_edges() if current_mode == "game" else ("[color=%s][b]%s[/b][/color] %s" % [live_u_col, live_u_prefix, CommonStyle.escape_bbcode(eff_live_u_display) if is_system_trigger else CommonStyle.linkify_user_bbcode(eff_live_u_display)])
 			u_box_live.add_child(_make_rich_label(u_bb, current_font_size))
 		else:
-			u_box_live.add_child(_make_rich_label("[color=%s][b]Вы:[/b][/color]" % ("#38bdf8" if ThemeManager.is_dark() else "#1d4ed8"), current_font_size))
+			u_box_live.add_child(_make_rich_label("[color=%s][b]%s[/b][/color]" % [live_u_col, live_u_prefix], current_font_size))
 		if not user_attachments.is_empty():
 			u_box_live.add_child(_create_attachments_flow(user_attachments, current_font_size, false))
 		var s_dev_clean: String = sender_device.strip_edges()
-		if s_dev_clean != "":
+		if s_dev_clean != "" and not is_system_trigger:
 			var u_dev_live: Label = Label.new()
 			u_dev_live.text = "📱 " + s_dev_clean
+			u_dev_live.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			u_dev_live.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			u_dev_live.custom_minimum_size = Vector2(0, 0)
 			u_dev_live.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 			u_dev_live.add_theme_color_override("font_color", pal["accent"])
 			u_dev_live.add_theme_font_size_override("font_size", maxi(12, int(roundf(float(current_font_size) * 0.80))))
@@ -3574,6 +3624,7 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 	st_lbl.text = status_text
 	st_lbl.visible = status_text.strip_edges() != ""
 	st_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	st_lbl.custom_minimum_size = Vector2(0, 0)
 	st_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	st_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	st_lbl.add_theme_color_override("font_color", pal["accent"])
@@ -3591,7 +3642,10 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 	body_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body_box.add_theme_constant_override("separation", 6)
 	var wait_lbl: Label = Label.new()
-	wait_lbl.text = "⏳ Мастер готовит сцену..." if current_mode == "game" else "⏳ Формирую ответ..."
+	wait_lbl.text = "⏳ Мастер готовит сцену..." if current_mode == "game" else (status_text if status_text.strip_edges() != "" else "⏳ Формирую ответ...")
+	wait_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wait_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	wait_lbl.custom_minimum_size = Vector2(0, 0)
 	wait_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	wait_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.90))))
 	body_box.add_child(wait_lbl)
@@ -3735,6 +3789,9 @@ static func render_queued_placeholders(
 		var u_badge: Label = Label.new()
 		u_badge.text = " · ".join(u_tag_parts)
 		u_badge.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		u_badge.custom_minimum_size = Vector2(0, 0)
+		u_badge.clip_text = true
+		u_badge.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		u_badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		u_badge.add_theme_color_override("font_color", pal["accent"])
 		u_badge.add_theme_font_size_override("font_size", badge_fs)
@@ -3902,6 +3959,9 @@ static func reset_live_stream_body_for_next_step(ui: Dictionary, status_text: St
 	var pal: Dictionary = ThemeManager.get_palette()
 	var wait_lbl: Label = Label.new()
 	wait_lbl.text = status_text if status_text.strip_edges() != "" else "⏳ Формирую ответ..."
+	wait_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wait_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	wait_lbl.custom_minimum_size = Vector2(0, 0)
 	wait_lbl.add_theme_color_override("font_color", pal["text_muted"])
 	wait_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.90))))
 	body_box.add_child(wait_lbl)
@@ -3980,21 +4040,29 @@ static func refresh_live_stream_theme(ui: Dictionary, current_font_size: int, on
 	var cur_m: String = str(ui.get("live_stream_mode", "chat"))
 	if ui.has("live_stream_user_panel") and ui["live_stream_user_panel"] is PanelContainer and is_instance_valid(ui["live_stream_user_panel"]):
 		var up: PanelContainer = ui["live_stream_user_panel"] as PanelContainer
-		up.add_theme_stylebox_override("panel", _make_message_card_style(true))
+		var is_sys_rt: bool = bool(ui.get("_live_stream_is_system", false))
+		var sys_tit_rt: String = str(ui.get("_live_stream_system_title", "")).strip_edges()
+		var u_rt_sb: StyleBoxFlat = _make_message_card_style(true)
+		if is_sys_rt:
+			var sys_rc: Color = Color("#f59e0b") if dark else Color("#b45309")
+			u_rt_sb.border_color = Color(sys_rc.r, sys_rc.g, sys_rc.b, 0.55)
+		up.add_theme_stylebox_override("panel", u_rt_sb)
 		for ch in up.get_children():
 			up.remove_child(ch)
 			ch.queue_free()
 		var u_box_live: VBoxContainer = VBoxContainer.new()
 		u_box_live.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		u_box_live.add_theme_constant_override("separation", 4)
-		var u_txt: String = str(ui.get("_live_stream_user_text", ""))
+		var u_txt: String = sys_tit_rt if (is_sys_rt and sys_tit_rt != "") else str(ui.get("_live_stream_user_text", ""))
 		var u_atts_v: Variant = ui.get("_live_stream_user_attachments", [])
 		var u_atts: Array = u_atts_v as Array if u_atts_v is Array else []
+		var u_rt_pfx: String = "⚙️ Система:" if is_sys_rt else "Вы:"
+		var u_rt_col: String = ("#f59e0b" if dark else "#b45309") if is_sys_rt else ("#38bdf8" if dark else "#1d4ed8")
 		if u_txt.strip_edges() != "":
-			var u_bb: String = GameStyle.format_player_action(u_txt, current_font_size).strip_edges() if cur_m == "game" else ("[color=%s][b]Вы:[/b][/color] %s" % ["#38bdf8" if dark else "#1d4ed8", CommonStyle.linkify_user_bbcode(u_txt)])
+			var u_bb: String = GameStyle.format_player_action(u_txt, current_font_size).strip_edges() if cur_m == "game" else ("[color=%s][b]%s[/b][/color] %s" % [u_rt_col, u_rt_pfx, CommonStyle.escape_bbcode(u_txt) if is_sys_rt else CommonStyle.linkify_user_bbcode(u_txt)])
 			u_box_live.add_child(_make_rich_label(u_bb, current_font_size))
 		else:
-			u_box_live.add_child(_make_rich_label("[color=%s][b]Вы:[/b][/color]" % ("#38bdf8" if dark else "#1d4ed8"), current_font_size))
+			u_box_live.add_child(_make_rich_label("[color=%s][b]%s[/b][/color]" % [u_rt_col, u_rt_pfx], current_font_size))
 		if not u_atts.is_empty():
 			u_box_live.add_child(_create_attachments_flow(u_atts, current_font_size, false))
 		up.add_child(u_box_live)
@@ -4027,6 +4095,9 @@ static func refresh_live_stream_theme(ui: Dictionary, current_font_size: int, on
 		else:
 			var wait_lbl: Label = Label.new()
 			wait_lbl.text = st_txt if st_txt.strip_edges() != "" else ("⏳ Мастер готовит сцену..." if cur_m == "game" else "⏳ Формирую ответ...")
+			wait_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			wait_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			wait_lbl.custom_minimum_size = Vector2(0, 0)
 			wait_lbl.add_theme_color_override("font_color", pal["text_muted"])
 			wait_lbl.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(current_font_size) * 0.90))))
 			body_box.add_child(wait_lbl)
@@ -4052,6 +4123,10 @@ static func update_live_stream_card(ui: Dictionary, raw_text: String, status_tex
 	if preview.find("\r") != -1:
 		preview = preview.replace("\r\n", "\n")
 	if preview == "":
+		var st_empty: Dictionary = ui.get("_live_stream_state", {}) as Dictionary
+		var w_empty_v: Variant = st_empty.get("wait_lbl", null)
+		if w_empty_v is Label and is_instance_valid(w_empty_v) and status_text.strip_edges() != "":
+			(w_empty_v as Label).text = status_text
 		return
 
 	var state: Dictionary = ui.get("_live_stream_state", {}) as Dictionary
@@ -4302,7 +4377,7 @@ static func build_plain_transcript(log_arr: Array, current_mode: String) -> Stri
 		var e: Dictionary = entry_var
 		var act: String = str(e.get("action", "")).strip_edges()
 		if act != "":
-			var prefix: String = "➤ " if current_mode == "game" else "Вы: "
+			var prefix: String = "➤ " if current_mode == "game" else ("⚙️ Система: " if bool(e.get("is_system_trigger", false)) else "Вы: ")
 			parts.append(prefix + clean_text_for_copy(act))
 		var narr: String = str(e.get("narrative", "")).strip_edges()
 		if narr != "":

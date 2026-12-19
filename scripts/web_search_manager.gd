@@ -3,7 +3,7 @@ extends RefCounted
 
 const SERVER_ID: String = "__builtin_web__"
 const SERVER_NAME: String = "Веб-поиск"
-const USER_AGENT: String = "Mozilla/5.0 (compatible; mwai-playground/0.8.10; +https://github.com/mwar-ru/mwai_godot)"
+const USER_AGENT: String = "Mozilla/5.0 (compatible; mwai-playground/0.8.11; +https://github.com/mwar-ru/mwai_godot)"
 const BROWSER_UA: String = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 const CONFIG_PATH: String = "user://web_search_config.json"
 const DEFAULT_INSTRUCTIONS: String = "Проверяй актуальность дат и цифр с учётом текущей даты пользователя.\nПредпочитай официальные, первичные и авторитетные источники (документация, госреестры, официальные релизы, ведущие СМИ).\nЕсли сниппета из web_search недостаточно — открывай страницу через web_fetch и проверяй факты по тексту источника.\nПри спорных или свежих фактах сопоставляй минимум 2 источника и указывай ссылки и даты публикаций в итоговом ответе.\nЕсли точных данных не найдено — прямо сообщи об этом, не выдумывай ссылки и показатели."

@@ -74,6 +74,8 @@ var _cur_step_user_atts: Array = []
 var _cur_step_collapsed_title: String = ""
 var _cur_step_collapsed_body: String = ""
 var _cur_step_sender_device: String = ""
+var _cur_step_is_system: bool = false
+var _reasoning_loop_retries: int = 0
 var _active_running_trace: Dictionary = {}
 
 var _banner: PanelContainer = null
@@ -273,6 +275,8 @@ func clear_paused_state() -> void:
 	_cur_step_collapsed_title = ""
 	_cur_step_collapsed_body = ""
 	_cur_step_sender_device = ""
+	_cur_step_is_system = false
+	_reasoning_loop_retries = 0
 	_active_running_trace.clear()
 	_user_timestamp = ""
 	_user_attachments.clear()
@@ -380,18 +384,43 @@ func _request_user_approval_async(req_info: Dictionary) -> bool:
 	_waiting_user_approval = false
 	return approved and not _canceled_by_user
 
-func retry_after_reasoning_loop() -> bool:
+func retry_after_reasoning_loop(partial_narrative: String = "", partial_thinking: String = "", stats_data: Dictionary = {}) -> bool:
 	if not _active or _canceled_by_user or api == null or host == null:
 		return false
+	_reasoning_loop_retries += 1
+	var p_th: String = partial_thinking.strip_edges()
+	if p_th != "":
+		_thinking = (_thinking + "\n\n" + p_th).strip_edges()
+		_cur_step_thinking = (_cur_step_thinking + "\n\n" + p_th).strip_edges()
+	if not stats_data.is_empty():
+		_cur_step_stats = stats_data.duplicate(true)
+		var lc: int = int(stats_data.get("content_tokens", 0))
+		var lt: int = int(stats_data.get("thinking_tokens", 0))
+		var ltot: int = int(stats_data.get("total_tokens", lc + lt))
+		_acc_steps += 1
+		_acc_content_tokens += lc
+		_acc_thinking_tokens += lt
+		_acc_total_tokens += ltot
+		_acc_content_time += float(stats_data.get("content_time", 0.0))
+		_acc_thinking_time += float(stats_data.get("thinking_time", 0.0))
+		_acc_total_time += float(stats_data.get("total_time", stats_data.get("content_time", 0.0)))
+		if story != null:
+			story.chat_tokens += ltot
+	var loop_prompt: String = "[REASONING_LOOP_DETECTED] Твои внутренние размышления зациклились (повторяющиеся слова/короткие фразы вроде «Ладно», «Хорошо», «Пишу», «Финал», «OK») и были остановлены. Полностью останови самосомнения: не пиши пустые междометия, сформулируй ОДНО конкретное действие и сразу либо вызови инструмент <mcp_call>, либо выдай готовый ответ пользователю."
 	_messages.append({
 		"role": "user",
-		"content": "[REASONING_LOOP_DETECTED] Твои внутренние размышления зациклились (повторяющиеся слова/короткие фразы вроде «Ладно», «Хорошо», «Пишу», «Финал», «OK») и были остановлены. Полностью останови самосомнения: не пиши пустые междометия, сформулируй ОДНО конкретное действие и сразу либо вызови инструмент <mcp_call>, либо выдай готовый ответ пользователю."
+		"content": loop_prompt
 	})
-	var lp_st: String = "🔄 Размышления зациклились — перезапускаю шаг кратко..."
+	var lp_st: String = "🔄 Размышления зациклились — перезапускаю шаг кратко (%d/2)..." % _reasoning_loop_retries
 	if ui.has("live_status_label"):
 		ui["live_status_label"].text = lp_st
-	if host.has_method("reset_live_stream_turn"):
-		host.call("reset_live_stream_turn", lp_st)
+	_commit_flawed_attempt_and_queue_system_trigger(
+		partial_narrative.strip_edges(),
+		"🔄 Зацикливание размышлений (%d/2)" % _reasoning_loop_retries,
+		"Перезапуск: зацикливание размышлений (%d/2)" % _reasoning_loop_retries,
+		loop_prompt,
+		lp_st
+	)
 	_compact_agent_messages_if_needed()
 	api.send_chat(_messages, host.get_tree(), false)
 	return true
@@ -410,19 +439,28 @@ func can_auto_retry_stream_error(err_msg: String) -> bool:
 			return true
 	return false
 
-func retry_after_stream_error(err_msg: String) -> void:
+func retry_after_stream_error(err_msg: String, partial_narrative: String = "", partial_thinking: String = "") -> void:
 	if not can_auto_retry_stream_error(err_msg):
 		return
 	_stream_error_retries += 1
 	var attempt_n: int = _stream_error_retries
+	var p_th_se: String = partial_thinking.strip_edges()
+	if p_th_se != "" and _cur_step_thinking == "":
+		_cur_step_thinking = p_th_se
 	var wait_s: float = 2.0 if ("http 429" in err_msg.to_lower()) else (0.9 * float(attempt_n))
 	var st_msg: String = "🔄 Сбой потока — автоматически повторяю запрос (%d/2)..." % attempt_n
 	if ui.has("live_status_label") and ui["live_status_label"] != null:
 		ui["live_status_label"].text = st_msg
-	if host != null and host.has_method("reset_live_stream_turn"):
-		host.call("reset_live_stream_turn", st_msg)
-	elif host != null and host.has_method("set_live_stream_status"):
-		host.call("set_live_stream_status", st_msg)
+	var p_nar_se: String = partial_narrative.strip_edges()
+	var err_quote_se: String = "> ❌ " + err_msg.strip_edges().replace("\n", "\n> ")
+	var combined_err_se: String = (p_nar_se + "\n\n" + err_quote_se) if p_nar_se != "" else err_quote_se
+	_commit_flawed_attempt_and_queue_system_trigger(
+		combined_err_se,
+		"⚠️ Сбой потока — автоповтор (%d/2)" % attempt_n,
+		"Автоповтор после сбоя потока (%d/2)" % attempt_n,
+		"Повтор того же запроса в модель после сбоя:\n" + err_msg.strip_edges(),
+		st_msg
+	)
 	var tr: SceneTree = host.get_tree()
 	if tr != null:
 		await tr.create_timer(wait_s).timeout
@@ -530,6 +568,8 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 	_cur_step_collapsed_title = ""
 	_cur_step_collapsed_body = ""
 	_cur_step_sender_device = sender_device.strip_edges()
+	_cur_step_is_system = false
+	_reasoning_loop_retries = 0
 	if host != null and host.has_method("consume_pending_user_collapsed_meta"):
 		var cm_v: Variant = host.call("consume_pending_user_collapsed_meta")
 		if cm_v is Dictionary:
@@ -691,7 +731,7 @@ func _sync_live_traces(active_call: Dictionary = {}) -> void:
 	if active_call.is_empty() and host.has_method("save_live_recovery_checkpoint"):
 		host.call("save_live_recovery_checkpoint", true)
 
-func _commit_agent_step_card(step_commentary: String) -> void:
+func _commit_agent_step_card(step_commentary: String, step_issue_label: String = "", allow_asst_in_ctx: bool = true) -> void:
 	if story == null:
 		return
 	var step_traces: Array = []
@@ -714,13 +754,19 @@ func _commit_agent_step_card(step_commentary: String) -> void:
 		var prev_in: int = maxi(0, tot_in - msg_in)
 		u_stats = {"prompt_tokens": tot_in, "prev_context_tokens": prev_in, "message_tokens": msg_in}
 	var st_dict: Dictionary = _cur_step_stats.duplicate(true)
-	st_dict["agent_step_index"] = _step
+	st_dict["agent_step_index"] = (_step + 1) if step_issue_label != "" else _step
+	var clean_comm: String = step_commentary.strip_edges()
+	var u_is_sys: bool = show_user and _cur_step_is_system
+	var u_ctx_on: bool = show_user and (not u_is_sys) and (not _no_context) and (not _use_temp_context)
+	var u_tmp_on: bool = show_user and (not u_is_sys) and _use_temp_context
+	var a_ctx_on: bool = allow_asst_in_ctx and (clean_comm != "") and (step_issue_label == "") and (not _no_context) and (not _use_temp_context)
+	var a_tmp_on: bool = allow_asst_in_ctx and (clean_comm != "") and (step_issue_label == "") and _use_temp_context
 	var step_entry: Dictionary = {
 		"action": _cur_step_user_text if show_user else "",
 		"attachments": saved_u_atts,
 		"user_timestamp": _cur_step_user_ts if show_user else "",
 		"user_stats": u_stats,
-		"narrative": step_commentary.strip_edges(),
+		"narrative": clean_comm,
 		"timestamp": _on_format_now.call(),
 		"thinking": _cur_step_thinking,
 		"thinking_expanded": false,
@@ -729,12 +775,16 @@ func _commit_agent_step_card(step_commentary: String) -> void:
 		"address": api.base_url if api != null else "",
 		"mcp_calls": step_traces,
 		"is_agent_step_card": true,
-		"user_in_context": show_user and (not _no_context) and (not _use_temp_context),
-		"assistant_in_context": (not _no_context) and (not _use_temp_context),
-		"user_temp_context": show_user and _use_temp_context,
-		"assistant_temp_context": _use_temp_context
+		"user_in_context": u_ctx_on,
+		"assistant_in_context": a_ctx_on,
+		"user_temp_context": u_tmp_on,
+		"assistant_temp_context": a_tmp_on
 	}
-	if show_user and _cur_step_sender_device != "":
+	if step_issue_label != "":
+		step_entry["step_issue_label"] = step_issue_label
+	if u_is_sys:
+		step_entry["is_system_trigger"] = true
+	if show_user and _cur_step_sender_device != "" and not u_is_sys:
 		step_entry["sender_device"] = _cur_step_sender_device
 	if show_user and _cur_step_collapsed_title != "":
 		step_entry["action_collapsed_title"] = _cur_step_collapsed_title
@@ -751,7 +801,24 @@ func _commit_agent_step_card(step_commentary: String) -> void:
 	_cur_step_collapsed_title = ""
 	_cur_step_collapsed_body = ""
 	_cur_step_sender_device = ""
+	_cur_step_is_system = false
 	_active_running_trace.clear()
+
+func _commit_flawed_attempt_and_queue_system_trigger(attempt_text: String, issue_label: String, sys_title: String, sys_prompt: String, next_status: String) -> void:
+	_commit_agent_step_card(attempt_text, issue_label, false)
+	_cur_step_user_text = sys_prompt
+	_cur_step_user_ts = _on_format_now.call()
+	_cur_step_user_atts.clear()
+	_cur_step_sender_device = ""
+	_cur_step_is_system = true
+	_cur_step_collapsed_title = sys_title
+	_cur_step_collapsed_body = sys_prompt
+	if host != null and host.has_method("commit_agent_step_card_to_ui"):
+		host.call("commit_agent_step_card_to_ui", next_status, sys_prompt, [], "", sys_title, sys_prompt, true)
+	elif host != null and host.has_method("reset_live_stream_turn"):
+		host.call("reset_live_stream_turn", next_status)
+	elif host != null and host.has_method("set_live_stream_status"):
+		host.call("set_live_stream_status", next_status)
 
 func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 	_step += 1
@@ -1256,6 +1323,9 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				_cur_step_user_ts = first_q_ts if first_q_ts != "" else _on_format_now.call()
 				_cur_step_user_atts = injected_u_atts.duplicate(true)
 				_cur_step_sender_device = injected_s_dev
+				_cur_step_is_system = false
+				_cur_step_collapsed_title = ""
+				_cur_step_collapsed_body = ""
 				queued_addon = "\n\n[НОВОЕ СООБЩЕНИЕ ПОЛЬЗОВАТЕЛЯ ВО ВРЕМЯ ВЫПОЛНЕНИЯ ЗАДАЧИ]:\n" + (injected_u_text if injected_u_text != "" else "(пользователь прикрепил файлы)") + "\nОБЯЗАТЕЛЬНО учти это сообщение прямо сейчас в следующих шагах!"
 				if _on_toast.is_valid():
 					_on_toast.call("⚡ Учтено сообщений из очереди на лету: %d" % (q_v as Array).size())
@@ -1697,10 +1767,13 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		})
 		var retry_st: String = "🔧 Вызов инструмента был повреждён/оборван — прошу модель повторить корректно (%d/2)..." % _truncated_call_retries
 		ui["live_status_label"].text = retry_st
-		if host != null and host.has_method("reset_live_stream_turn"):
-			host.call("reset_live_stream_turn", retry_st)
-		elif host != null and host.has_method("set_live_stream_status"):
-			host.call("set_live_stream_status", retry_st)
+		_commit_flawed_attempt_and_queue_system_trigger(
+			narrative.strip_edges(),
+			"🔧 Повреждённый/оборванный вызов инструмента (%d/2)" % _truncated_call_retries,
+			"Повреждённый вызов инструмента — автоисправление (%d/2)" % _truncated_call_retries,
+			str(_messages[_messages.size() - 1].get("content", "")),
+			retry_st
+		)
 		_compact_agent_messages_if_needed()
 		api.send_chat(_messages, host.get_tree(), false)
 		return
@@ -1720,10 +1793,15 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		_messages.append({"role": "user", "content": continue_prompt})
 		var nudge_st: String = "🤖 Модель описала намерение без вызова инструмента — автоматически продолжаю (%d/3)..." % _intent_nudges
 		ui["live_status_label"].text = nudge_st
-		if host != null and host.has_method("reset_live_stream_turn"):
-			host.call("reset_live_stream_turn", nudge_st)
-		elif host != null and host.has_method("set_live_stream_status"):
-			host.call("set_live_stream_status", nudge_st)
+		var n_issue: String = ("💭 Только размышления без ответа (%d/3)" if is_think_only_stub else "⚠️ Намерение без вызова инструмента (%d/3)") % _intent_nudges
+		var n_sys_t: String = ("Автопродолжение: только размышления (%d/3)" if is_think_only_stub else "Автопродолжение: намерение без инструмента (%d/3)") % _intent_nudges
+		_commit_flawed_attempt_and_queue_system_trigger(
+			narrative.strip_edges(),
+			n_issue,
+			n_sys_t,
+			continue_prompt,
+			nudge_st
+		)
 		_compact_agent_messages_if_needed()
 		api.send_chat(_messages, host.get_tree(), false)
 		return
@@ -1737,10 +1815,13 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		})
 		var h_st: String = "🛡️ Обнаружен самодиалог/выдуманное действие — запрашиваю реальный вызов (%d/2)..." % _hallucination_nudges
 		ui["live_status_label"].text = h_st
-		if host != null and host.has_method("reset_live_stream_turn"):
-			host.call("reset_live_stream_turn", h_st)
-		elif host != null and host.has_method("set_live_stream_status"):
-			host.call("set_live_stream_status", h_st)
+		_commit_flawed_attempt_and_queue_system_trigger(
+			narrative.strip_edges(),
+			"🛡️ Самодиалог / выдуманные действия (%d/2)" % _hallucination_nudges,
+			"Стоп-триггер: самодиалог / выдумка (%d/2)" % _hallucination_nudges,
+			str(_messages[_messages.size() - 1].get("content", "")),
+			h_st
+		)
 		_compact_agent_messages_if_needed()
 		api.send_chat(_messages, host.get_tree(), false)
 		return
@@ -1759,10 +1840,13 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		})
 		var sc_st: String = "🔎 Самопроверка изменённых файлов перед завершением..."
 		ui["live_status_label"].text = sc_st
-		if host != null and host.has_method("reset_live_stream_turn"):
-			host.call("reset_live_stream_turn", sc_st)
-		elif host != null and host.has_method("set_live_stream_status"):
-			host.call("set_live_stream_status", sc_st)
+		_commit_flawed_attempt_and_queue_system_trigger(
+			narrative.strip_edges(),
+			"🔎 Ответ без проверки изменённых файлов",
+			"Запрос самопроверки после правок",
+			str(_messages[_messages.size() - 1].get("content", "")),
+			sc_st
+		)
 		_compact_agent_messages_if_needed()
 		api.send_chat(_messages, host.get_tree(), false)
 		return
@@ -1823,6 +1907,7 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		final_stats["agent_step_index"] = _step + 1
 	var final_thinking: String = _cur_step_thinking if _step_cards_emitted > 0 else _thinking
 	var final_u_stats: Dictionary = {"prompt_tokens": total_in, "prev_context_tokens": prev_in, "message_tokens": msg_in} if final_show_user else {}
+	var final_u_is_sys: bool = final_show_user and _cur_step_is_system
 	var entry: Dictionary = {
 		"action": final_u_text if final_show_user else "",
 		"attachments": final_u_atts,
@@ -1837,16 +1922,19 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		"model": api.model_name,
 		"address": api.base_url,
 		"mcp_calls": rem_traces,
-		"user_in_context": final_show_user and (not _no_context) and (not _use_temp_context),
+		"user_in_context": final_show_user and (not final_u_is_sys) and (not _no_context) and (not _use_temp_context),
 		"assistant_in_context": (not _no_context) and (not _use_temp_context),
-		"user_temp_context": final_show_user and _use_temp_context,
+		"user_temp_context": final_show_user and (not final_u_is_sys) and _use_temp_context,
 		"assistant_temp_context": _use_temp_context
 	}
-	if final_show_user and _cur_step_sender_device != "":
+	if final_u_is_sys:
+		entry["is_system_trigger"] = true
+	if final_show_user and _cur_step_sender_device != "" and not final_u_is_sys:
 		entry["sender_device"] = _cur_step_sender_device
 	if final_show_user and _cur_step_collapsed_title != "":
 		entry["action_collapsed_title"] = _cur_step_collapsed_title
 		entry["action_collapsed_body"] = _cur_step_collapsed_body
+	_cur_step_is_system = false
 	var used_mcp_sound: bool = _traces.size() > 0
 	var used_thinking_sound: bool = _thinking.strip_edges() != "" or _acc_thinking_tokens > 0
 	story.chat_story_log.append(entry)
@@ -1887,6 +1975,8 @@ func peek_live_snapshot() -> Dictionary:
 		"user_text": _cur_step_user_text if _user_bubble_committed else _user_text,
 		"user_timestamp": _cur_step_user_ts if _user_bubble_committed else _user_timestamp,
 		"sender_device": _cur_step_sender_device,
+		"user_is_system": _cur_step_is_system,
+		"user_system_title": _cur_step_collapsed_title,
 		"step_cards_emitted": _step_cards_emitted,
 		"attachments": FileAttachmentManager.strip_heavy_fields_for_history(_cur_step_user_atts if _user_bubble_committed else _user_attachments),
 		"traces": cur_tr,
@@ -1919,6 +2009,9 @@ func export_interrupted_snapshot() -> Dictionary:
 		"user_timestamp": snap_u_ts,
 		"attachments": snap_u_atts,
 		"user_bubble_committed": _user_bubble_committed,
+		"user_is_system": _cur_step_is_system,
+		"action_collapsed_title": _cur_step_collapsed_title,
+		"action_collapsed_body": _cur_step_collapsed_body,
 		"traces": rem_tr.duplicate(true),
 		"mcp_calls": rem_tr.duplicate(true),
 		"thinking": snap_th,

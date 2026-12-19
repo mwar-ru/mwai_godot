@@ -54,6 +54,7 @@ var _live_output_tokens: int = 0
 var _live_thinking_text: String = ""
 var _approval_active_info: Dictionary = {}
 var _pending_post_agent_action: String = ""
+var _pending_post_project_dir: String = ""
 var _user_preferred_fast_mode: bool = true
 const MODEL_EFFORT_PREFS_PATH: String = "user://model_reasoning_efforts.json"
 const LIVE_RECOVERY_CHECKPOINT_PATH: String = "user://live_recovery_checkpoint.json"
@@ -2175,7 +2176,13 @@ func _on_stream_canceled(partial_narrative: String, partial_thinking: String, st
 		if _think_loop_retries < 2 and mcp_agent != null and mcp_agent.is_active() and mcp_agent.has_method("retry_after_reasoning_loop"):
 			_think_loop_retries += 1
 			show_toast("🔄 Размышления модели зациклились — перезапускаю шаг кратко")
-			if bool(mcp_agent.call("retry_after_reasoning_loop")):
+			var lp_nar: String = partial_narrative if partial_narrative.strip_edges() != "" else _live_stream_text
+			var lp_th: String = partial_thinking.strip_edges()
+			if lp_th == "" and ui.has("live_thinking_box") and ui["live_thinking_box"] is RichTextLabel:
+				lp_th = (ui["live_thinking_box"] as RichTextLabel).get_parsed_text().strip_edges()
+				if _live_thinking_pending.strip_edges() != "":
+					lp_th = (lp_th + _live_thinking_pending).strip_edges()
+			if bool(mcp_agent.call("retry_after_reasoning_loop", lp_nar, lp_th, stats_data)):
 				return
 	active_pending_task.clear()
 	_stop_holding = false
@@ -2256,6 +2263,7 @@ func _on_stream_canceled(partial_narrative: String, partial_thinking: String, st
 		merged_stats["canceled_by_user"] = true
 		var c_atts_var: Variant = pc_copy.get("attachments", agent_snap.get("attachments", []))
 		var c_atts: Array = (c_atts_var as Array).duplicate(true) if c_atts_var is Array else []
+		var c_is_sys: bool = bool(agent_snap.get("user_is_system", false))
 		var entry_c: Dictionary = {
 			"action": u_txt,
 			"attachments": c_atts,
@@ -2269,13 +2277,20 @@ func _on_stream_canceled(partial_narrative: String, partial_thinking: String, st
 			"stopped_by_user": true,
 			"model": api.model_name if api != null else "",
 			"address": api.base_url if api != null else "",
-			"user_in_context": (not c_no_ctx) and (not c_tmp_ctx),
+			"user_in_context": (not c_is_sys) and (not c_no_ctx) and (not c_tmp_ctx),
 			"assistant_in_context": has_real_content and (not c_no_ctx) and (not c_tmp_ctx),
-			"user_temp_context": c_tmp_ctx,
+			"user_temp_context": (not c_is_sys) and c_tmp_ctx,
 			"assistant_temp_context": has_real_content and c_tmp_ctx
 		}
+		if c_is_sys:
+			entry_c["is_system_trigger"] = true
+			var c_col_t: String = str(agent_snap.get("action_collapsed_title", "")).strip_edges()
+			var c_col_b: String = str(agent_snap.get("action_collapsed_body", ""))
+			if c_col_t != "":
+				entry_c["action_collapsed_title"] = c_col_t
+				entry_c["action_collapsed_body"] = c_col_b
 		var c_sdev: String = str(pc_copy.get("sender_device", _pending_sender_device)).strip_edges()
-		if c_sdev != "":
+		if c_sdev != "" and not c_is_sys:
 			entry_c["sender_device"] = c_sdev
 		story.chat_story_log.append(entry_c)
 		clear_live_recovery_checkpoint()
@@ -2323,7 +2338,7 @@ func _on_stream_canceled(partial_narrative: String, partial_thinking: String, st
 		request_queue.clear()
 		_interrupt_promote_id = ""
 		_refresh_queue_placeholders_ui()
-	else:
+	elif not (_pending_post_agent_action in ["exit_project", "enter_project"]):
 		call_deferred("_dispatch_next_queued_request")
 
 func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictionary) -> void:
@@ -2505,7 +2520,10 @@ func _on_stream_error(msg: String) -> void:
 	var err_origin_mode: String = _active_gen_mode if _active_gen_mode != "" else story.current_mode
 	if not (sandbox_manager and sandbox_manager.is_generating_game) and err_origin_mode == "chat" and mcp_agent != null and mcp_agent.is_active() and mcp_agent.has_method("can_auto_retry_stream_error") and bool(mcp_agent.call("can_auto_retry_stream_error", msg)):
 		_tray_has_error = false
-		mcp_agent.call("retry_after_stream_error", msg)
+		var retry_p_th: String = (ui["live_thinking_box"] as RichTextLabel).get_parsed_text().strip_edges() if (ui.has("live_thinking_box") and ui["live_thinking_box"] is RichTextLabel) else ""
+		if _live_thinking_pending.strip_edges() != "":
+			retry_p_th = (retry_p_th + _live_thinking_pending).strip_edges()
+		mcp_agent.call("retry_after_stream_error", msg, _live_stream_text.strip_edges(), retry_p_th)
 		return
 	active_pending_task.clear()
 	_active_gen_mode = ""
@@ -2591,6 +2609,7 @@ func _on_stream_error(msg: String) -> void:
 				"agent_steps": int(interrupted_snap.get("acc_steps", 1))
 			}
 			story.chat_tokens += acc_tot
+		var e_is_sys: bool = bool(interrupted_snap.get("user_is_system", false))
 		var err_entry: Dictionary = {
 			"action": err_action,
 			"attachments": FileAttachmentManager.strip_heavy_fields_for_history(err_atts),
@@ -2603,13 +2622,20 @@ func _on_stream_error(msg: String) -> void:
 			"timestamp": _format_now_timestamp(),
 			"model": api.model_name if api != null else "",
 			"address": api.base_url if api != null else "",
-			"user_in_context": (not bool(interrupted_snap.get("user_bubble_committed", false)) or err_action != "") and (not err_no_ctx) and (not err_tmp_ctx),
+			"user_in_context": (not e_is_sys) and (not bool(interrupted_snap.get("user_bubble_committed", false)) or err_action != "") and (not err_no_ctx) and (not err_tmp_ctx),
 			"assistant_in_context": ((healed_err_part != "") or (not interrupted_mcp_calls.is_empty())) and (not err_no_ctx) and (not err_tmp_ctx),
-			"user_temp_context": (not bool(interrupted_snap.get("user_bubble_committed", false)) or err_action != "") and err_tmp_ctx,
+			"user_temp_context": (not e_is_sys) and (not bool(interrupted_snap.get("user_bubble_committed", false)) or err_action != "") and err_tmp_ctx,
 			"assistant_temp_context": ((healed_err_part != "") or (not interrupted_mcp_calls.is_empty())) and err_tmp_ctx
 		}
+		if e_is_sys:
+			err_entry["is_system_trigger"] = true
+			var e_col_t: String = str(interrupted_snap.get("action_collapsed_title", "")).strip_edges()
+			var e_col_b: String = str(interrupted_snap.get("action_collapsed_body", ""))
+			if e_col_t != "":
+				err_entry["action_collapsed_title"] = e_col_t
+				err_entry["action_collapsed_body"] = e_col_b
 		var e_sdev: String = str(pc_copy.get("sender_device", _pending_sender_device)).strip_edges()
-		if e_sdev != "":
+		if e_sdev != "" and not e_is_sys:
 			err_entry["sender_device"] = e_sdev
 		story.chat_story_log.append(err_entry)
 		clear_live_recovery_checkpoint()
@@ -4585,6 +4611,9 @@ func _on_delete_message_index(idx: int, is_user_msg: bool) -> void:
 		e["action"] = ""
 		e.erase("user_timestamp")
 		e.erase("user_stats")
+		e.erase("is_system_trigger")
+		e.erase("action_collapsed_title")
+		e.erase("action_collapsed_body")
 		e["user_in_context"] = false
 		e["user_temp_context"] = false
 	else:
@@ -4593,10 +4622,12 @@ func _on_delete_message_index(idx: int, is_user_msg: bool) -> void:
 		e.erase("stats")
 		e.erase("mcp_calls")
 		e.erase("meta")
+		e.erase("step_issue_label")
 		e["assistant_in_context"] = false
 		e["assistant_temp_context"] = false
 	var entry_removed: bool = false
-	if str(e.get("action", "")).strip_edges() == "" and str(e.get("narrative", "")).strip_edges() == "":
+	var has_any_mcp: bool = (e.get("mcp_calls", []) is Array and not (e.get("mcp_calls", []) as Array).is_empty())
+	if str(e.get("action", "")).strip_edges() == "" and str(e.get("narrative", "")).strip_edges() == "" and str(e.get("thinking", "")).strip_edges() == "" and str(e.get("step_issue_label", "")).strip_edges() == "" and not has_any_mcp:
 		log_arr.remove_at(idx)
 		entry_removed = true
 	NarrativeManager.remove_entry_part_in_place(ui, idx, is_user_msg, entry_removed)
@@ -4709,7 +4740,7 @@ func set_ui_locked(locked: bool) -> void:
 
 	refresh_choices()
 
-func begin_live_stream(user_text: String, status_text: String = "", target_mode: String = "", user_attachments: Array = [], sender_device: String = "") -> void:
+func begin_live_stream(user_text: String, status_text: String = "", target_mode: String = "", user_attachments: Array = [], sender_device: String = "", system_title: String = "", is_system_trigger: bool = false) -> void:
 	_think_loop_buf = ""
 	_think_loop_last_check_len = 0
 	_live_stream_text = ""
@@ -4722,7 +4753,7 @@ func begin_live_stream(user_text: String, status_text: String = "", target_mode:
 	_live_thinking_pending = ""
 	_live_thinking_flush_ms = 0
 	var eff_mode: String = target_mode if target_mode != "" else story.current_mode
-	NarrativeManager.begin_live_stream_card(ui, user_text, status_text, eff_mode, layout.current_font_size, story.current_mode, user_attachments, sender_device)
+	NarrativeManager.begin_live_stream_card(ui, user_text, status_text, eff_mode, layout.current_font_size, story.current_mode, user_attachments, sender_device, system_title, is_system_trigger)
 
 func reset_live_stream_turn(status_text: String = "") -> void:
 	_live_stream_text = ""
@@ -4736,24 +4767,29 @@ func reset_live_stream_turn(status_text: String = "") -> void:
 	_think_loop_last_check_len = 0
 	NarrativeManager.reset_live_stream_body_for_next_step(ui, status_text, layout.current_font_size)
 
-func commit_agent_step_card_to_ui(next_status: String = "", next_user_text: String = "", next_user_atts: Array = [], next_sender_device: String = "") -> void:
+func commit_agent_step_card_to_ui(next_status: String = "", next_user_text: String = "", next_user_atts: Array = [], next_sender_device: String = "", next_collapsed_title: String = "", _next_collapsed_body: String = "", next_is_system: bool = false) -> void:
 	if _pending_sender_device != "" and story != null and not story.chat_story_log.is_empty():
 		var last_ag_v: Variant = story.chat_story_log[story.chat_story_log.size() - 1]
 		if last_ag_v is Dictionary:
 			var last_ag_d: Dictionary = last_ag_v as Dictionary
-			if str(last_ag_d.get("action", "")).strip_edges() != "" and str(last_ag_d.get("sender_device", "")).strip_edges() == "":
+			if str(last_ag_d.get("action", "")).strip_edges() != "" and not bool(last_ag_d.get("is_system_trigger", false)) and str(last_ag_d.get("sender_device", "")).strip_edges() == "":
 				last_ag_d["sender_device"] = _pending_sender_device
 				_pending_sender_device = ""
-	var next_sdev_clean: String = next_sender_device.strip_edges()
+	var next_sdev_clean: String = "" if next_is_system else next_sender_device.strip_edges()
 	if next_sdev_clean != "":
 		_pending_sender_device = next_sdev_clean
 	clear_live_stream()
+	if ui.has("live_thinking_box") and ui["live_thinking_box"] is RichTextLabel and is_instance_valid(ui["live_thinking_box"]):
+		(ui["live_thinking_box"] as RichTextLabel).clear()
+		(ui["live_thinking_box"] as RichTextLabel).visible = false
+	if ui.has("live_thinking_toggle_btn") and ui["live_thinking_toggle_btn"] is Control and is_instance_valid(ui["live_thinking_toggle_btn"]):
+		(ui["live_thinking_toggle_btn"] as Control).visible = false
 	if story != null and story.current_mode == "chat":
 		append_latest_narrative_entry()
 	else:
 		NarrativeManager.invalidate_mode_cache(ui, "chat")
 	update_smartbar_ui()
-	begin_live_stream(next_user_text, next_status, "chat", next_user_atts, next_sdev_clean)
+	begin_live_stream(next_user_text, next_status, "chat", next_user_atts, next_sdev_clean, next_collapsed_title, next_is_system)
 	save_live_recovery_checkpoint(true)
 
 func set_live_stream_status(status_text: String) -> void:
@@ -4762,6 +4798,10 @@ func set_live_stream_status(status_text: String) -> void:
 		var st_l: Label = ui["live_stream_status_lbl"] as Label
 		st_l.text = status_text
 		st_l.visible = status_text.strip_edges() != ""
+	var st_d: Dictionary = ui.get("_live_stream_state", {}) as Dictionary
+	var w_l_v: Variant = st_d.get("wait_lbl", null)
+	if w_l_v is Label and is_instance_valid(w_l_v) and status_text.strip_edges() != "":
+		(w_l_v as Label).text = status_text
 
 func update_live_stream_traces(traces: Array) -> void:
 	if layout == null:
@@ -4795,6 +4835,8 @@ func _on_stream_status_changed(status_text: String, elapsed: float, tokens: int)
 	_live_elapsed_sec = elapsed
 	_live_output_tokens = tokens
 	ui["live_status_label"].text = "%s (⏱️ %.1fs | 🔢 %d tok)" % [status_text, elapsed, tokens]
+	if "🔄" in status_text:
+		set_live_stream_status(status_text)
 	_set_live_status_color(true)
 
 func _on_token_received(delta: String) -> void:
@@ -5338,6 +5380,13 @@ func _run_post_agent_action(action_name: String) -> void:
 	elif action_name == "clear":
 		_on_clear_mode_pressed()
 		show_toast("🧹 История очищена (по команде агента)")
+	elif action_name == "exit_project":
+		_exit_project_mode()
+	elif action_name == "enter_project":
+		var next_dir: String = _pending_post_project_dir
+		_pending_post_project_dir = ""
+		if next_dir != "":
+			_enter_project_mode(next_dir)
 
 func execute_builtin_command_for_agent(cmd_name: String, args_str: String = "") -> Dictionary:
 	if story == null or story.current_mode != "chat":
@@ -6675,6 +6724,8 @@ func _build_remote_host_snapshot(query_params: Dictionary = {}) -> Dictionary:
 	var live_tr: Array = []
 	var step_idx_now: int = 0
 	var live_sdev_now: String = _pending_sender_device if is_generating else ""
+	var live_u_is_sys_now: bool = false
+	var live_u_sys_title_now: String = ""
 	var agent_has_snap: bool = false
 	var agent_u_now: String = ""
 	if mcp_agent != null and mcp_agent.has_method("peek_live_snapshot"):
@@ -6685,9 +6736,14 @@ func _build_remote_host_snapshot(query_params: Dictionary = {}) -> Dictionary:
 			if ps_d.get("traces", []) is Array:
 				live_tr = (ps_d.get("traces", []) as Array).duplicate(true)
 			step_idx_now = int(ps_d.get("step_cards_emitted", 0))
-			var ag_sd: String = str(ps_d.get("sender_device", "")).strip_edges()
-			if ag_sd != "":
-				live_sdev_now = ag_sd
+			live_u_is_sys_now = bool(ps_d.get("user_is_system", false))
+			live_u_sys_title_now = str(ps_d.get("user_system_title", ""))
+			if live_u_is_sys_now:
+				live_sdev_now = ""
+			else:
+				var ag_sd: String = str(ps_d.get("sender_device", "")).strip_edges()
+				if ag_sd != "":
+					live_sdev_now = ag_sd
 			agent_u_now = str(ps_d.get("user_text", ""))
 	var total_entries: int = story.chat_story_log.size() if story != null else 0
 	var theme_env: Dictionary = ThemeManager.export_theme_env()
@@ -6764,7 +6820,7 @@ func _build_remote_host_snapshot(query_params: Dictionary = {}) -> Dictionary:
 			q_sig_parts.append(q_id + ":" + q_sd + ":" + str(q_tx.length()))
 	var q_sig_now: String = "|".join(q_sig_parts)
 	var log_rev_now: String = "%d|%s|%d" % [total_entries, last_ts_h, last_len_h]
-	var rev_s: String = "%d|%d|%d|%s|%s|%d|%s|%s|%s|%s|%d|%d|%d|%d|%s|%d|%d|%s|%s|%d|%d|%s" % [
+	var rev_s: String = "%d|%d|%d|%s|%s|%d|%s|%s|%s|%s|%d|%d|%d|%d|%s|%d|%d|%s|%s|%d|%d|%s|%d|%s" % [
 		total_entries,
 		1 if is_generating else 0,
 		_live_stream_text.length(),
@@ -6786,7 +6842,9 @@ func _build_remote_host_snapshot(query_params: Dictionary = {}) -> Dictionary:
 		tree_rev_now,
 		live_u_now.length(),
 		step_idx_now,
-		live_sdev_now
+		live_sdev_now,
+		1 if live_u_is_sys_now else 0,
+		live_u_sys_title_now
 	]
 	var send_log_now: bool = (str(query_params.get("log_rev", "")) != log_rev_now)
 	if str(query_params.get("rev", "")) == rev_s and str(query_params.get("ws_rev", "")) == ws_rev and not send_log_now:
@@ -6816,6 +6874,8 @@ func _build_remote_host_snapshot(query_params: Dictionary = {}) -> Dictionary:
 		"live_tokens": _live_output_tokens,
 		"live_thinking": _live_thinking_text.substr(maxi(0, _live_thinking_text.length() - 3500)),
 		"live_user_text": live_u_now,
+		"live_user_is_system": live_u_is_sys_now,
+		"live_user_system_title": live_u_sys_title_now,
 		"live_sender_device": live_sdev_now,
 		"live_step_idx": step_idx_now,
 		"live_text": _live_stream_clean_text if _live_stream_clean_text != "" else _live_stream_text,
@@ -7184,18 +7244,20 @@ func _on_remote_client_state_received(snap: Dictionary) -> void:
 		var r_th: String = str(snap.get("live_thinking", ""))
 		var r_txt: String = str(snap.get("live_text", ""))
 		var r_u_txt: String = str(snap.get("live_user_text", ""))
-		var r_s_dev: String = str(snap.get("live_sender_device", "")).strip_edges()
+		var r_u_is_sys: bool = bool(snap.get("live_user_is_system", false))
+		var r_u_sys_title: String = str(snap.get("live_user_system_title", ""))
+		var r_s_dev: String = "" if r_u_is_sys else str(snap.get("live_sender_device", "")).strip_edges()
 		var r_step_idx: int = int(snap.get("live_step_idx", 0))
 		if not is_generating:
 			set_ui_locked(true)
-		var user_just_sent_here: bool = (_remote_optimistic_user_text != "" and (r_u_txt == _remote_optimistic_user_text or r_u_txt == ""))
+		var user_just_sent_here: bool = (not r_u_is_sys) and (_remote_optimistic_user_text != "" and (r_u_txt == _remote_optimistic_user_text or r_u_txt == ""))
 		if user_just_sent_here:
 			_remote_client_follow_bottom = true
 		var step_changed_r: bool = (_remote_last_live_step_idx >= 0 and r_step_idx != _remote_last_live_step_idx)
 		var need_new_live_card: bool = (not ui.has("live_stream_body")) or step_changed_r or (r_u_txt != "" and r_u_txt != _remote_last_live_user_text)
 		if need_new_live_card:
 			_remote_last_live_step_idx = r_step_idx
-			var eff_u_txt: String = r_u_txt if step_changed_r else (r_u_txt if r_u_txt != "" else _remote_optimistic_user_text)
+			var eff_u_txt: String = r_u_txt if (step_changed_r or r_u_is_sys) else (r_u_txt if r_u_txt != "" else _remote_optimistic_user_text)
 			_remote_last_live_user_text = eff_u_txt
 			if r_u_txt != "" and r_u_txt == _remote_optimistic_user_text:
 				_remote_optimistic_user_text = ""
@@ -7215,7 +7277,7 @@ func _on_remote_client_state_received(snap: Dictionary) -> void:
 				th_clr.set("visible", false)
 			if ui.has("live_thinking_toggle_btn") and is_instance_valid(ui["live_thinking_toggle_btn"]):
 				ui["live_thinking_toggle_btn"].visible = false
-			begin_live_stream(eff_u_txt, r_st, "chat", [], r_s_dev)
+			begin_live_stream(eff_u_txt, r_st, "chat", [], r_s_dev, r_u_sys_title, r_u_is_sys)
 		if ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
 			(ui["_live_stream_state"] as Dictionary)["auto_scroll"] = _remote_client_follow_bottom
 		if r_st != _remote_last_live_status:
@@ -7247,7 +7309,10 @@ func _on_remote_client_state_received(snap: Dictionary) -> void:
 				_live_stream_shown_len = 0
 				_live_stream_reveal_accum = 0.0
 				_live_stream_dirty = false
-				NarrativeManager.update_live_stream_card(ui, "", r_st, layout.current_font_size, Callable(self, "_on_live_code_copied"), true)
+				if prev_clean_len > 0:
+					NarrativeManager.reset_live_stream_body_for_next_step(ui, r_st, layout.current_font_size)
+				else:
+					NarrativeManager.update_live_stream_card(ui, "", r_st, layout.current_font_size, Callable(self, "_on_live_code_copied"), true)
 			else:
 				if _live_stream_clean_text.length() < prev_clean_len:
 					_live_stream_shown_len = _live_stream_clean_text.length()
@@ -7368,12 +7433,13 @@ func _setup_project_banner() -> void:
 
 	var left_row: HBoxContainer = HBoxContainer.new()
 	left_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	left_row.add_theme_constant_override("separation", 6)
+	left_row.custom_minimum_size = Vector2(200, 0)
+	left_row.add_theme_constant_override("separation", 5)
 	left_row.alignment = BoxContainer.ALIGNMENT_BEGIN
 	flow.add_child(left_row)
 
 	_project_banner_icon = TextureRect.new()
-	_project_banner_icon.custom_minimum_size = Vector2(18, 18)
+	_project_banner_icon.custom_minimum_size = Vector2(16, 16)
 	_project_banner_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_project_banner_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	left_row.add_child(_project_banner_icon)
@@ -7393,39 +7459,43 @@ func _setup_project_banner() -> void:
 	_project_banner_badge.visible = false
 	left_row.add_child(_project_banner_badge)
 
-	var btns: HBoxContainer = HBoxContainer.new()
-	btns.size_flags_horizontal = Control.SIZE_SHRINK_END
-	btns.add_theme_constant_override("separation", 6)
+	var btns: HFlowContainer = HFlowContainer.new()
+	btns.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btns.alignment = FlowContainer.ALIGNMENT_END
+	btns.add_theme_constant_override("h_separation", 4)
+	btns.add_theme_constant_override("v_separation", 4)
 	flow.add_child(btns)
 
 	_project_banner_demo_btn = Button.new()
 	_project_banner_demo_btn.text = "🌐 Демо"
 	_project_banner_demo_btn.tooltip_text = "Открыть интерактивный HTML-макет (.mwai_preview/index.html) в браузере"
 	_project_banner_demo_btn.focus_mode = Control.FOCUS_NONE
-	_project_banner_demo_btn.custom_minimum_size = Vector2(0, 28)
+	_project_banner_demo_btn.custom_minimum_size = Vector2(0, 24)
 	_project_banner_demo_btn.visible = false
 	_project_banner_demo_btn.pressed.connect(_on_project_demo_btn_pressed)
 	btns.add_child(_project_banner_demo_btn)
 
 	_project_banner_agents_btn = Button.new()
-	_project_banner_agents_btn.text = "⇄ AGENTS.md"
+	_project_banner_agents_btn.text = "⇄ AGENTS"
 	_project_banner_agents_btn.tooltip_text = "Слить AGENTS.md проекта со стандартным шаблоном через ИИ (не теряя правила проекта)"
 	_project_banner_agents_btn.focus_mode = Control.FOCUS_NONE
-	_project_banner_agents_btn.custom_minimum_size = Vector2(0, 28)
+	_project_banner_agents_btn.custom_minimum_size = Vector2(0, 24)
 	_project_banner_agents_btn.pressed.connect(func(): _handle_project_agents_slash_command("merge"))
 	btns.add_child(_project_banner_agents_btn)
 
 	_project_banner_switch_btn = Button.new()
-	_project_banner_switch_btn.text = "Папка..."
+	_project_banner_switch_btn.text = "Папка"
+	_project_banner_switch_btn.tooltip_text = "Выбрать или сменить папку проекта"
 	_project_banner_switch_btn.focus_mode = Control.FOCUS_NONE
-	_project_banner_switch_btn.custom_minimum_size = Vector2(0, 28)
+	_project_banner_switch_btn.custom_minimum_size = Vector2(0, 24)
 	_project_banner_switch_btn.pressed.connect(_on_open_project_picker_pressed)
 	btns.add_child(_project_banner_switch_btn)
 
 	_project_banner_exit_btn = Button.new()
-	_project_banner_exit_btn.text = "Выйти в чат"
+	_project_banner_exit_btn.text = "Выйти"
+	_project_banner_exit_btn.tooltip_text = "Выйти из режима проекта в обычный чат"
 	_project_banner_exit_btn.focus_mode = Control.FOCUS_NONE
-	_project_banner_exit_btn.custom_minimum_size = Vector2(0, 28)
+	_project_banner_exit_btn.custom_minimum_size = Vector2(0, 24)
 	_project_banner_exit_btn.pressed.connect(_exit_project_mode)
 	btns.add_child(_project_banner_exit_btn)
 
@@ -7801,8 +7871,8 @@ func _style_project_banner() -> void:
 	var demo_srv_live: bool = preview_server != null and preview_server.is_running() and project_manager != null and preview_server.get_project_dir() == project_manager.active_project_dir
 	for b in [_project_banner_demo_btn, _project_banner_agents_btn, _project_banner_switch_btn, _project_banner_exit_btn]:
 		if b != null:
-			b.add_theme_font_size_override("font_size", maxi(11, fs - 1))
-			CommonStyle.apply_accent_button_style(b, (b == _project_banner_demo_btn and demo_srv_live), 8, 8, 3)
+			b.add_theme_font_size_override("font_size", maxi(10, fs - 2))
+			CommonStyle.apply_accent_button_style(b, (b == _project_banner_demo_btn and demo_srv_live), 6, 6, 2)
 	if _project_banner_switch_btn != null:
 		IconManager.apply_button_icon(_project_banner_switch_btn, "folder_open", 14, pal["text"])
 	if _project_tree_wrap != null:
@@ -7877,11 +7947,11 @@ func _refresh_project_agents_banner_state() -> void:
 	if _project_banner_badge != null:
 		var docs_n: int = project_manager.loaded_agents_files.size()
 		if docs_n == 1:
-			_project_banner_badge.text = "· 📄 AGENTS.md"
+			_project_banner_badge.text = "· 📄 AGENTS"
 			_project_banner_badge.tooltip_text = "Загруженная инструкция проекта: " + str(project_manager.loaded_agents_files[0])
 			_project_banner_badge.visible = true
 		elif docs_n > 1:
-			_project_banner_badge.text = "· 📄 AGENTS.md +%d док." % (docs_n - 1)
+			_project_banner_badge.text = "· 📄 AGENTS +%d" % (docs_n - 1)
 			_project_banner_badge.tooltip_text = "Загруженные инструкции (%d шт.): %s" % [docs_n, ", ".join(project_manager.loaded_agents_files)]
 			_project_banner_badge.visible = true
 		else:
@@ -7894,17 +7964,17 @@ func _refresh_project_agents_banner_state() -> void:
 			var srv_live: bool = preview_server != null and preview_server.is_running() and preview_server.get_project_dir() == project_manager.active_project_dir
 			_project_banner_demo_btn.text = "🌐 Демо ●" if srv_live else "🌐 Демо"
 			_project_banner_demo_btn.tooltip_text = ("Открыть живое HTML-демо в браузере (" + preview_server.get_url() + ", автообновление активно)") if srv_live else "Запустить локальный сервер (.mwai_preview/index.html) и открыть интерактивное демо в браузере"
-			CommonStyle.apply_accent_button_style(_project_banner_demo_btn, srv_live, 8, 8, 3)
+			CommonStyle.apply_accent_button_style(_project_banner_demo_btn, srv_live, 6, 6, 2)
 		elif demo_mode_on:
-			_project_banner_demo_btn.text = "🌐 Создать демо"
+			_project_banner_demo_btn.text = "🌐 +Демо"
 			_project_banner_demo_btn.tooltip_text = "Попросить ИИ создать интерактивный HTML-макет текущего проекта в .mwai_preview/index.html (в .gitignore)"
-			CommonStyle.apply_accent_button_style(_project_banner_demo_btn, false, 8, 8, 3)
+			CommonStyle.apply_accent_button_style(_project_banner_demo_btn, false, 6, 6, 2)
 	if _project_banner_agents_btn != null:
 		var upd_info: Dictionary = project_manager.needs_agents_md_update() if project_manager.has_method("needs_agents_md_update") else {"needs": false, "reason": ""}
 		var needs_upd: bool = bool(upd_info.get("needs", false))
 		_project_banner_agents_btn.visible = needs_upd
 		if needs_upd:
-			_project_banner_agents_btn.text = "⇄ Обновить AGENTS.md"
+			_project_banner_agents_btn.text = "⇄ AGENTS"
 			_project_banner_agents_btn.tooltip_text = str(upd_info.get("reason", "Объединить AGENTS.md с актуальным шаблоном через ИИ"))
 
 func _on_html_preview_mode_changed(enabled: bool) -> void:
@@ -8354,7 +8424,7 @@ func _update_project_banner() -> void:
 	if _project_banner_title_btn != null:
 		var arr_s: String = "▼" if _project_tree_expanded else "▶"
 		var pfx: String = "🌐 " if is_rem_prj else ""
-		_project_banner_title_btn.text = "%s%s Проект: %s · %s" % [arr_s, pfx, p_name, ProjectModeManager.get_agent_mode_short_label(p_mode_s)]
+		_project_banner_title_btn.text = "%s%s %s · %s" % [arr_s, pfx, p_name, ProjectModeManager.get_agent_mode_short_label(p_mode_s)]
 		_project_banner_title_btn.tooltip_text = p_dir + "\nРежим агента: " + ProjectModeManager.get_agent_mode_label(p_mode_s) + "\nНажмите, чтобы раскрыть или скрыть дерево файлов проекта."
 	if _project_banner_switch_btn != null:
 		_project_banner_switch_btn.visible = not is_rem_prj
@@ -8673,9 +8743,6 @@ func _on_toggle_project_mode_pressed() -> void:
 		_enter_project_mode(project_manager.get_target_default_or_last_dir())
 
 func _on_open_project_picker_pressed() -> void:
-	if is_generating:
-		show_toast("Дождитесь завершения текущего ответа")
-		return
 	if project_picker_modal != null:
 		project_picker_modal.open_modal()
 
@@ -8756,9 +8823,6 @@ func _handle_project_slash_command(args_str: String) -> void:
 func _enter_project_mode(dir_path: String, silent: bool = false) -> void:
 	if project_manager == null or story == null:
 		return
-	if is_generating:
-		show_toast("Дождитесь завершения текущего ответа")
-		return
 	var target_norm: String = ProjectModeManager.normalize_dir_path(dir_path)
 	if target_norm == "":
 		target_norm = project_manager.get_target_default_or_last_dir()
@@ -8770,6 +8834,13 @@ func _enter_project_mode(dir_path: String, silent: bool = false) -> void:
 			_update_project_banner()
 			show_toast("📁 Проект уже открыт: " + project_manager.get_active_project_name())
 			return
+	if is_generating:
+		_pending_post_project_dir = target_norm
+		_pending_post_agent_action = "enter_project"
+		show_toast("⏹️ Останавливаю ответ и открываю проект...")
+		_request_stop_generation(true, false)
+		return
+	if project_manager.is_active:
 		# Сохраняем контекст предыдущего проекта перед переключением
 		project_manager.save_project_context(story.chat_story_log, story.chat_tokens, story.chat_context_tokens)
 	else:
@@ -8825,7 +8896,9 @@ func _exit_project_mode() -> void:
 	if project_manager == null or not project_manager.is_active or story == null:
 		return
 	if is_generating:
-		show_toast("Дождитесь завершения текущего ответа")
+		_pending_post_agent_action = "exit_project"
+		show_toast("⏹️ Останавливаю ответ и выхожу в обычный чат...")
+		_request_stop_generation(true, false)
 		return
 	if preview_server != null and preview_server.is_running():
 		preview_server.stop_server()

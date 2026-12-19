@@ -2,6 +2,18 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.8.11]
+### Fixed & Improved
+- **Mobile Feed Overflow & Intermediate Agent Step Visibility** (`scripts/narrative_manager.gd`, `scripts/main.gd`):
+  - Fixed unwrapped live placeholder labels (`wait_lbl`), device/queued badges, and long metadata footers stretching `messages_list` horizontally off narrow mobile screens during streaming and retry nudges.
+  - Fixed `NarrativeManager._build_entry_widgets()` hiding assistant step cards whenever `narrative` was empty (`<mcp_call>`-only steps); step cards now render `· шаг N`, tool traces, thinking drawers, and stats reliably.
+- **Transparent Flawed Attempts & `⚙️ Система` Trigger Tracking (Host + Remote Client)** (`scripts/mcp_agent_controller.gd`, `scripts/narrative_manager.gd`, `scripts/main.gd`):
+  - Replaced silent `reset_live_stream_turn()` wipes with `_commit_flawed_attempt_and_queue_system_trigger()` across all 6 recovery guards (truncated calls, toolless intent/thinking-only nudges, hallucination/self-check guards, reasoning-loop retries, and stream-error retries).
+  - Rendered `is_system_trigger` prompts as user-side **«⚙️ Система:»** cards with collapsible trigger text (excluded from permanent LLM context by default while individually inspectable and toggleable), and synced live `live_user_is_system` / `live_user_system_title` and empty-step resets to Remote Clients.
+- **Compact Mobile Project Banner & Mid-Stream Project Switching** (`scripts/main.gd`):
+  - Added a 200px minimum width on `left_row`, switched `btns` to a compact wrapping `HFlowContainer`, and shortened badge/button labels so the Project Banner stays readable on portrait phones.
+  - Unlocked **«Папка»**, `ProjectPickerModal`, and **«Выйти»** during active generation by cleanly stopping/committing the in-flight turn in the current project before executing `_pending_post_agent_action` (`enter_project` / `exit_project`).
+
 ## [0.8.10]
 ### Fixed & Improved
 - **Placeholder-Safe Markdown/URL Formatting & Structured Table Rendering (Host + Remote Client)** (`scripts/styles/common_style.gd`, `scripts/narrative_manager.gd`):
