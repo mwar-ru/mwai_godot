@@ -2,6 +2,28 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.8.6]
+### Added & Improved
+- **Vision Inspection for Project Images** (`scripts/project_mode_manager.gd`, `scripts/mcp_agent_controller.gd`):
+  - Added `include_image` (`vision` / `view_image`) support to `project_inspect_image`, returning temporary raster previews for `.ico`/`.svg` and hinting vision-capable models to inspect the image directly when metrics are ambiguous.
+- **Dedicated Read-Only Patch Notes & System Log Views** (`scripts/ui/patch_notes_view.gd`, `scripts/ui/system_log_view.gd`, `scripts/app_logger.gd`, `scripts/update_manager.gd`, `scripts/settings_drawer.gd`, `scripts/main.gd`):
+  - Stopped dumping release notes and startup shell command outputs into chat feeds.
+  - Added **PatchNotesView** (fetches/caches GitHub Releases, highlights current/previous/new versions, auto-opens post-update scrolled to previous version) and **SystemLogView** (persisted `user://system_events.json`, live filtering for `error`, `startup`, `background`, `remote`, copy/clear).
+  - Fixed `UpdateManager._log_err()` calling nonexistent `AppLogger.error` instead of `err`.
+- **Responsive Slash Commands Modal** (`scripts/ui/slash_commands_modal.gd`, `scripts/slash_command_manager.gd`):
+  - Fixed horizontal overflow on narrow windows using responsive `HFlowContainer` wrapping and collapsed both the help banner and the new-command editor by default at the top.
+- **Faster Large Scene Loading** (`scripts/narrative_manager.gd`):
+  - Lowered eager initial render cap and added on-demand **«⬆️ Показать ещё …»** lazy batch loading for older chat history entries.
+- **Remote Client/Host Tree, Images, Live Telemetry & Session Restore** (`scripts/remote_host_manager.gd`, `scripts/main.gd`, `scripts/narrative_manager.gd`):
+  - Added `GET /api/project/tree` and `GET /api/project/image` with safe path-traversal checks and remote `ImageViewerModal` preview on clients.
+  - Added persisted last active remote session (`user://remote_last_session.json`) with automatic reconnect on startup.
+  - Streamed real-time `live_status_short`, `live_elapsed_sec`, `live_tokens`, `live_thinking`, `live_text`, and `live_traces` from host to client with delta-gated UI updates.
+  - Tagged messages sent from remote devices with `sender_device` and rendered a `📱 <device>` footer badge on user cards.
+- **Scroll Jump Fix, Diagnostic Logging & Short-Line Reasoning Loop Detector** (`scripts/narrative_manager.gd`, `scripts/main.gd`, `scripts/mcp_agent_controller.gd`):
+  - Guarded scroll teardown before removing cards in `render_messages()`, paused background prepending during active generation, prevented un-laid-out anchors from snapping to `0`, marked programmatic scrolls in `smart_scroll`/`pin_live_stream_bottom_if_needed`, preserved client scroll on `log_sig` rebuilds, and stopped redundant `set_ui_locked()`/trace/thinking/live-card rebuilds on unchanged remote polls.
+  - Added throttled `[SCROLL_JUMP]` and `[THINK_LOOP]` diagnostic entries to `mwai_last_run.log`.
+  - Upgraded `_detect_reasoning_loop()` to catch short-line hesitation loops (lines `< 18` chars) and word-level vocabulary collapse, raising retry limit to 2 with an explicit anti-hesitation directive.
+
 ## [0.8.5]
 ### Added & Improved
 - **Hard `Auto` / `Plan` / `Build` Mode Switcher in Project Mode** (`scripts/project_mode_manager.gd`, `scripts/mcp_agent_controller.gd`, `scripts/slash_command_manager.gd`, `scripts/ui/status_controls_popup.gd`, `scripts/main.gd`):

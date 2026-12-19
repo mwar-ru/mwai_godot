@@ -1128,7 +1128,7 @@ func build_project_system_prompt(compact: bool = false) -> String:
 	lines.append("- project_delete_file: {\"path\": \"dir/file.ext\"} — удалить файл или пустую папку внутри проекта")
 	lines.append("- project_search_text: {\"query\": \"текст\", \"path\": \"\", \"max_results\": 40} — поиск подстроки по файлам проекта")
 	lines.append("- project_get_standard_agents_template: {} — получить встроенный эталонный шаблон AGENTS.md приложения для сравнения или слияния")
-	lines.append("- project_inspect_image: {\"path\": \"icon.png\"} — проверить размеры, прозрачность и границы PNG/JPG/WebP/SVG (из проекта или из прикреплённых пользователем референсов)")
+	lines.append("- project_inspect_image: {\"path\": \"icon.png\", \"include_image\": false} — проверить размеры, прозрачность, угловые цвета и границы PNG/JPG/WebP/SVG/ICO (из проекта или из референсов). Если результат сомнительный/неоднозначный или нужна визуальная проверка (композиция, логотип, баг вёрстки) — передай \"include_image\": true, чтобы прикрепить саму картинку в vision-контекст следующего шага.")
 	lines.append("- project_generate_icon: генерация иконки/ассета приложения (PNG, WebP и мультиразмерный Windows .ico) с нуля по SVG или на основе пользовательского PNG-референса! Параметры: {\"path\": \"assets/icon.png\", \"size\": 512, \"svg\": \"<svg ...>...</svg>\", \"bg_color\": \"#0f172a\", \"bg_gradient_top\": \"#1e293b\", \"bg_gradient_bottom\": \"#0f172a\", \"base_image\": \"имя_прикреплённого_или_проектного.png\", \"base_crop\": {\"x\":0,\"y\":0,\"w\":1,\"h\":1}, \"base_auto_remove_bg\": false, \"base_auto_trim\": true, \"base_scale\": 0.78, \"base_glow_color\": \"#8cff1a\", \"base_glow_radius\": 10, \"overlay_svg\": \"\", \"corner_radius_pct\": 22, \"save_svg_path\": \"\", \"outputs\": [{\"path\": \"app_icon.ico\", \"sizes\": [16,32,48,64,128,256]}, {\"path\": \"icon_192.png\", \"size\": 192}]}. ВАЖНО: генерируй PNG, Android mipmap и Windows .ico ВМЕСТЕ в outputs из одного мастер-холста с фоном (bg_color или bg_gradient_top/bottom), чтобы иконки на всех платформах были идентичны!")
 	if html_preview_mode:
 		lines.append("")
@@ -2091,6 +2091,19 @@ func _tool_inspect_image(args: Dictionary) -> Dictionary:
 	var c_br: Color = img.get_pixel(maxi(0, w - 1), maxi(0, h - 1))
 	var trans_pct: float = (100.0 * float(trans_cnt) / maxf(1.0, float(sampled)))
 	var bbox_s: String = "%d,%d..%d,%d" % [min_x, min_y, max_x, max_y] if max_x >= min_x else "пусто"
+	var want_image: bool = bool(args.get("include_image", args.get("vision", args.get("view_image", false))))
+	var corners_same: bool = (c_tl.to_html(false) == c_tr.to_html(false)) and (c_tl.to_html(false) == c_bl.to_html(false)) and (c_tl.to_html(false) == c_br.to_html(false))
+	var ambiguous_reasons: Array[String] = []
+	if max_x < min_x:
+		ambiguous_reasons.append("область контента пуста")
+	elif trans_pct > 5.0 and trans_pct < 85.0:
+		ambiguous_reasons.append("смешанная прозрачность (%.1f%%)" % trans_pct)
+	if not corners_same:
+		ambiguous_reasons.append("разные цвета в углах")
+	if ico_frames_note != "":
+		ambiguous_reasons.append("мультиразмерный .ico")
+	if w > 0 and h > 0 and (float(maxi(w, h)) / maxf(1.0, float(mini(w, h))) >= 2.6):
+		ambiguous_reasons.append("нестандартные пропорции")
 	var out_lines: Array[String] = [
 		"Изображение: %s%s" % [str(src_r.get("label", raw_p)), " (прикреплённый референс пользователя)" if bool(src_r.get("is_reference", false)) else ""],
 		"Размеры: %dx%d px" % [w, h],
@@ -2102,7 +2115,22 @@ func _tool_inspect_image(args: Dictionary) -> Dictionary:
 		"Угловые цвета: #%s, #%s, #%s, #%s" % [c_tl.to_html(false), c_tr.to_html(false), c_bl.to_html(false), c_br.to_html(false)],
 		"Область контента (bbox): %s" % bbox_s
 	])
-	return {"ok": true, "output": "\n".join(out_lines)}
+	var ret: Dictionary = {"ok": true, "output": "\n".join(out_lines)}
+	var abs_img_p: String = str(src_r["abs_path"])
+	if want_image:
+		var preview_p: String = abs_img_p
+		var low_p: String = abs_img_p.to_lower()
+		if low_p.ends_with(".ico") or low_p.ends_with(".svg"):
+			var tmp_p: String = ProjectSettings.globalize_path("user://tmp_inspect_%s.png" % str(Time.get_ticks_usec()))
+			if img.save_png(tmp_p) == OK:
+				preview_p = tmp_p
+		ret["image_paths"] = [preview_p]
+		out_lines.append("Визуальное превью прикреплено к следующему шагу для vision-анализа.")
+		ret["output"] = "\n".join(out_lines)
+	elif not ambiguous_reasons.is_empty():
+		out_lines.append("Подсказка: результат неоднозначен (%s). Если задача требует визуально оценить картинку, вызови project_inspect_image повторно с \"include_image\": true." % ", ".join(ambiguous_reasons))
+		ret["output"] = "\n".join(out_lines)
+	return ret
 
 func _tool_generate_icon(args: Dictionary) -> Dictionary:
 	var primary_path: String = _arg_str(args, ["path", "output", "output_path", "file"], "").strip_edges()

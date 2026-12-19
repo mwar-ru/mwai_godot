@@ -26,6 +26,21 @@ var _remote_client_banner_lbl: Label = null
 var _remote_local_backup: Dictionary = {}
 var _remote_last_log_sig: String = ""
 var _remote_last_approval_sig: String = ""
+var _remote_last_live_text: String = ""
+var _remote_last_live_status: String = ""
+var _remote_last_live_thinking: String = ""
+var _remote_last_live_traces_sig: String = ""
+var _dbg_last_scroll_log_ms: int = 0
+var _remote_project_active: bool = false
+var _remote_project_name: String = ""
+var _remote_last_tree_rev: String = ""
+var _remote_tree_pending_items: Dictionary = {}
+var _remote_img_cache_paths: Array[String] = []
+var _pending_sender_device: String = ""
+var _live_status_text: String = ""
+var _live_elapsed_sec: float = 0.0
+var _live_output_tokens: int = 0
+var _live_thinking_text: String = ""
 var _approval_active_info: Dictionary = {}
 var _pending_post_agent_action: String = ""
 var _user_preferred_fast_mode: bool = true
@@ -152,6 +167,8 @@ var _bg_archive_gen: int = 0
 var _last_scroll_autosave_ms: int = 0
 var status_controls_popup: StatusControlsPopup = null
 var image_viewer_modal: ImageViewerModal = null
+var patch_notes_view: PatchNotesView = null
+var system_log_view: SystemLogView = null
 var pending_attachments: Array = []
 var _file_picker_dialog: FileDialog = null
 var project_manager: ProjectModeManager = null
@@ -426,6 +443,10 @@ func _finish_startup_async() -> void:
 	settings_drawer.open_vendors_requested.connect(_on_open_vendors_pressed)
 	settings_drawer.open_mcp_requested.connect(_on_open_mcp_pressed)
 	settings_drawer.open_slash_commands_requested.connect(_on_open_slash_commands_pressed)
+	if settings_drawer.has_signal("open_patch_notes_requested"):
+		settings_drawer.open_patch_notes_requested.connect(_on_open_patch_notes_pressed)
+	if settings_drawer.has_signal("open_system_log_requested"):
+		settings_drawer.open_system_log_requested.connect(_on_open_system_log_pressed)
 	settings_drawer.ui_scale_changed.connect(_on_ui_scale_changed)
 	settings_drawer.bg_pattern_changed.connect(_on_bg_pattern_changed)
 	if settings_drawer.has_signal("theme_mode_changed"):
@@ -557,6 +578,10 @@ func _finish_startup_async() -> void:
 	remote_manager = RemoteHostManager.new()
 	remote_manager.on_build_host_snapshot = Callable(self, "_build_remote_host_snapshot")
 	remote_manager.on_execute_host_action = Callable(self, "_execute_remote_host_action")
+	remote_manager.on_build_project_tree = Callable(self, "_build_remote_project_tree_listing")
+	remote_manager.on_read_project_image = Callable(self, "_read_remote_project_image_b64")
+	remote_manager.remote_project_tree_received.connect(_on_remote_project_tree_received)
+	remote_manager.remote_project_image_received.connect(_on_remote_project_image_received)
 	remote_manager.client_connected.connect(_on_remote_client_connected)
 	remote_manager.client_disconnected.connect(_on_remote_client_disconnected)
 	remote_manager.client_state_received.connect(_on_remote_client_state_received)
@@ -607,6 +632,10 @@ func _finish_startup_async() -> void:
 	image_viewer_modal = ImageViewerModal.new()
 	add_child(image_viewer_modal)
 	image_viewer_modal.open_external_requested.connect(_on_open_attachment_path_external)
+	patch_notes_view = PatchNotesView.new()
+	add_child(patch_notes_view)
+	system_log_view = SystemLogView.new()
+	add_child(system_log_view)
 	NarrativeManager.set_attachment_callbacks(Callable(self, "_on_open_attachment_path"), Callable(self, "_on_open_attachment_folder"))
 	NarrativeManager.set_action_callbacks(Callable(self, "resume_interrupted_entry"), Callable(self, "_on_apply_generated_file_pressed"))
 	if get_window() != null and get_window().has_signal("files_dropped"):
@@ -680,6 +709,8 @@ func _finish_startup_async() -> void:
 	get_tree().create_timer(0.75).timeout.connect(func(): _startup_settle_done = true)
 	call_deferred("_refresh_free_vendors_models_async")
 	call_deferred("_run_startup_slash_commands")
+	call_deferred("_maybe_open_post_update_patch_notes")
+	call_deferred("_maybe_restore_remote_session")
 	_log_step("Main._ready: инициализация успешно завершена (mode=%s, sandbox=%s)" % [initial_mode, str(restore_sandbox_on_start)])
 
 	if pending_to_resume.size() > 0:
@@ -781,6 +812,21 @@ func _bind_events() -> void:
 				var now_ms_v: int = Time.get_ticks_msec()
 				var prev_sv: float = float(ui.get("_last_nat_scroll_v", new_v))
 				ui["_last_nat_scroll_v"] = new_v
+				if _startup_settle_done and m_sc_w.visible and now_ms_v - _dbg_last_scroll_log_ms >= 350:
+					var jump_d: float = absf(new_v - prev_sv)
+					var drop_top: bool = (prev_sv > 450.0 and new_v <= 24.0)
+					if jump_d >= 350.0 or drop_top:
+						_dbg_last_scroll_log_ms = now_ms_v
+						var d_auto: bool = false
+						if ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
+							d_auto = bool((ui["_live_stream_state"] as Dictionary).get("auto_scroll", false))
+						var d_max: int = int(roundf(NarrativeManager.get_max_scroll(m_sc_w)))
+						var d_busy: bool = now_ms_v < int(ui.get("_user_scrolling_until_ms", 0))
+						var d_prog: bool = now_ms_v < int(ui.get("_programmatic_scroll_until_ms", 0))
+						var d_anc: bool = (ui.get("last_user_card", null) != null)
+						var d_job: bool = ui.has("_feed_render_job")
+						var d_rb: int = int(roundf(float(ui.get("_restore_scroll_from_bottom", 0.0))))
+						_log_step("[SCROLL_JUMP] %d->%d max=%d gen=%s remote=%s auto=%s busy=%s prog=%s rest_b=%d job=%s anc=%s" % [int(roundf(prev_sv)), int(roundf(new_v)), d_max, str(is_generating), str(remote_manager != null and remote_manager.client_active), str(d_auto), str(d_busy), str(d_prog), d_rb, str(d_job), str(d_anc)])
 				if not _syncing_feed_vbar and not _kb_applying_scroll and now_ms_v >= int(ui.get("_programmatic_scroll_until_ms", 0)) and not ui.has("_prepend_lock"):
 					if new_v < prev_sv - 4.0:
 						NarrativeManager.notify_user_scroll(ui, true)
@@ -876,6 +922,12 @@ func open_find_in_page() -> void:
 func _handle_back_request() -> void:
 	if _reasoning_effort_popup != null and is_instance_valid(_reasoning_effort_popup):
 		_close_reasoning_effort_menu()
+		return
+	if patch_notes_view != null and patch_notes_view.is_open:
+		patch_notes_view.close_view()
+		return
+	if system_log_view != null and system_log_view.is_open:
+		system_log_view.close_view()
 		return
 	if image_viewer_modal != null and image_viewer_modal.is_open:
 		image_viewer_modal.close()
@@ -1650,7 +1702,7 @@ func _refresh_queue_placeholders_ui() -> void:
 	)
 	_refresh_send_stop_button()
 
-func _enqueue_request(mode: String, target_kind: String, text: String, req_no_ctx: bool, req_tmp_ctx: bool, req_atts: Array = []) -> void:
+func _enqueue_request(mode: String, target_kind: String, text: String, req_no_ctx: bool, req_tmp_ctx: bool, req_atts: Array = [], sender_device: String = "") -> void:
 	_queue_seq += 1
 	var q_item: Dictionary = {
 		"id": "q_%d_%d" % [Time.get_ticks_msec(), _queue_seq],
@@ -1660,7 +1712,8 @@ func _enqueue_request(mode: String, target_kind: String, text: String, req_no_ct
 		"attachments": req_atts.duplicate(true),
 		"timestamp": _format_now_timestamp(),
 		"no_context": req_no_ctx,
-		"temp_context": req_tmp_ctx
+		"temp_context": req_tmp_ctx,
+		"sender_device": sender_device
 	}
 	request_queue.append(q_item)
 	_refresh_queue_placeholders_ui()
@@ -1791,11 +1844,12 @@ func _dispatch_next_queued_request() -> void:
 	var q_ts: String = str(item.get("timestamp", ""))
 	var q_no_ctx: bool = bool(item.get("no_context", false))
 	var q_tmp_ctx: bool = bool(item.get("temp_context", false))
+	var q_sender_dev: String = str(item.get("sender_device", "")).strip_edges()
 	if q_text == "" and q_atts.is_empty():
 		call_deferred("_dispatch_next_queued_request")
 		return
 	if q_mode == "chat":
-		_launch_chat_request(q_text, q_no_ctx, q_tmp_ctx, q_ts, q_atts)
+		_launch_chat_request(q_text, q_no_ctx, q_tmp_ctx, q_ts, q_atts, q_sender_dev)
 	elif q_kind == "sandbox_new" or q_kind == "sandbox_edit":
 		_launch_sandbox_request(q_kind, q_text, q_no_ctx, q_atts)
 	else:
@@ -1818,7 +1872,7 @@ func _launch_sandbox_request(target_kind: String, text: String, req_no_ctx: bool
 		_set_live_status_color(true)
 		sandbox_manager.edit_game(text, req_no_ctx, req_atts)
 
-func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, custom_ts: String = "", req_atts: Array = []) -> void:
+func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, custom_ts: String = "", req_atts: Array = [], sender_device: String = "") -> void:
 	_think_loop_retries = 0
 	_think_loop_aborted = false
 	_dismiss_all_cutoff_resume_buttons()
@@ -1838,6 +1892,7 @@ func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, cus
 	active_pending_task = {"type": "chat_message", "content": text}
 	_trigger_auto_save()
 	_pending_user_timestamp = custom_ts if custom_ts != "" else _format_now_timestamp()
+	_pending_sender_device = sender_device.strip_edges()
 	story.pending_user_action = text
 	_mode_scroll_from_bottom["chat"] = 0.0
 	if story.current_mode == "chat":
@@ -1852,7 +1907,8 @@ func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, cus
 			"attachments": saved_atts_meta,
 			"user_ts": _pending_user_timestamp,
 			"no_context": req_no_ctx,
-			"temp_context": req_tmp_ctx
+			"temp_context": req_tmp_ctx,
+			"sender_device": _pending_sender_device
 		}
 		begin_live_stream(text, "Подготовка инструментов...", "chat", req_atts)
 		mcp_agent.start_chat(text, _pending_user_timestamp, req_no_ctx, req_tmp_ctx, req_atts)
@@ -1874,7 +1930,8 @@ func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, cus
 			"messages": (built["messages"] as Array).duplicate(true),
 			"overflow_retried": false,
 			"action_collapsed_title": str(col_m.get("title", "")),
-			"action_collapsed_body": str(col_m.get("body", ""))
+			"action_collapsed_body": str(col_m.get("body", "")),
+			"sender_device": _pending_sender_device
 		}
 		save_live_recovery_checkpoint(true)
 		api.send_chat(built["messages"], get_tree(), false)
@@ -2063,7 +2120,7 @@ func _on_stream_canceled(partial_narrative: String, partial_thinking: String, st
 		_think_loop_aborted = false
 		_think_loop_buf = ""
 		_think_loop_last_check_len = 0
-		if _think_loop_retries < 1 and mcp_agent != null and mcp_agent.is_active() and mcp_agent.has_method("retry_after_reasoning_loop"):
+		if _think_loop_retries < 2 and mcp_agent != null and mcp_agent.is_active() and mcp_agent.has_method("retry_after_reasoning_loop"):
 			_think_loop_retries += 1
 			show_toast("🔄 Размышления модели зациклились — перезапускаю шаг кратко")
 			if bool(mcp_agent.call("retry_after_reasoning_loop")):
@@ -2165,9 +2222,13 @@ func _on_stream_canceled(partial_narrative: String, partial_thinking: String, st
 			"user_temp_context": c_tmp_ctx,
 			"assistant_temp_context": has_real_content and c_tmp_ctx
 		}
+		var c_sdev: String = str(pc_copy.get("sender_device", _pending_sender_device)).strip_edges()
+		if c_sdev != "":
+			entry_c["sender_device"] = c_sdev
 		story.chat_story_log.append(entry_c)
 		clear_live_recovery_checkpoint()
 		_pending_user_timestamp = ""
+		_pending_sender_device = ""
 		story.pending_user_action = ""
 		if not c_no_ctx and not c_tmp_ctx:
 			_recalculate_chat_context_tokens()
@@ -2299,8 +2360,12 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		if str(pc.get("action_collapsed_title", "")) != "":
 			entry["action_collapsed_title"] = str(pc.get("action_collapsed_title", ""))
 			entry["action_collapsed_body"] = str(pc.get("action_collapsed_body", ""))
+		var f_sdev: String = str(pc.get("sender_device", _pending_sender_device)).strip_edges()
+		if f_sdev != "":
+			entry["sender_device"] = f_sdev
 		story.chat_story_log.append(entry)
 		_pending_user_timestamp = ""
+		_pending_sender_device = ""
 		if not pc_no_ctx and not pc_tmp_ctx:
 			_recalculate_chat_context_tokens()
 		update_smartbar_ui()
@@ -2486,10 +2551,14 @@ func _on_stream_error(msg: String) -> void:
 			"user_temp_context": (not bool(interrupted_snap.get("user_bubble_committed", false)) or err_action != "") and err_tmp_ctx,
 			"assistant_temp_context": ((healed_err_part != "") or (not interrupted_mcp_calls.is_empty())) and err_tmp_ctx
 		}
+		var e_sdev: String = str(pc_copy.get("sender_device", _pending_sender_device)).strip_edges()
+		if e_sdev != "":
+			err_entry["sender_device"] = e_sdev
 		story.chat_story_log.append(err_entry)
 		clear_live_recovery_checkpoint()
 		_ctx_stats_frame = -1
 		_pending_user_timestamp = ""
+		_pending_sender_device = ""
 		story.pending_user_action = ""
 		if not err_no_ctx and not err_tmp_ctx:
 			_recalculate_chat_context_tokens()
@@ -4604,6 +4673,13 @@ func reset_live_stream_turn(status_text: String = "") -> void:
 	NarrativeManager.reset_live_stream_body_for_next_step(ui, status_text, layout.current_font_size)
 
 func commit_agent_step_card_to_ui(next_status: String = "", next_user_text: String = "", next_user_atts: Array = []) -> void:
+	if _pending_sender_device != "" and story != null and not story.chat_story_log.is_empty():
+		var last_ag_v: Variant = story.chat_story_log[story.chat_story_log.size() - 1]
+		if last_ag_v is Dictionary:
+			var last_ag_d: Dictionary = last_ag_v as Dictionary
+			if str(last_ag_d.get("action", "")).strip_edges() != "" and str(last_ag_d.get("sender_device", "")).strip_edges() == "":
+				last_ag_d["sender_device"] = _pending_sender_device
+				_pending_sender_device = ""
 	clear_live_stream()
 	if story != null and story.current_mode == "chat":
 		append_latest_narrative_entry()
@@ -4638,12 +4714,19 @@ func clear_live_stream() -> void:
 	_live_stream_dirty = false
 	_live_thinking_pending = ""
 	_live_thinking_flush_ms = 0
+	_live_status_text = ""
+	_live_elapsed_sec = 0.0
+	_live_output_tokens = 0
+	_live_thinking_text = ""
 	NarrativeManager.clear_live_stream_card(ui)
 
 func _on_live_code_copied(_txt: String) -> void:
 	show_toast("📋 Код скопирован")
 
 func _on_stream_status_changed(status_text: String, elapsed: float, tokens: int) -> void:
+	_live_status_text = status_text
+	_live_elapsed_sec = elapsed
+	_live_output_tokens = tokens
 	ui["live_status_label"].text = "%s (⏱️ %.1fs | 🔢 %d tok)" % [status_text, elapsed, tokens]
 	_set_live_status_color(true)
 
@@ -4673,40 +4756,91 @@ func _on_token_received(delta: String) -> void:
 				NarrativeManager.pin_live_stream_bottom_if_needed(ui)
 		save_live_recovery_checkpoint(false)
 
+func _normalize_loop_token(s: String) -> String:
+	var out: String = s.to_lower().strip_edges()
+	for ch in [".", ",", "!", "?", ":", ";", "\"", "'", "(", ")", "[", "]", "-", "—", "•", "*"]:
+		out = out.replace(ch, "")
+	return out.strip_edges()
+
 func _detect_reasoning_loop(buf: String) -> bool:
-	if buf.length() < 1400:
+	if buf.length() < 420:
 		return false
-	var tail: String = buf.substr(maxi(0, buf.length() - 1800))
-	for clen in [48, 84, 128]:
-		if tail.length() >= clen * 4:
-			var probe: String = tail.substr(tail.length() - clen).strip_edges()
-			if probe.length() >= 28 and tail.count(probe) >= 4:
-				return true
+	var tail: String = buf.substr(maxi(0, buf.length() - 2000))
+	# 1) Длинные дословные повторы фраз
+	if tail.length() >= 1200:
+		for clen in [48, 84, 128]:
+			if tail.length() >= clen * 4:
+				var probe: String = tail.substr(tail.length() - clen).strip_edges()
+				if probe.length() >= 28 and tail.count(probe) >= 4:
+					return true
 	var lines: PackedStringArray = tail.split("\n", false)
-	var non_empty: Array[String] = []
+	var long_lines: Array[String] = []
+	var short_lines: Array[String] = []
 	for ln in lines:
 		var s_ln: String = ln.strip_edges()
+		if s_ln == "":
+			continue
 		if s_ln.length() >= 18:
-			non_empty.append(s_ln)
-	if non_empty.size() >= 12:
-		var uniq: Dictionary = {}
-		var start_i: int = non_empty.size() - 12
-		for k in range(start_i, non_empty.size()):
-			uniq[non_empty[k].substr(0, 64)] = true
-		if uniq.size() <= 3:
+			long_lines.append(s_ln)
+		var norm_ln: String = _normalize_loop_token(s_ln)
+		if norm_ln != "":
+			short_lines.append(norm_ln)
+	# 2) Повторы длинных строк
+	if long_lines.size() >= 12:
+		var uniq_l: Dictionary = {}
+		var start_l: int = long_lines.size() - 12
+		for k in range(start_l, long_lines.size()):
+			uniq_l[long_lines[k].substr(0, 64)] = true
+		if uniq_l.size() <= 3:
+			return true
+	# 3) Короткие зацикленные выкрики ("Пишу.", "Я пишу.", "Финал.", "Ладно.", "Хорошо.", "OK.")
+	if short_lines.size() >= 18:
+		var win_n: int = mini(24, short_lines.size())
+		var start_s: int = short_lines.size() - win_n
+		var uniq_s: Dictionary = {}
+		var sum_len: int = 0
+		for k in range(start_s, short_lines.size()):
+			var nl: String = short_lines[k]
+			sum_len += nl.length()
+			uniq_s[nl.substr(0, 32)] = true
+		var avg_len: float = float(sum_len) / float(win_n)
+		if avg_len <= 28.0:
+			if (win_n >= 24 and uniq_s.size() <= 8) or (win_n >= 18 and uniq_s.size() <= 6):
+				return true
+	# 4) Коллапс словаря по последним ~48 словам
+	var tail_w: String = tail.substr(maxi(0, tail.length() - 600)).replace("\n", " ").replace("\t", " ")
+	var raw_words: PackedStringArray = tail_w.split(" ", false)
+	var words: Array[String] = []
+	for rw in raw_words:
+		var nw: String = _normalize_loop_token(rw)
+		if nw != "":
+			words.append(nw)
+	if words.size() >= 48:
+		var w_start: int = words.size() - 48
+		var uniq_w: Dictionary = {}
+		var w_chars: int = 0
+		for k in range(w_start, words.size()):
+			uniq_w[words[k]] = true
+			w_chars += words[k].length()
+		if w_chars >= 120 and uniq_w.size() <= 10:
 			return true
 	return false
 
 func _on_thinking_token_received(delta: String) -> void:
 	_live_thinking_pending += delta
+	_live_thinking_text += delta
+	if _live_thinking_text.length() > 7000:
+		_live_thinking_text = _live_thinking_text.substr(_live_thinking_text.length() - 5500)
 	_think_loop_buf += delta
 	if _think_loop_buf.length() > 4200:
 		_think_loop_buf = _think_loop_buf.substr(_think_loop_buf.length() - 3200)
 		_think_loop_last_check_len = mini(_think_loop_last_check_len, _think_loop_buf.length())
-	if not _think_loop_aborted and _think_loop_buf.length() - _think_loop_last_check_len >= 240:
+	if not _think_loop_aborted and _think_loop_buf.length() - _think_loop_last_check_len >= 160:
 		_think_loop_last_check_len = _think_loop_buf.length()
 		if _detect_reasoning_loop(_think_loop_buf):
 			_think_loop_aborted = true
+			var lp_snip: String = _think_loop_buf.substr(maxi(0, _think_loop_buf.length() - 180)).replace("\n", " | ")
+			_log_step("[THINK_LOOP] обнаружено зацикливание (retry=%d), хвост: %s" % [_think_loop_retries, lp_snip])
 			if api != null and api.has_method("cancel_active_request"):
 				api.call_deferred("cancel_active_request")
 	save_live_recovery_checkpoint(false)
@@ -4735,6 +4869,32 @@ func _on_open_slash_commands_pressed() -> void:
 		settings_drawer.close()
 	if slash_modal != null:
 		slash_modal.open_modal()
+
+func _on_open_patch_notes_pressed() -> void:
+	if settings_drawer != null and settings_drawer.is_open:
+		settings_drawer.close()
+	if patch_notes_view != null:
+		patch_notes_view.open_view("")
+
+func _on_open_system_log_pressed() -> void:
+	if settings_drawer != null and settings_drawer.is_open:
+		settings_drawer.close()
+	if system_log_view != null:
+		system_log_view.open_view()
+
+func _maybe_open_post_update_patch_notes() -> void:
+	var updater: Node = get_node_or_null("/root/UpdateManager")
+	if updater == null or not updater.has_method("consume_post_update_patch_notes_from"):
+		return
+	var prev_ver: String = str(updater.call("consume_post_update_patch_notes_from")).strip_edges()
+	if prev_ver != "" and patch_notes_view != null:
+		patch_notes_view.open_view(prev_ver)
+
+func _maybe_restore_remote_session() -> void:
+	if remote_manager == null or not remote_manager.has_method("has_saved_last_session"):
+		return
+	if remote_manager.has_saved_last_session() and not remote_manager.client_active:
+		remote_manager.try_auto_reconnect_last_session()
 
 func _on_slash_popup_selected(cmd_data: Dictionary, execute_now: bool) -> void:
 	var cmd_name: String = str(cmd_data.get("name", ""))
@@ -4789,6 +4949,13 @@ func _append_system_notice_to_chat(title_badge: String, markdown_body: String) -
 	_trigger_auto_save(true)
 
 func _on_shell_command_finished(cmd_name: String, exit_code: int, output_text: String, timed_out: bool, in_terminal: bool) -> void:
+	if slash_manager != null and slash_manager.has_method("consume_startup_command_flag") and slash_manager.consume_startup_command_flag(cmd_name):
+		var st_logger: Node = get_node_or_null("/root/AppLogger")
+		if st_logger != null and st_logger.has_method("log_event"):
+			var st_lvl: String = "ERROR" if (timed_out or exit_code != 0) else "INFO"
+			var st_ttl: String = ("Автозапуск /%s" % cmd_name) + (" (в терминале)" if in_terminal else (" (таймаут)" if timed_out else (" — код %d" % exit_code)))
+			st_logger.call("log_event", "startup", st_lvl, st_ttl, output_text)
+		return
 	if in_terminal:
 		_append_system_notice_to_chat("🖥️ /" + cmd_name, "🖥️ **Команда `/%s` запущена в отдельном окне терминала.**\n\n%s" % [cmd_name, output_text])
 		return
@@ -5517,6 +5684,10 @@ func _apply_theme_to_ui() -> void:
 		status_controls_popup.apply_theme()
 	if image_viewer_modal != null:
 		image_viewer_modal.apply_theme()
+	if patch_notes_view != null:
+		patch_notes_view.apply_theme()
+	if system_log_view != null:
+		system_log_view.apply_theme()
 	if project_picker_modal != null:
 		project_picker_modal.apply_theme()
 	_style_project_banner()
@@ -5795,8 +5966,6 @@ func _on_update_now_pressed() -> void:
 			info = cached_rel as Dictionary
 	_inline_update_dismissed = true
 	_update_inline_update_bar()
-	if not info.is_empty():
-		_append_release_notes_to_chat(info)
 	if updater.has_method("has_ready_android_apk") and bool(updater.call("has_ready_android_apk")):
 		if updater.has_method("retry_android_install"):
 			updater.call("retry_android_install")
@@ -6420,11 +6589,23 @@ func _build_remote_host_snapshot(query_params: Dictionary = {}) -> Dictionary:
 	]).sha256_text().substr(0, 16)
 	var has_approval: bool = _approval_banner != null and is_instance_valid(_approval_banner) and _approval_banner.visible and not _approval_active_info.is_empty()
 	var appr_sig: String = str(_approval_active_info.get("title", "")) + "|" + str(_approval_active_info.get("details", "")).substr(0, 64) if has_approval else ""
-	var rev_s: String = "%d|%d|%d|%s|%s|%d|%d|%d|%s|%s|%d|%d|%d|%d|%s" % [
+	var p_active_now: bool = project_manager != null and project_manager.is_active
+	var tree_rev_now: String = ""
+	if p_active_now:
+		var root_list: Dictionary = _build_remote_project_tree_listing("")
+		var e_arr_v: Variant = root_list.get("entries", [])
+		var e_cnt_now: int = (e_arr_v as Array).size() if e_arr_v is Array else 0
+		var e_names_s: String = ""
+		if e_arr_v is Array:
+			for e_it in (e_arr_v as Array):
+				if e_it is Dictionary:
+					e_names_s += str((e_it as Dictionary).get("name", "")) + ","
+		tree_rev_now = (project_manager.active_project_dir + "|" + str(e_cnt_now) + "|" + e_names_s).sha256_text().substr(0, 12)
+	var rev_s: String = "%d|%d|%d|%s|%s|%d|%d|%d|%s|%s|%d|%d|%d|%d|%s|%d|%d|%s|%s" % [
 		total_entries,
 		1 if is_generating else 0,
 		_live_stream_text.length(),
-		_live_stream_status,
+		_live_stream_status + "|" + _live_status_text,
 		api.model_name if api != null else "",
 		story.chat_tokens if story != null else 0,
 		request_queue.size(),
@@ -6435,7 +6616,11 @@ func _build_remote_host_snapshot(query_params: Dictionary = {}) -> Dictionary:
 		1 if no_context_mode else 0,
 		1 if temp_context_mode else 0,
 		1 if (web_search_manager != null and web_search_manager.enabled) else 0,
-		project_manager.agent_mode if project_manager != null else "auto"
+		project_manager.agent_mode if project_manager != null else "auto",
+		_live_output_tokens,
+		_live_thinking_text.length(),
+		str(int(_live_elapsed_sec)),
+		tree_rev_now
 	]
 	if str(query_params.get("rev", "")) == rev_s and str(query_params.get("ws_rev", "")) == ws_rev:
 		return {"unchanged": true, "rev": rev_s, "ws_rev": ws_rev}
@@ -6462,6 +6647,10 @@ func _build_remote_host_snapshot(query_params: Dictionary = {}) -> Dictionary:
 		"context_limit": ctx_lim,
 		"is_generating": is_generating,
 		"live_status": _live_stream_status,
+		"live_status_short": _live_status_text,
+		"live_elapsed_sec": _live_elapsed_sec,
+		"live_tokens": _live_output_tokens,
+		"live_thinking": _live_thinking_text.substr(maxi(0, _live_thinking_text.length() - 3500)),
 		"live_text": _live_stream_clean_text if _live_stream_clean_text != "" else _live_stream_text,
 		"live_traces": live_tr,
 		"chat_tokens": story.chat_tokens if story != null else 0,
@@ -6471,9 +6660,10 @@ func _build_remote_host_snapshot(query_params: Dictionary = {}) -> Dictionary:
 		"web_search_provider": web_search_manager.search_provider if web_search_manager != null else "auto",
 		"no_context": no_context_mode,
 		"temp_context": temp_context_mode,
-		"project_active": project_manager != null and project_manager.is_active,
-		"project_name": project_manager.get_active_project_name() if project_manager != null else "",
+		"project_active": p_active_now,
+		"project_name": project_manager.get_active_project_name() if p_active_now else "",
 		"project_agent_mode": project_manager.agent_mode if project_manager != null else "auto",
+		"project_tree_rev": tree_rev_now,
 		"pending_approval": _approval_active_info.duplicate(true) if has_approval else {},
 		"queue": q_brief,
 		"total_entries": total_entries,
@@ -6496,12 +6686,15 @@ func _execute_remote_host_action(act: Dictionary) -> Dictionary:
 			var txt: String = str(act.get("text", "")).strip_edges()
 			if txt == "":
 				return {"ok": false, "error": "Пустое сообщение"}
+			var s_dev: String = str(act.get("sender_device", "")).strip_edges()
+			if s_dev == "":
+				s_dev = "Устройство"
 			if story.current_mode != "chat":
 				set_mode("chat")
 			if is_generating:
-				_enqueue_request("chat", "chat", txt, no_context_mode, temp_context_mode, [])
+				_enqueue_request("chat", "chat", txt, no_context_mode, temp_context_mode, [], s_dev)
 			else:
-				_launch_chat_request(txt, no_context_mode, temp_context_mode, "", [])
+				_launch_chat_request(txt, no_context_mode, temp_context_mode, "", [], s_dev)
 			return {"ok": true}
 		"stop_generation":
 			_request_stop_generation(bool(act.get("clear_queue", false)), false)
@@ -6623,6 +6816,16 @@ func _on_remote_client_connected(info: Dictionary) -> void:
 		model_switcher.remote_mode_active = true
 	_remote_last_log_sig = ""
 	_remote_last_approval_sig = ""
+	_remote_last_live_text = ""
+	_remote_last_live_status = ""
+	_remote_last_live_thinking = ""
+	_remote_last_live_traces_sig = ""
+	_remote_project_active = false
+	_remote_project_name = ""
+	_remote_last_tree_rev = ""
+	_remote_tree_pending_items.clear()
+	_project_tree_expanded = false
+	_project_tree_pinned = false
 	if story != null and story.current_mode != "chat":
 		set_mode("chat")
 	if _remote_client_banner != null:
@@ -6679,6 +6882,19 @@ func _on_remote_client_disconnected(reason: String) -> void:
 		update_smartbar_ui()
 	_remote_last_log_sig = ""
 	_remote_last_approval_sig = ""
+	_remote_last_live_text = ""
+	_remote_last_live_status = ""
+	_remote_last_live_thinking = ""
+	_remote_last_live_traces_sig = ""
+	_remote_project_active = false
+	_remote_project_name = ""
+	_remote_last_tree_rev = ""
+	_remote_tree_pending_items.clear()
+	_project_tree_expanded = false
+	_project_tree_pinned = false
+	if _project_tree != null and is_instance_valid(_project_tree):
+		_project_tree.clear()
+	_update_project_banner()
 	if reason != "":
 		show_toast("🔌 " + reason)
 
@@ -6728,25 +6944,90 @@ func _on_remote_client_state_received(snap: Dictionary) -> void:
 	no_context_mode = bool(snap.get("no_context", false))
 	temp_context_mode = bool(snap.get("temp_context", false))
 	if log_sig != _remote_last_log_sig:
+		var first_remote_sync: bool = (_remote_last_log_sig == "")
 		_remote_last_log_sig = log_sig
+		if not first_remote_sync and ui.has("messages_scroll"):
+			var r_sc: ScrollContainer = ui["messages_scroll"] as ScrollContainer
+			if r_sc != null and is_instance_valid(r_sc) and r_sc.visible:
+				var r_dist_b: float = maxf(0.0, NarrativeManager.get_max_scroll(r_sc) - float(r_sc.scroll_vertical))
+				ui["_restore_scroll_from_bottom"] = 0.0 if r_dist_b <= 56.0 else r_dist_b
+				var r_refs: Variant = ui.get("msg_card_refs", {})
+				if r_refs is Dictionary and (r_refs as Dictionary).size() > 0:
+					ui["_restore_tail_count"] = (r_refs as Dictionary).size()
+		else:
+			ui["_restore_scroll_from_bottom"] = 0.0
 		story.chat_story_log = r_log.duplicate(true)
 		rebuild_narrative()
+	var r_prj_act: bool = bool(snap.get("project_active", false))
+	var r_prj_nm: String = str(snap.get("project_name", "")) if r_prj_act else ""
+	var r_tree_rev: String = str(snap.get("project_tree_rev", "")) if r_prj_act else ""
+	var prj_changed: bool = (r_prj_act != _remote_project_active) or (r_prj_nm != _remote_project_name)
+	_remote_project_active = r_prj_act
+	_remote_project_name = r_prj_nm
+	if prj_changed:
+		if not r_prj_act:
+			_project_tree_expanded = false
+			_project_tree_pinned = false
+			_remote_last_tree_rev = ""
+			_remote_tree_pending_items.clear()
+			if _project_tree != null and is_instance_valid(_project_tree):
+				_project_tree.clear()
+		_update_project_banner()
+	if r_prj_act and _project_tree_expanded and (r_tree_rev != _remote_last_tree_rev or (_project_tree != null and _project_tree.get_root() == null)):
+		_remote_last_tree_rev = r_tree_rev
+		remote_manager.client_fetch_project_tree("")
 	var r_gen: bool = bool(snap.get("is_generating", false))
 	if r_gen:
 		var r_st: String = str(snap.get("live_status", "⏳ Сервер генерирует ответ..."))
+		var r_st_short: String = str(snap.get("live_status_short", "")).strip_edges()
+		var r_el: float = float(snap.get("live_elapsed_sec", 0.0))
+		var r_tok: int = int(snap.get("live_tokens", 0))
+		var r_th: String = str(snap.get("live_thinking", ""))
 		var r_txt: String = str(snap.get("live_text", ""))
+		if not is_generating:
+			set_ui_locked(true)
 		if not ui.has("live_stream_body"):
+			_remote_last_live_text = ""
+			_remote_last_live_status = ""
+			_remote_last_live_thinking = ""
+			_remote_last_live_traces_sig = ""
 			begin_live_stream("", r_st, "chat")
-		set_live_stream_status(r_st)
-		NarrativeManager.update_live_stream_card(ui, r_txt, r_st, layout.current_font_size, Callable(self, "_on_live_code_copied"), true)
+		if r_st != _remote_last_live_status:
+			set_live_stream_status(r_st)
+		if ui.has("live_status_label") and ui["live_status_label"] is Label and is_instance_valid(ui["live_status_label"]):
+			var disp_s: String = r_st_short if r_st_short != "" else r_st
+			var next_lbl_s: String = ("%s (⏱️ %.1fs | 🔢 %d tok)" % [disp_s, r_el, r_tok]) if (r_el > 0.0 or r_tok > 0) else disp_s
+			if (ui["live_status_label"] as Label).text != next_lbl_s:
+				(ui["live_status_label"] as Label).text = next_lbl_s
+				_set_live_status_color(true)
+		if r_th != "" and r_th != _remote_last_live_thinking and ui.has("live_thinking_box") and is_instance_valid(ui["live_thinking_box"]):
+			_remote_last_live_thinking = r_th
+			var th_b: Node = ui["live_thinking_box"]
+			if th_b.has_method("set_text"):
+				th_b.call("set_text", r_th)
+			elif "text" in th_b:
+				th_b.set("text", r_th)
+		if r_txt != _remote_last_live_text or r_st != _remote_last_live_status:
+			_remote_last_live_text = r_txt
+			_remote_last_live_status = r_st
+			NarrativeManager.update_live_stream_card(ui, r_txt, r_st, layout.current_font_size, Callable(self, "_on_live_code_copied"), true)
 		var r_tr_v: Variant = snap.get("live_traces", [])
 		if r_tr_v is Array and not (r_tr_v as Array).is_empty():
-			update_live_stream_traces(r_tr_v as Array)
-		set_ui_locked(true)
+			var r_tr_arr: Array = r_tr_v as Array
+			var tr_last_s: String = str(r_tr_arr[r_tr_arr.size() - 1]).sha256_text().substr(0, 8) if r_tr_arr.size() > 0 else ""
+			var tr_sig: String = "%d|%s" % [r_tr_arr.size(), tr_last_s]
+			if tr_sig != _remote_last_live_traces_sig:
+				_remote_last_live_traces_sig = tr_sig
+				update_live_stream_traces(r_tr_arr)
 	else:
 		if ui.has("live_stream_body"):
 			clear_live_stream()
-		set_ui_locked(false)
+		_remote_last_live_text = ""
+		_remote_last_live_status = ""
+		_remote_last_live_thinking = ""
+		_remote_last_live_traces_sig = ""
+		if is_generating:
+			set_ui_locked(false)
 	var pa_v: Variant = snap.get("pending_approval", {})
 	var pa: Dictionary = pa_v as Dictionary if pa_v is Dictionary else {}
 	if not pa.is_empty():
@@ -7372,7 +7653,14 @@ func _on_project_demo_btn_pressed() -> void:
 	_launch_chat_request(project_manager.build_html_preview_create_prompt(), false, false, "", [])
 
 func _rebuild_project_file_tree() -> void:
-	if _project_tree == null or project_manager == null or not project_manager.is_active:
+	if _project_tree == null:
+		return
+	if remote_manager != null and remote_manager.client_active:
+		if _remote_project_active:
+			_remote_tree_pending_items.clear()
+			remote_manager.client_fetch_project_tree("")
+		return
+	if project_manager == null or not project_manager.is_active:
 		return
 	_project_tree.clear()
 	var root_dir: String = project_manager.active_project_dir
@@ -7465,7 +7753,16 @@ func _handle_project_tree_collapse_deferred(item: TreeItem) -> void:
 			if is_instance_valid(old_ch):
 				item.remove_child(old_ch)
 				old_ch.call_deferred("free")
-		_populate_project_tree_dir(item, str(md.get("abs", "")), str(md.get("rel", "")))
+		if bool(md.get("remote", false)) and remote_manager != null and remote_manager.client_active:
+			var r_rel: String = str(md.get("rel", ""))
+			var load_it: TreeItem = _project_tree.create_item(item)
+			load_it.set_text(0, "⏳ Загрузка...")
+			load_it.set_selectable(0, false)
+			load_it.set_metadata(0, {"placeholder": true})
+			_remote_tree_pending_items[r_rel] = item
+			remote_manager.client_fetch_project_tree(r_rel)
+		else:
+			_populate_project_tree_dir(item, str(md.get("abs", "")), str(md.get("rel", "")))
 	_update_project_tree_adaptive_height()
 
 func _on_project_tree_item_activated() -> void:
@@ -7484,6 +7781,14 @@ func _on_project_tree_item_activated() -> void:
 		sel.collapsed = not sel.collapsed
 		call_deferred("_handle_project_tree_collapse_deferred", sel)
 	else:
+		if bool(md.get("remote", false)) and remote_manager != null and remote_manager.client_active:
+			var r_img_p: String = str(md.get("rel", ""))
+			if bool(md.get("is_image", false)):
+				show_toast("⏳ Загружаю изображение с хоста...")
+				remote_manager.client_fetch_project_image(r_img_p)
+			else:
+				show_toast("📄 На клиенте доступен просмотр изображений: " + r_img_p.get_file())
+			return
 		var abs_p: String = str(md.get("abs", ""))
 		if abs_p != "":
 			OS.shell_open(abs_p)
@@ -7533,9 +7838,16 @@ func _on_project_tree_empty_clicked(_pos: Vector2, mouse_button_index: int) -> v
 func _on_project_tree_menu_id_pressed(id: int) -> void:
 	var abs_p: String = str(_project_tree_menu_item.get("abs", ""))
 	var rel_p: String = str(_project_tree_menu_item.get("rel", ""))
+	var is_rem_it: bool = bool(_project_tree_menu_item.get("remote", false))
 	match id:
 		0:
-			if abs_p != "":
+			if is_rem_it and remote_manager != null and remote_manager.client_active:
+				if bool(_project_tree_menu_item.get("is_image", false)):
+					show_toast("⏳ Загружаю изображение с хоста...")
+					remote_manager.client_fetch_project_image(rel_p)
+				else:
+					show_toast("📄 На клиенте доступен просмотр изображений")
+			elif abs_p != "":
 				OS.shell_open(abs_p)
 		1:
 			if abs_p != "":
@@ -7551,10 +7863,201 @@ func _on_project_tree_menu_id_pressed(id: int) -> void:
 		4:
 			_rebuild_project_file_tree()
 
+func _is_project_image_ext(ext: String) -> bool:
+	var low: String = ext.to_lower().strip_edges()
+	return low in ["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "ico"]
+
+func _resolve_safe_project_path(rel_path: String) -> String:
+	if project_manager == null or not project_manager.is_active:
+		return ""
+	var root_d: String = project_manager.active_project_dir.simplify_path()
+	if root_d == "" or not DirAccess.dir_exists_absolute(root_d):
+		return ""
+	var clean: String = rel_path.replace("\\", "/").strip_edges().trim_prefix("/")
+	if clean.contains(".."):
+		return ""
+	if clean == "":
+		return root_d
+	var full_p: String = root_d.path_join(clean).simplify_path()
+	var norm_root: String = root_d.replace("\\", "/").trim_suffix("/")
+	var norm_full: String = full_p.replace("\\", "/")
+	if norm_full != norm_root and not norm_full.begins_with(norm_root + "/"):
+		return ""
+	return full_p
+
+func _build_remote_project_tree_listing(rel_dir: String) -> Dictionary:
+	var abs_d: String = _resolve_safe_project_path(rel_dir)
+	if abs_d == "" or not DirAccess.dir_exists_absolute(abs_d):
+		return {"ok": false, "error": "Папка проекта не найдена"}
+	var da: DirAccess = DirAccess.open(abs_d)
+	if da == null:
+		return {"ok": false, "error": "Нет доступа к папке"}
+	var skip_dirs: Array[String] = [".git", "node_modules", ".godot", "__pycache__", ".venv", "venv"]
+	var dirs: Array[String] = []
+	var files: Array[String] = []
+	da.list_dir_begin()
+	var nm: String = da.get_next()
+	while nm != "":
+		if nm != "." and nm != "..":
+			if da.current_is_dir():
+				if not (nm in skip_dirs):
+					dirs.append(nm)
+			else:
+				files.append(nm)
+		nm = da.get_next()
+	da.list_dir_end()
+	dirs.sort_custom(func(a: String, b: String) -> bool: return a.to_lower() < b.to_lower())
+	files.sort_custom(func(a: String, b: String) -> bool: return a.to_lower() < b.to_lower())
+	var clean_rel: String = rel_dir.replace("\\", "/").strip_edges().trim_prefix("/").trim_suffix("/")
+	var entries: Array = []
+	for dname in dirs:
+		if entries.size() >= 250:
+			break
+		var c_rel: String = dname if clean_rel == "" else (clean_rel + "/" + dname)
+		entries.append({"name": dname, "rel": c_rel, "is_dir": true, "is_image": false})
+	for fname in files:
+		if entries.size() >= 250:
+			break
+		var f_rel: String = fname if clean_rel == "" else (clean_rel + "/" + fname)
+		entries.append({"name": fname, "rel": f_rel, "is_dir": false, "is_image": _is_project_image_ext(fname.get_extension())})
+	return {"ok": true, "rel_dir": clean_rel, "entries": entries}
+
+func _read_remote_project_image_b64(rel_path: String) -> Dictionary:
+	var abs_p: String = _resolve_safe_project_path(rel_path)
+	if abs_p == "" or not FileAccess.file_exists(abs_p):
+		return {"ok": false, "error": "Файл изображения не найден на хосте"}
+	var ext: String = abs_p.get_extension().to_lower()
+	if not _is_project_image_ext(ext):
+		return {"ok": false, "error": "Поддерживаются только изображения"}
+	var f: FileAccess = FileAccess.open(abs_p, FileAccess.READ)
+	if f == null:
+		return {"ok": false, "error": "Не удалось прочитать файл на хосте"}
+	var f_len: int = f.get_length()
+	if f_len > 8 * 1024 * 1024:
+		f.close()
+		return {"ok": false, "error": "Файл слишком большой для удалённого просмотра (> 8 МБ)"}
+	var bytes: PackedByteArray = f.get_buffer(f_len)
+	f.close()
+	return {"ok": true, "name": abs_p.get_file(), "ext": ext, "bytes_len": bytes.size(), "data_b64": Marshalls.raw_to_base64(bytes)}
+
+func _populate_remote_tree_entries(parent_item: TreeItem, entries: Array) -> void:
+	if _project_tree == null or parent_item == null:
+		return
+	var old_ch_list: Array[TreeItem] = []
+	var ch: TreeItem = parent_item.get_first_child()
+	while ch != null and is_instance_valid(ch):
+		old_ch_list.append(ch)
+		ch = ch.get_next()
+	for old_c in old_ch_list:
+		if is_instance_valid(old_c):
+			parent_item.remove_child(old_c)
+			old_c.call_deferred("free")
+	if entries.is_empty():
+		var empty_it: TreeItem = _project_tree.create_item(parent_item)
+		empty_it.set_text(0, "(папка пуста)")
+		empty_it.set_selectable(0, false)
+		empty_it.set_metadata(0, {"empty": true})
+		return
+	for ev in entries:
+		if not (ev is Dictionary):
+			continue
+		var ed: Dictionary = ev as Dictionary
+		var e_nm: String = str(ed.get("name", ""))
+		var e_rel: String = str(ed.get("rel", ""))
+		var e_dir: bool = bool(ed.get("is_dir", false))
+		var e_img: bool = bool(ed.get("is_image", false))
+		var it: TreeItem = _project_tree.create_item(parent_item)
+		if e_dir:
+			it.set_text(0, "📁 " + e_nm)
+			it.set_metadata(0, {"abs": "", "rel": e_rel, "is_dir": true, "loaded": false, "remote": true})
+			it.collapsed = true
+			var ph: TreeItem = _project_tree.create_item(it)
+			ph.set_text(0, "...")
+			ph.set_metadata(0, {"placeholder": true})
+		else:
+			it.set_text(0, ("🖼️ " if e_img else "📄 ") + e_nm)
+			it.set_metadata(0, {"abs": "", "rel": e_rel, "is_dir": false, "remote": true, "is_image": e_img})
+
+func _on_remote_project_tree_received(rel_dir: String, entries: Array, err_msg: String) -> void:
+	if _project_tree == null or not is_instance_valid(_project_tree):
+		return
+	if err_msg != "":
+		show_toast("⚠️ " + err_msg)
+		return
+	var clean_r: String = rel_dir.replace("\\", "/").strip_edges().trim_prefix("/").trim_suffix("/")
+	if clean_r == "":
+		_project_tree.clear()
+		var root_it: TreeItem = _project_tree.create_item()
+		_populate_remote_tree_entries(root_it, entries)
+		_update_project_tree_adaptive_height()
+	else:
+		var p_it_v: Variant = _remote_tree_pending_items.get(clean_r, null)
+		_remote_tree_pending_items.erase(clean_r)
+		if p_it_v is TreeItem and is_instance_valid(p_it_v):
+			_populate_remote_tree_entries(p_it_v as TreeItem, entries)
+			_update_project_tree_adaptive_height()
+
+func _on_remote_project_image_received(rel_path: String, data_dict: Dictionary, err_msg: String) -> void:
+	if err_msg != "":
+		show_toast("⚠️ " + err_msg)
+		return
+	var b64: String = str(data_dict.get("data_b64", ""))
+	if b64 == "":
+		show_toast("⚠️ Пустой ответ изображения от хоста")
+		return
+	var bytes: PackedByteArray = Marshalls.base64_to_raw(b64)
+	if bytes.is_empty():
+		show_toast("⚠️ Не удалось декодировать изображение")
+		return
+	var img: Image = Image.new()
+	var ext: String = str(data_dict.get("ext", rel_path.get_extension())).to_lower()
+	var l_err: int = ERR_FILE_UNRECOGNIZED
+	if ext == "png":
+		l_err = img.load_png_from_buffer(bytes)
+	elif ext in ["jpg", "jpeg"]:
+		l_err = img.load_jpg_from_buffer(bytes)
+	elif ext == "webp":
+		l_err = img.load_webp_from_buffer(bytes)
+	elif ext == "bmp":
+		l_err = img.load_bmp_from_buffer(bytes)
+	elif ext == "svg":
+		l_err = img.load_svg_from_buffer(bytes, 2.0)
+	var safe_nm: String = str(data_dict.get("name", rel_path.get_file())).replace("/", "_").replace("\\", "_")
+	var tmp_p: String = "user://remote_img_cache_" + str(rel_path.sha256_text().substr(0, 8)) + "_" + safe_nm
+	var wf: FileAccess = FileAccess.open(tmp_p, FileAccess.WRITE)
+	if wf != null:
+		wf.store_buffer(bytes)
+		wf.close()
+		if not (tmp_p in _remote_img_cache_paths):
+			_remote_img_cache_paths.append(tmp_p)
+	if l_err != OK and ext == "ico":
+		l_err = img.load(tmp_p)
+	if l_err != OK or img.is_empty():
+		show_toast("⚠️ Формат ." + ext + " не поддерживается для предпросмотра на этом устройстве")
+		return
+	var tex: ImageTexture = ImageTexture.create_from_image(img)
+	if image_viewer_modal != null:
+		image_viewer_modal.open_preview({
+			"texture": tex,
+			"path": ProjectSettings.globalize_path(tmp_p),
+			"name": str(data_dict.get("name", rel_path.get_file())),
+			"model_w": img.get_width(),
+			"model_h": img.get_height(),
+			"orig_w": img.get_width(),
+			"orig_h": img.get_height(),
+			"model_bytes": bytes.size(),
+			"orig_bytes": bytes.size(),
+			"mime": "image/" + ext,
+			"resized": false,
+			"compressed": false
+		})
+
 func _update_project_banner() -> void:
 	if _project_banner == null:
 		return
-	var show_b: bool = project_manager != null and project_manager.is_active and story != null and story.current_mode == "chat"
+	var is_rem_prj: bool = (remote_manager != null and remote_manager.client_active and _remote_project_active)
+	var is_loc_prj: bool = (not (remote_manager != null and remote_manager.client_active)) and project_manager != null and project_manager.is_active
+	var show_b: bool = (is_rem_prj or is_loc_prj) and story != null and story.current_mode == "chat"
 	_project_banner.visible = show_b
 	if not show_b:
 		_project_tree_pinned = false
@@ -7562,12 +8065,23 @@ func _update_project_banner() -> void:
 			_project_tree_wrap.visible = false
 		call_deferred("_sync_feed_spacers")
 		return
-	var p_name: String = project_manager.get_active_project_name()
-	var p_dir: String = project_manager.active_project_dir
+	var p_name: String = _remote_project_name if is_rem_prj else project_manager.get_active_project_name()
+	var p_dir: String = ("Хост: " + remote_manager.client_device_name) if is_rem_prj else project_manager.active_project_dir
+	var p_mode_s: String = project_manager.agent_mode if project_manager != null else "auto"
 	if _project_banner_title_btn != null:
 		var arr_s: String = "▼" if _project_tree_expanded else "▶"
-		_project_banner_title_btn.text = "%s Проект: %s · %s" % [arr_s, p_name, ProjectModeManager.get_agent_mode_short_label(project_manager.agent_mode)]
-		_project_banner_title_btn.tooltip_text = "Рабочая папка: " + p_dir + "\nРежим агента: " + ProjectModeManager.get_agent_mode_label(project_manager.agent_mode) + "\nНажмите, чтобы раскрыть или скрыть дерево файлов проекта."
+		var pfx: String = "🌐 " if is_rem_prj else ""
+		_project_banner_title_btn.text = "%s%s Проект: %s · %s" % [arr_s, pfx, p_name, ProjectModeManager.get_agent_mode_short_label(p_mode_s)]
+		_project_banner_title_btn.tooltip_text = p_dir + "\nРежим агента: " + ProjectModeManager.get_agent_mode_label(p_mode_s) + "\nНажмите, чтобы раскрыть или скрыть дерево файлов проекта."
+	if _project_banner_switch_btn != null:
+		_project_banner_switch_btn.visible = not is_rem_prj
+	if _project_banner_exit_btn != null:
+		_project_banner_exit_btn.visible = not is_rem_prj
+	if is_rem_prj:
+		if _project_banner_demo_btn != null:
+			_project_banner_demo_btn.visible = false
+		if _project_banner_agents_btn != null:
+			_project_banner_agents_btn.visible = false
 	if _project_tree_wrap != null:
 		_project_tree_wrap.visible = _project_tree_expanded
 	_refresh_project_agents_banner_state()

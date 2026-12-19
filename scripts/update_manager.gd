@@ -24,6 +24,8 @@ var last_direct_download_url: String = ""
 var last_auto_check_unix: int = 0
 var rate_limit_until_unix: int = 0
 var last_announced_release_tag: String = ""
+var last_seen_app_version: String = ""
+var pending_patch_notes_from_version: String = ""
 
 var _api_http: HTTPRequest = null
 var _dl_http: HTTPRequest = null
@@ -55,8 +57,8 @@ func _log(msg: String) -> void:
 
 func _log_err(msg: String) -> void:
 	var logger: Node = get_node_or_null("/root/AppLogger")
-	if logger != null and logger.has_method("error"):
-		logger.call("error", "UpdateManager: " + msg)
+	if logger != null and logger.has_method("err"):
+		logger.call("err", "UpdateManager: " + msg)
 
 func _recreate_api_http(use_thr: bool = false) -> HTTPRequest:
 	_api_req_token += 1
@@ -100,9 +102,21 @@ func _recreate_dl_http(use_thr: bool = true) -> HTTPRequest:
 
 func _ready() -> void:
 	_load_prefs()
-	_log("готов (v%s, auto_check=%s, skipped='%s')" % [get_current_version(), str(auto_check_updates), skipped_version])
+	var cur_v: String = get_current_version()
+	if last_seen_app_version != "" and compare_semver(cur_v, last_seen_app_version) > 0:
+		pending_patch_notes_from_version = last_seen_app_version
+		_log("обнаружено обновление с v%s до v%s — откроем Patch Notes" % [last_seen_app_version, cur_v])
+	if last_seen_app_version != cur_v:
+		last_seen_app_version = cur_v
+		_save_prefs()
+	_log("готов (v%s, auto_check=%s, skipped='%s')" % [cur_v, str(auto_check_updates), skipped_version])
 	if auto_check_updates and DisplayServer.get_name() != "headless":
 		call_deferred("_schedule_startup_check")
+
+func consume_post_update_patch_notes_from() -> String:
+	var prev_v: String = pending_patch_notes_from_version.strip_edges()
+	pending_patch_notes_from_version = ""
+	return prev_v
 
 func _schedule_startup_check() -> void:
 	var t: SceneTreeTimer = get_tree().create_timer(1.5)
@@ -147,7 +161,7 @@ func _process(_delta: float) -> void:
 			_retry_or_fail_download("Превышено время ожидания ответа от GitHub")
 
 func get_current_version() -> String:
-	return str(ProjectSettings.get_setting("application/config/version", "0.8.5")).strip_edges().trim_prefix("v")
+	return str(ProjectSettings.get_setting("application/config/version", "0.8.6")).strip_edges().trim_prefix("v")
 
 static func compare_semver(a: String, b: String) -> int:
 	var pa: Array[int] = _parse_semver(a)
@@ -994,6 +1008,7 @@ func _load_prefs() -> void:
 		last_auto_check_unix = int(cfg.get_value("updater", "last_auto_check_unix", 0))
 		rate_limit_until_unix = int(cfg.get_value("updater", "rate_limit_until_unix", 0))
 		last_announced_release_tag = str(cfg.get_value("updater", "last_announced_release_tag", ""))
+		last_seen_app_version = str(cfg.get_value("updater", "last_seen_app_version", ""))
 
 func _save_prefs() -> void:
 	var cfg: ConfigFile = ConfigFile.new()
@@ -1002,4 +1017,5 @@ func _save_prefs() -> void:
 	cfg.set_value("updater", "last_auto_check_unix", last_auto_check_unix)
 	cfg.set_value("updater", "rate_limit_until_unix", rate_limit_until_unix)
 	cfg.set_value("updater", "last_announced_release_tag", last_announced_release_tag)
+	cfg.set_value("updater", "last_seen_app_version", last_seen_app_version)
 	cfg.save(SETTINGS_PATH)

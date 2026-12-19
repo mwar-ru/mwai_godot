@@ -327,6 +327,7 @@ const AGENT_ELIGIBLE_BUILTINS: Array = [
 var custom_commands: Array = []
 var agent_builtin_commands: Dictionary = {}
 var _active_jobs: Array = []
+var _startup_job_cmds: Dictionary = {}
 var _poll_timer: Timer = null
 var _cached_shell_info: Dictionary = {}
 var _job_seq: int = 0
@@ -506,14 +507,41 @@ func get_startup_commands() -> Array:
 				out.append(cd.duplicate(true))
 	return out
 
+func is_startup_command_active(cmd_name: String) -> bool:
+	var k: String = cmd_name.strip_edges().to_lower()
+	return int(_startup_job_cmds.get(k, 0)) > 0
+
+func consume_startup_command_flag(cmd_name: String) -> bool:
+	var k: String = cmd_name.strip_edges().to_lower()
+	var cnt: int = int(_startup_job_cmds.get(k, 0))
+	if cnt <= 0:
+		return false
+	if cnt == 1:
+		_startup_job_cmds.erase(k)
+	else:
+		_startup_job_cmds[k] = cnt - 1
+	return true
+
 func run_startup_commands() -> int:
 	var cmds: Array = get_startup_commands()
 	var launched: int = 0
 	for c in cmds:
 		if c is Dictionary:
-			var res: Dictionary = execute_custom_command(c as Dictionary, "", true)
+			var cd: Dictionary = c as Dictionary
+			var cn: String = str(cd.get("name", "")).strip_edges().to_lower()
+			var res: Dictionary = execute_custom_command(cd, "", true)
 			if bool(res.get("ok", false)):
 				launched += 1
+				if cn != "" and not bool(res.get("in_terminal", false)):
+					_startup_job_cmds[cn] = int(_startup_job_cmds.get(cn, 0)) + 1
+				var logger: Node = get_node_or_null("/root/AppLogger")
+				if logger != null and logger.has_method("log_event"):
+					var st_note: String = "Открыто окно терминала" if bool(res.get("in_terminal", false)) else "Запущено в фоне"
+					logger.call("log_event", "startup", "INFO", "Автозапуск /%s" % str(cd.get("name", cn)), st_note)
+			else:
+				var logger_e: Node = get_node_or_null("/root/AppLogger")
+				if logger_e != null and logger_e.has_method("log_event"):
+					logger_e.call("log_event", "startup", "ERROR", "Ошибка автозапуска /%s" % str(cd.get("name", cn)), str(res.get("message", "Не удалось запустить команду")))
 	return launched
 
 func get_agent_allowed_commands() -> Array:
@@ -1213,7 +1241,18 @@ func _finish_job(job: Dictionary, timed_out: bool) -> void:
 			"output": out_text,
 			"timed_out": timed_out,
 		})
-	if not bool(job.get("silent_chat_notice", false)):
+	var logger_j: Node = get_node_or_null("/root/AppLogger")
+	if bool(job.get("silent_chat_notice", false)):
+		var is_st_j: bool = consume_startup_command_flag(cmd_name)
+		if is_st_j and logger_j != null and logger_j.has_method("log_event"):
+			var lvl_j: String = "ERROR" if (timed_out or exit_code != 0) else "INFO"
+			var t_j: String = ("Таймаут автозапуска /%s" % cmd_name) if timed_out else (("✅ Автозапуск /%s завершён" % cmd_name) if exit_code == 0 else ("❌ Автозапуск /%s завершился с кодом %d" % [cmd_name, exit_code]))
+			logger_j.call("log_event", "startup", lvl_j, t_j, out_text if out_text != "" else "(вывод пуст)")
+	else:
+		if logger_j != null and logger_j.has_method("log_event"):
+			var lvl_m: String = "ERROR" if (timed_out or exit_code != 0) else "INFO"
+			var t_m: String = ("Таймаут команды /%s" % cmd_name) if timed_out else (("Команда /%s выполнена" % cmd_name) if exit_code == 0 else ("Команда /%s завершилась с кодом %d" % [cmd_name, exit_code]))
+			logger_j.call("log_event", "background", lvl_m, t_m, out_text if out_text != "" else "(вывод пуст)")
 		shell_command_finished.emit(cmd_name, exit_code, out_text, timed_out, false)
 
 func _cleanup_job_files(job: Dictionary) -> void:

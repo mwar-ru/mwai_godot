@@ -1138,7 +1138,8 @@ static func _create_delete_icon_button(entry_idx_or_box: Variant, is_user_msg: b
 	)
 	return btn
 
-const INITIAL_TAIL_COUNT: int = 4
+const INITIAL_TAIL_COUNT: int = 5
+const LAZY_AUTO_PRELOAD_CAP: int = 12
 
 static func _get_or_create_mode_box(ui: Dictionary, mode: String) -> VBoxContainer:
 	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
@@ -1548,6 +1549,15 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 			var u_spacer: Control = Control.new()
 			u_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			u_actions.add_child(u_spacer)
+		var u_sdev: String = str(e.get("sender_device", "")).strip_edges()
+		if u_sdev != "":
+			var u_dev_lbl: Label = Label.new()
+			u_dev_lbl.text = "📱 " + u_sdev
+			u_dev_lbl.tooltip_text = "Отправлено с устройства: " + u_sdev
+			u_dev_lbl.add_theme_color_override("font_color", accent_col)
+			u_dev_lbl.add_theme_font_size_override("font_size", maxi(12, int(roundf(float(current_font_size) * 0.80))))
+			u_dev_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			u_actions.add_child(u_dev_lbl)
 		var u_ts: String = str(e.get("user_timestamp", e.get("timestamp", ""))).strip_edges()
 		if u_ts != "":
 			var u_ts_lbl: Label = Label.new()
@@ -1906,6 +1916,10 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 			list.remove_child(child)
 			child.queue_free()
 
+	# Защищаем скролл ДО удаления карточек, иначе Godot сбросит nat_vb.value в 0 и вызовет notify_user_scroll(true)
+	var now_rm_ms: int = Time.get_ticks_msec()
+	ui["_programmatic_scroll_until_ms"] = now_rm_ms + 320
+	ui["_initial_snap_until_ms"] = now_rm_ms + 260
 	# Перестраиваем только карточки текущего режима
 	for old_card in cards_box.get_children():
 		cards_box.remove_child(old_card)
@@ -1921,7 +1935,7 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 	# Мгновенный рендер видимого хвоста (учитываем _restore_tail_count при возврате в сцену с прокрученной лентой)
 	var total: int = log_arr.size()
 	var rest_b_lim: float = float(ui.get("_restore_scroll_from_bottom", 0.0))
-	var max_init_tail: int = 8 if rest_b_lim <= 40.0 else 18
+	var max_init_tail: int = 6 if rest_b_lim <= 40.0 else 14
 	var tail_count: int = clampi(int(ui.get("_restore_tail_count", INITIAL_TAIL_COUNT)), INITIAL_TAIL_COUNT, max_init_tail)
 	var start_idx: int = maxi(0, total - tail_count)
 
@@ -1964,7 +1978,8 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 			"on_toggle_temp_context": on_toggle_temp_context,
 			"on_delete_message": on_delete_message,
 			"ready_at_ms": Time.get_ticks_msec() + 180,
-			"cooldown_frames": 0
+			"cooldown_frames": 0,
+			"auto_built": 0
 		}
 		ui["_feed_render_job"] = new_job
 
@@ -1996,7 +2011,7 @@ static func step_background_render(ui: Dictionary) -> void:
 		return
 	var now_ms: int = Time.get_ticks_msec()
 	# Не вставляем карточки сверху пока идёт начальная привязка скролла, активный жест прокрутки пользователя или анимация клавиатуры Android
-	if now_ms < int(job.get("ready_at_ms", 0)) or now_ms < int(ui.get("_kb_anim_lock_until_ms", 0)) or now_ms < int(ui.get("_user_scrolling_until_ms", 0)):
+	if bool(ui.get("_is_generating_now", false)) or now_ms < int(job.get("ready_at_ms", 0)) or now_ms < int(ui.get("_kb_anim_lock_until_ms", 0)) or now_ms < int(ui.get("_user_scrolling_until_ms", 0)):
 		return
 	var list: VBoxContainer = ui.get("messages_list", null) as VBoxContainer
 	var sc: ScrollContainer = ui.get("messages_scroll", null) as ScrollContainer
@@ -2011,6 +2026,14 @@ static func step_background_render(ui: Dictionary) -> void:
 	var log_arr: Array = job.get("log", [])
 	var next_idx: int = mini(int(job.get("next_idx", -1)), log_arr.size() - 1)
 	if next_idx < 0:
+		ui.erase("_feed_render_job")
+		return
+	var auto_built: int = int(job.get("auto_built", 0))
+	if auto_built >= LAZY_AUTO_PRELOAD_CAP:
+		var mode_lm: String = str(job.get("mode", "chat"))
+		var box_lm: VBoxContainer = _get_active_cards_box(ui, mode_lm)
+		if box_lm != null and is_instance_valid(box_lm):
+			_ensure_load_more_button(ui, box_lm, job, next_idx + 1)
 		ui.erase("_feed_render_job")
 		return
 
@@ -2063,10 +2086,45 @@ static func step_background_render(ui: Dictionary) -> void:
 			break
 
 	job["next_idx"] = next_idx
-	job["cooldown_frames"] = 1
+	job["auto_built"] = auto_built + built_count
+	job["cooldown_frames"] = 0
 	if next_idx < 0:
+		_remove_load_more_button(cards_box)
 		ui.erase("_feed_render_job")
-	save_active_mode_job(ui, mode)
+	else:
+		save_active_mode_job(ui, mode)
+
+static func _remove_load_more_button(cards_box: VBoxContainer) -> void:
+	if cards_box == null or not is_instance_valid(cards_box):
+		return
+	var old_b: Node = cards_box.get_node_or_null("__mwai_load_more_btn")
+	if old_b != null and is_instance_valid(old_b):
+		cards_box.remove_child(old_b)
+		old_b.queue_free()
+
+static func _ensure_load_more_button(ui: Dictionary, cards_box: VBoxContainer, job: Dictionary, remaining_cnt: int) -> void:
+	_remove_load_more_button(cards_box)
+	if remaining_cnt <= 0:
+		return
+	var btn: Button = Button.new()
+	btn.name = "__mwai_load_more_btn"
+	var batch_n: int = mini(12, remaining_cnt)
+	btn.text = "⬆️ Показать ещё %d (осталось %d)" % [batch_n, remaining_cnt]
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn.custom_minimum_size = Vector2(0, 34)
+	CommonStyle.apply_accent_button_style(btn, false, 8, 12, 4)
+	var job_copy: Dictionary = job.duplicate(false)
+	btn.pressed.connect(func():
+		job_copy["auto_built"] = 0
+		job_copy["ready_at_ms"] = 0
+		job_copy["cooldown_frames"] = 0
+		_remove_load_more_button(cards_box)
+		ui["_feed_render_job"] = job_copy
+		step_background_render(ui)
+	)
+	cards_box.add_child(btn)
+	cards_box.move_child(btn, 0)
 
 static func append_entry_cards(ui: Dictionary, log_arr: Array, entry_idx: int, current_mode: String, current_font_size: int, on_toggle_think: Callable, on_copy_text: Callable, on_toggle_context: Callable = Callable(), on_toggle_temp_context: Callable = Callable(), on_delete_message: Callable = Callable()) -> void:
 	ui.erase("_prepend_lock")
@@ -2636,9 +2694,10 @@ static func _apply_smart_scroll(sc: ScrollContainer, anchor: Control, restore_fr
 	var max_scroll: float = maxf(0.0, content_h - sc.size.y)
 	if vbar != null:
 		max_scroll = maxf(max_scroll, maxf(0.0, vbar.max_value - vbar.page))
+	var prev_sv_s: int = sc.scroll_vertical
 	if restore_from_bottom > 2.0:
 		sc.scroll_vertical = int(roundf(clampf(max_scroll - restore_from_bottom, 0.0, max_scroll)))
-	elif anchor != null and is_instance_valid(anchor) and anchor.is_visible_in_tree():
+	elif anchor != null and is_instance_valid(anchor) and anchor.is_inside_tree() and anchor.is_visible_in_tree() and anchor.size.y > 1.0:
 		var top_pad: float = 8.0
 		var m_list: Node = anchor.get_parent()
 		if m_list != null and m_list.get_child_count() > 0 and m_list.get_child(0) is Control:
@@ -2647,7 +2706,11 @@ static func _apply_smart_scroll(sc: ScrollContainer, anchor: Control, restore_fr
 				top_pad = first_ch.custom_minimum_size.y + 6.0
 		var anchor_top: float = anchor.global_position.y - sc.global_position.y + float(sc.scroll_vertical)
 		var cap_top: float = maxf(0.0, anchor_top - top_pad)
-		sc.scroll_vertical = int(roundf(minf(max_scroll, cap_top)))
+		# Защита от скачка в самое начало ленты, если карточка ещё не разложена движком
+		if cap_top <= 2.0 and prev_sv_s > 200 and max_scroll > 200.0:
+			sc.scroll_vertical = int(roundf(max_scroll))
+		else:
+			sc.scroll_vertical = int(roundf(minf(max_scroll, cap_top)))
 	else:
 		sc.scroll_vertical = int(roundf(max_scroll))
 
@@ -2685,6 +2748,7 @@ static func smart_scroll(ui: Dictionary) -> void:
 	var anchor_var: Variant = ui.get("last_user_card", null)
 	var anchor: Control = anchor_var as Control if anchor_var is Control else null
 	var rest_b: float = float(ui.get("_restore_scroll_from_bottom", 0.0))
+	ui["_programmatic_scroll_until_ms"] = Time.get_ticks_msec() + 180
 	_apply_smart_scroll_async(sc, anchor, next_gen, rest_b)
 
 static func scroll_to_bottom(ui: Dictionary) -> void:
@@ -3207,6 +3271,13 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 	ui["_live_stream_user_attachments"] = user_attachments.duplicate(true)
 	ui["_live_stream_last_traces"] = []
 	ui["_live_stream_last_raw"] = ""
+	var allow_auto_init: bool = true
+	if user_text == "" and ui.has("messages_scroll"):
+		var sc_init: ScrollContainer = ui["messages_scroll"] as ScrollContainer
+		if sc_init != null and is_instance_valid(sc_init) and sc_init.visible:
+			var dist_init: float = maxf(0.0, get_max_scroll(sc_init) - float(sc_init.scroll_vertical))
+			if dist_init > 72.0:
+				allow_auto_init = false
 	ui["_live_stream_state"] = {
 		"committed_len": 0,
 		"committed_prefix": "",
@@ -3217,11 +3288,14 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 		"active_code_info": {},
 		"active_can_fast_append": false,
 		"wait_lbl": wait_lbl,
-		"auto_scroll": true
+		"auto_scroll": allow_auto_init
 	}
 	_enforce_feed_tail_order(ui)
-	if show_now:
-		ui["last_user_card"] = user_wrap if user_wrap != null else asst_wrap
+	if show_now and allow_auto_init:
+		if user_wrap != null and user_text != "":
+			ui["last_user_card"] = user_wrap
+		else:
+			ui["last_user_card"] = null
 		smart_scroll(ui)
 
 static func clear_queued_placeholders(ui: Dictionary) -> void:
@@ -3536,6 +3610,7 @@ static func pin_live_stream_bottom_if_needed(ui: Dictionary) -> void:
 	if max_sc > float(sc.scroll_vertical) + 1.0:
 		var target_v: int = int(roundf(max_sc))
 		var diff_v: float = max_sc - float(sc.scroll_vertical)
+		ui["_programmatic_scroll_until_ms"] = Time.get_ticks_msec() + 90
 		if diff_v <= 40.0 or diff_v >= 140.0:
 			sc.scroll_vertical = target_v
 		else:

@@ -5,12 +5,18 @@ extends Node
 ## При каждом новом запуске файл очищается.
 
 const LOG_FILENAME := "mwai_last_run.log"
+const EVENTS_PATH := "user://system_events.json"
+const MAX_EVENTS := 260
+
+signal system_event_added(event: Dictionary)
 
 var log_path: String = ""
 var _file: FileAccess = null
+var _system_events: Array = []
 
 func _enter_tree() -> void:
 	_open_fresh_log()
+	_load_system_events()
 	info("=== mwar's AI Playground — старт приложения ===")
 	info("App version: %s" % str(ProjectSettings.get_setting("application/config/version", "unknown")))
 	info("Godot version: %s" % Engine.get_version_info().get("string", "unknown"))
@@ -38,6 +44,49 @@ func _notification(what: int) -> void:
 		_close_log()
 	elif what == NOTIFICATION_PREDELETE:
 		_close_log()
+
+func _load_system_events() -> void:
+	_system_events.clear()
+	if not FileAccess.file_exists(EVENTS_PATH):
+		return
+	var f: FileAccess = FileAccess.open(EVENTS_PATH, FileAccess.READ)
+	if f == null:
+		return
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	f.close()
+	if parsed is Array:
+		_system_events = (parsed as Array).duplicate(true)
+
+func _save_system_events() -> void:
+	var f: FileAccess = FileAccess.open(EVENTS_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(_system_events))
+		f.close()
+
+func log_event(category: String, level: String, title: String, details: String = "") -> void:
+	var ts: String = Time.get_datetime_string_from_system(false, true)
+	var clean_lvl: String = level.strip_edges().to_upper()
+	var clean_cat: String = category.strip_edges().to_lower()
+	var ev: Dictionary = {
+		"ts": ts,
+		"category": clean_cat,
+		"level": clean_lvl,
+		"title": title.strip_edges(),
+		"details": details.strip_edges().substr(0, 4000)
+	}
+	_system_events.append(ev)
+	while _system_events.size() > MAX_EVENTS:
+		_system_events.pop_front()
+	_save_system_events()
+	_write_line(clean_lvl, "[%s] %s%s" % [clean_cat, title, (" | " + details.substr(0, 240)) if details.strip_edges() != "" else ""])
+	system_event_added.emit(ev)
+
+func get_system_events() -> Array:
+	return _system_events.duplicate(true)
+
+func clear_system_events() -> void:
+	_system_events.clear()
+	_save_system_events()
 
 func _open_fresh_log() -> void:
 	var candidates: Array[String] = []
@@ -74,9 +123,23 @@ func info(message: String) -> void:
 
 func warn(message: String) -> void:
 	_write_line("WARN", message)
+	var ts_w: String = Time.get_datetime_string_from_system(false, true)
+	var ev_w: Dictionary = {"ts": ts_w, "category": "background", "level": "WARN", "title": message, "details": ""}
+	_system_events.append(ev_w)
+	while _system_events.size() > MAX_EVENTS:
+		_system_events.pop_front()
+	_save_system_events()
+	system_event_added.emit(ev_w)
 
 func err(message: String) -> void:
 	_write_line("ERROR", message)
+	var ts_e: String = Time.get_datetime_string_from_system(false, true)
+	var ev_e: Dictionary = {"ts": ts_e, "category": "background", "level": "ERROR", "title": message, "details": ""}
+	_system_events.append(ev_e)
+	while _system_events.size() > MAX_EVENTS:
+		_system_events.pop_front()
+	_save_system_events()
+	system_event_added.emit(ev_e)
 
 func _close_log() -> void:
 	if _file != null:

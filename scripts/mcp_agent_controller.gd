@@ -379,7 +379,7 @@ func retry_after_reasoning_loop() -> bool:
 		return false
 	_messages.append({
 		"role": "user",
-		"content": "[REASONING_LOOP_DETECTED] Твои внутренние размышления зациклились и были остановлены. Не пережёвывай одно и то же — сформулируй 1 короткую мысль и сразу вызови нужный инструмент <mcp_call> или дай конкретный итоговый ответ."
+		"content": "[REASONING_LOOP_DETECTED] Твои внутренние размышления зациклились (повторяющиеся слова/короткие фразы вроде «Ладно», «Хорошо», «Пишу», «Финал», «OK») и были остановлены. Полностью останови самосомнения: не пиши пустые междометия, сформулируй ОДНО конкретное действие и сразу либо вызови инструмент <mcp_call>, либо выдай готовый ответ пользователю."
 	})
 	var lp_st: String = "🔄 Размышления зациклились — перезапускаю шаг кратко..."
 	if ui.has("live_status_label"):
@@ -794,6 +794,11 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			var call_sig_p: String = "project|%s|%s" % [norm_p_tool, JSON.stringify(args_dict)]
 			var rep_p: int = int(_recent_call_sigs.get(call_sig_p, 0)) + 1
 			_recent_call_sigs[call_sig_p] = rep_p
+			if p_res.has("image_paths") and p_res["image_paths"] is Array:
+				for pip_var in p_res["image_paths"]:
+					var pip_s: String = str(pip_var).strip_edges()
+					if pip_s != "" and FileAccess.file_exists(pip_s) and not (pip_s in tool_image_paths):
+						tool_image_paths.append(pip_s)
 			var out_blk_p: String = str(p_fmt.get("agent_text", ""))
 			if (p_err and rep_p >= 2) or rep_p >= 3:
 				out_blk_p += "\n[LOOP_BREAKER] Ты повторяешь один и тот же вызов (%s) уже %d-й раз! СМЕНИ СТРАТЕГИЮ: проверь путь/содержимое файла через project_search_text или project_read_file с диапазоном строк, не повторяй идентичные аргументы." % [norm_p_tool, rep_p]
@@ -1163,7 +1168,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				img_atts.append(att_d)
 				img_names.append(str(att_d.get("name", tip.get_file())))
 		if not img_atts.is_empty():
-			img_hint = "\n\n🖼️ К этому сообщению прикреплено %d скриншот(ов) из артефактов CI (%s). Визуально проанализируй их на предмет багов вёрстки, обрезанных элементов, шрифтов, контраста или ошибок рендера и при необходимости сразу исправь код проекта." % [img_atts.size(), ", ".join(img_names)]
+			img_hint = "\n\n🖼️ К этому сообщению прикреплено %d изображение(й) для визуальной проверки (проект / артефакты CI: %s). Визуально проанализируй их в контексте текущей задачи (композиция, читаемость, прозрачность/фон, баги вёрстки, шрифты, контраст) и при необходимости скорректируй код или ассеты." % [img_atts.size(), ", ".join(img_names)]
 	# Фиксируем завершённый раунд инструментов отдельной карточкой в ленте (со своими токенами, временем и мыслями)
 	_commit_agent_step_card(step_note)
 	var queued_addon: String = ""

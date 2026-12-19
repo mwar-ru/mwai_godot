@@ -10,6 +10,8 @@ signal open_vendors_requested
 signal open_mcp_requested
 signal open_remote_modal_requested
 signal open_slash_commands_requested
+signal open_patch_notes_requested
+signal open_system_log_requested
 signal ui_scale_changed
 signal bg_pattern_changed
 signal install_update_requested
@@ -2326,6 +2328,36 @@ func build_ui() -> void:
 				upd.call("set_auto_check", pressed)
 		)
 		sec_upd.add_child(auto_upd_cb)
+
+		var patch_notes_btn: Button = Button.new()
+		patch_notes_btn.text = "📜 История обновлений (Patch Notes)"
+		patch_notes_btn.tooltip_text = "Открыть отдельный экран со списком всех релизов и описанием изменений"
+		patch_notes_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		patch_notes_btn.custom_minimum_size = Vector2(0, 36)
+		CommonStyle.apply_accent_button_style(patch_notes_btn, false, 8, 10, 5)
+		patch_notes_btn.pressed.connect(func():
+			open_patch_notes_requested.emit()
+		)
+		sec_upd.add_child(patch_notes_btn)
+
+		var sys_log_err_cnt: int = 0
+		var app_log_n: Node = get_node_or_null("/root/AppLogger")
+		if app_log_n != null and app_log_n.has_method("get_system_events"):
+			var evs_v: Variant = app_log_n.call("get_system_events")
+			if evs_v is Array:
+				for ev_it in (evs_v as Array):
+					if ev_it is Dictionary and str((ev_it as Dictionary).get("level", "")).to_upper() == "ERROR":
+						sys_log_err_cnt += 1
+		var sys_log_btn: Button = Button.new()
+		sys_log_btn.text = ("🧾 Системный лог (ошибок: %d)" % sys_log_err_cnt) if sys_log_err_cnt > 0 else "🧾 Системный лог (ошибки и автозапуск)"
+		sys_log_btn.tooltip_text = "Показать ошибки, фоновые события и результаты команд автозапуска (без засорения чата)"
+		sys_log_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sys_log_btn.custom_minimum_size = Vector2(0, 36)
+		CommonStyle.apply_accent_button_style(sys_log_btn, false, 8, 10, 5)
+		sys_log_btn.pressed.connect(func():
+			open_system_log_requested.emit()
+		)
+		sec_upd.add_child(sys_log_btn)
 
 func refresh_dynamic_labels() -> void:
 	var is_port: bool = _is_current_portrait()

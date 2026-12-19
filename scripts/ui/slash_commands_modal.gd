@@ -27,6 +27,8 @@ var _error_lbl: Label = null
 var _save_btn: Button = null
 var _cancel_edit_btn: Button = null
 var _builtin_expanded: bool = false
+var _hint_expanded: bool = false
+var _editor_expanded: bool = false
 var _builtin_host: VBoxContainer = null
 
 func _init() -> void:
@@ -71,6 +73,8 @@ func _capture_form_to_draft() -> void:
 		_draft["run_in_terminal"] = _terminal_chk.button_pressed
 	if _agent_chk != null and is_instance_valid(_agent_chk):
 		_draft["allow_agent"] = _agent_chk.button_pressed
+	if _startup_chk != null and is_instance_valid(_startup_chk):
+		_draft["run_on_startup"] = _startup_chk.button_pressed
 	if _timeout_spin != null and is_instance_valid(_timeout_spin):
 		_draft["timeout_sec"] = int(_timeout_spin.value)
 	if _workdir_input != null and is_instance_valid(_workdir_input):
@@ -279,6 +283,7 @@ func _rebuild_content() -> void:
 	_script_edit = null
 	_terminal_chk = null
 	_agent_chk = null
+	_startup_chk = null
 	_terminal_hint_lbl = null
 	_timeout_row = null
 	_timeout_spin = null
@@ -386,11 +391,24 @@ func _build_desktop_hint_banner(parent: VBoxContainer, shell_info: Dictionary, s
 	vb.add_theme_constant_override("separation", 4)
 	banner.add_child(vb)
 
-	var h_lbl: Label = Label.new()
-	h_lbl.text = "💡 Как работают пользовательские shell-команды (только ПК)"
-	h_lbl.add_theme_font_size_override("font_size", small_f)
-	h_lbl.add_theme_color_override("font_color", pal["text"])
-	vb.add_child(h_lbl)
+	var tog_h: Button = Button.new()
+	tog_h.text = ("▼ " if _hint_expanded else "▶ ") + "💡 Как работают shell-команды (только ПК)"
+	tog_h.flat = true
+	tog_h.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	tog_h.focus_mode = Control.FOCUS_NONE
+	tog_h.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tog_h.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	tog_h.add_theme_font_size_override("font_size", small_f)
+	tog_h.add_theme_color_override("font_color", pal["text"])
+	tog_h.pressed.connect(func():
+		_hint_expanded = not _hint_expanded
+		_rebuild_content()
+		call_deferred("_apply_modal_frame")
+	)
+	vb.add_child(tog_h)
+
+	if not _hint_expanded:
+		return
 
 	var prof_hint: String = str(shell_info.get("profile_hint", "$PROFILE"))
 	var body: Label = Label.new()
@@ -405,39 +423,67 @@ func _build_editor_card(parent: VBoxContainer, shell_info: Dictionary, main_f: i
 	var is_edit: bool = _editing_id != ""
 	var draft_name: String = str(_draft.get("name", ""))
 
+	var is_exp: bool = _editor_expanded or is_edit
+	var is_narrow: bool = get_viewport_rect().size.x < 580.0
 	var card_title: String = "✏️ Редактирование команды /%s" % draft_name if is_edit else "➕ Новая пользовательская команда"
-	var vb: VBoxContainer = _make_card(parent, card_title)
+	var vb: VBoxContainer = _make_card(parent, "")
 
-	var top_row: HBoxContainer = HBoxContainer.new()
-	top_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	top_row.add_theme_constant_override("separation", 8)
-	vb.add_child(top_row)
+	var hdr_btn: Button = Button.new()
+	hdr_btn.text = ("▼ " if is_exp else "▶ ") + card_title
+	hdr_btn.flat = true
+	hdr_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	hdr_btn.focus_mode = Control.FOCUS_NONE
+	hdr_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hdr_btn.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(0, 14))
+	hdr_btn.add_theme_color_override("font_color", pal["accent"] if is_edit else pal["text"])
+	hdr_btn.pressed.connect(func():
+		if is_edit:
+			return
+		_editor_expanded = not _editor_expanded
+		_rebuild_content()
+		call_deferred("_apply_modal_frame")
+	)
+	vb.add_child(hdr_btn)
+
+	if not is_exp:
+		return
+
+	var top_box: BoxContainer = VBoxContainer.new() if is_narrow else HBoxContainer.new()
+	top_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_box.add_theme_constant_override("separation", 6)
+	vb.add_child(top_box)
+
+	var name_row: HBoxContainer = HBoxContainer.new()
+	name_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_row.size_flags_stretch_ratio = 0.38
+	name_row.add_theme_constant_override("separation", 4)
+	top_box.add_child(name_row)
 
 	var slash_lbl: Label = Label.new()
 	slash_lbl.text = "/"
 	slash_lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(2, 14))
 	slash_lbl.add_theme_color_override("font_color", pal["accent"])
-	top_row.add_child(slash_lbl)
+	name_row.add_child(slash_lbl)
 
 	_name_input = LineEdit.new()
 	_name_input.placeholder_text = "имя (напр. llama)"
 	_name_input.text = draft_name
-	_name_input.custom_minimum_size = Vector2(150, 34)
+	_name_input.custom_minimum_size = Vector2(0, 34)
 	_name_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_name_input.size_flags_stretch_ratio = 0.38
 	_style_line_edit(_name_input)
 	_name_input.text_changed.connect(func(v: String): _draft["name"] = v)
-	top_row.add_child(_name_input)
+	name_row.add_child(_name_input)
 
 	_desc_input = LineEdit.new()
-	_desc_input.placeholder_text = "Описание (для подсказки в чате и ИИ-агента)"
+	_desc_input.placeholder_text = "Описание (для подсказки и агента)"
 	_desc_input.text = str(_draft.get("description", ""))
-	_desc_input.custom_minimum_size = Vector2(180, 34)
+	_desc_input.custom_minimum_size = Vector2(0, 34)
 	_desc_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_desc_input.size_flags_stretch_ratio = 0.62
 	_style_line_edit(_desc_input)
 	_desc_input.text_changed.connect(func(v: String): _draft["description"] = v)
-	top_row.add_child(_desc_input)
+	top_box.add_child(_desc_input)
 
 	# Script label + syntax badge
 	var sc_hdr: HBoxContainer = HBoxContainer.new()
@@ -570,14 +616,15 @@ func _build_editor_card(parent: VBoxContainer, shell_info: Dictionary, main_f: i
 	_error_lbl.add_theme_color_override("font_color", Color("#f87171"))
 	vb.add_child(_error_lbl)
 
-	var act_row: HBoxContainer = HBoxContainer.new()
+	var act_row: HFlowContainer = HFlowContainer.new()
 	act_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	act_row.add_theme_constant_override("separation", 8)
+	act_row.add_theme_constant_override("h_separation", 8)
+	act_row.add_theme_constant_override("v_separation", 6)
 	vb.add_child(act_row)
 
 	_save_btn = Button.new()
 	_save_btn.text = "💾 Сохранить изменения" if is_edit else "➕ Добавить команду"
-	_save_btn.custom_minimum_size = Vector2(180, 36)
+	_save_btn.custom_minimum_size = Vector2(0, 36)
 	CommonStyle.apply_accent_button_style(_save_btn, true, 8, 12, 4)
 	_save_btn.pressed.connect(_on_save_pressed)
 	act_row.add_child(_save_btn)
@@ -589,6 +636,7 @@ func _build_editor_card(parent: VBoxContainer, shell_info: Dictionary, main_f: i
 		CommonStyle.apply_accent_button_style(_cancel_edit_btn, false, 8, 10, 4)
 		_cancel_edit_btn.pressed.connect(func():
 			_editing_id = ""
+			_editor_expanded = false
 			_reset_draft()
 			_name_input = null
 			_desc_input = null
@@ -636,6 +684,7 @@ func _on_save_pressed() -> void:
 			_error_lbl.visible = true
 		return
 	_editing_id = ""
+	_editor_expanded = false
 	_reset_draft()
 	_name_input = null
 	_desc_input = null
@@ -676,10 +725,16 @@ func _build_custom_list_card(parent: VBoxContainer, main_f: int, small_f: int, t
 		row_panel.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(pal["bg_subtle"], pal["border"], 1, 8, 10, 8))
 		vb.add_child(row_panel)
 
-		var row_h: HBoxContainer = HBoxContainer.new()
-		row_h.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		row_h.add_theme_constant_override("separation", 8)
-		row_panel.add_child(row_h)
+		var row_v: VBoxContainer = VBoxContainer.new()
+		row_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row_v.add_theme_constant_override("separation", 4)
+		row_panel.add_child(row_v)
+
+		var top_line: HFlowContainer = HFlowContainer.new()
+		top_line.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		top_line.add_theme_constant_override("h_separation", 8)
+		top_line.add_theme_constant_override("v_separation", 2)
+		row_v.add_child(top_line)
 
 		var en_chk: CheckBox = CheckBox.new()
 		en_chk.button_pressed = is_en
@@ -687,16 +742,7 @@ func _build_custom_list_card(parent: VBoxContainer, main_f: int, small_f: int, t
 		en_chk.toggled.connect(func(v: bool):
 			slash_manager.toggle_custom_command(cid, v)
 		)
-		row_h.add_child(en_chk)
-
-		var info_v: VBoxContainer = VBoxContainer.new()
-		info_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		info_v.add_theme_constant_override("separation", 2)
-		row_h.add_child(info_v)
-
-		var top_line: HBoxContainer = HBoxContainer.new()
-		top_line.add_theme_constant_override("separation", 8)
-		info_v.add_child(top_line)
+		top_line.add_child(en_chk)
 
 		var name_lbl: Label = Label.new()
 		name_lbl.text = "/%s" % cname
@@ -705,7 +751,7 @@ func _build_custom_list_card(parent: VBoxContainer, main_f: int, small_f: int, t
 		top_line.add_child(name_lbl)
 
 		var badge_lbl: Label = Label.new()
-		badge_lbl.text = "🖥️ В терминале" if in_term else "⚡ В фоне (%dс)" % int(d.get("timeout_sec", SlashCommandManager.DEFAULT_TIMEOUT_SEC))
+		badge_lbl.text = "🖥️ Терминал" if in_term else "⚡ Фон (%dс)" % int(d.get("timeout_sec", SlashCommandManager.DEFAULT_TIMEOUT_SEC))
 		badge_lbl.add_theme_font_size_override("font_size", tiny_f)
 		badge_lbl.add_theme_color_override("font_color", pal["text_muted"])
 		top_line.add_child(badge_lbl)
@@ -714,12 +760,18 @@ func _build_custom_list_card(parent: VBoxContainer, main_f: int, small_f: int, t
 		var preview: String = cscript.replace("\n", " ; ")
 		if preview.length() > 86:
 			preview = preview.substr(0, 83) + "..."
-		desc_lbl.text = "%s · %s" % [cdesc, preview] if cdesc != preview else preview
-		desc_lbl.clip_text = true
-		desc_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		desc_lbl.text = "%s · %s" % [cdesc, preview] if (cdesc != "" and cdesc != preview) else preview
+		desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		desc_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		desc_lbl.add_theme_font_size_override("font_size", tiny_f)
 		desc_lbl.add_theme_color_override("font_color", pal["text_muted"])
-		info_v.add_child(desc_lbl)
+		row_v.add_child(desc_lbl)
+
+		var row_h: HFlowContainer = HFlowContainer.new()
+		row_h.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row_h.add_theme_constant_override("h_separation", 8)
+		row_h.add_theme_constant_override("v_separation", 4)
+		row_v.add_child(row_h)
 
 		var ag_chk: CheckBox = CheckBox.new()
 		ag_chk.text = "🤖 Агенту"
@@ -770,6 +822,7 @@ func _build_custom_list_card(parent: VBoxContainer, main_f: int, small_f: int, t
 		var d_copy: Dictionary = d.duplicate(true)
 		edit_btn.pressed.connect(func():
 			_editing_id = cid
+			_editor_expanded = true
 			_load_draft_from_entry(d_copy)
 			_name_input = null
 			_desc_input = null
@@ -859,15 +912,15 @@ func _rebuild_builtin_list_only(small_f: int, tiny_f: int) -> void:
 	for b in builtins:
 		var d: Dictionary = b as Dictionary
 		var bname: String = str(d.get("name", ""))
-		var row: HBoxContainer = HBoxContainer.new()
+		var row: HFlowContainer = HFlowContainer.new()
 		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		row.add_theme_constant_override("separation", 8)
+		row.add_theme_constant_override("h_separation", 8)
+		row.add_theme_constant_override("v_separation", 2)
 		vb.add_child(row)
 
 		var nm: Label = Label.new()
 		var arg_h: String = str(d.get("arg_hint", ""))
 		nm.text = "%s /%s%s" % [str(d.get("icon", "⚡")), bname, (" " + arg_h) if arg_h != "" else ""]
-		nm.custom_minimum_size = Vector2(165, 0)
 		nm.add_theme_font_size_override("font_size", small_f)
 		nm.add_theme_color_override("font_color", pal["accent"])
 		row.add_child(nm)

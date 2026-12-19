@@ -8,9 +8,12 @@ signal client_disconnected(reason: String)
 signal client_state_received(snapshot: Dictionary)
 signal client_error(message: String)
 signal toast_requested(message: String)
+signal remote_project_tree_received(rel_dir: String, entries: Array, err_msg: String)
+signal remote_project_image_received(rel_path: String, data_dict: Dictionary, err_msg: String)
 
 const HOST_CFG_PATH: String = "user://remote_host_config.json"
 const SAVED_DEVICES_PATH: String = "user://remote_saved_devices.json"
+const LAST_SESSION_PATH: String = "user://remote_last_session.json"
 const DEFAULT_PORT: int = 18480
 const DISCOVERY_PORT: int = 18481
 
@@ -54,10 +57,14 @@ var saved_devices: Array = [] # [{id, name, host, port, token, last_connected_at
 # Host callbacks wired from Main
 var on_build_host_snapshot: Callable = Callable()
 var on_execute_host_action: Callable = Callable()
+var on_build_project_tree: Callable = Callable()
+var on_read_project_image: Callable = Callable()
+var last_active_session: Dictionary = {}
 
 func _ready() -> void:
 	_load_host_config()
 	_load_saved_devices()
+	_load_last_session()
 	_http_poll = HTTPRequest.new()
 	_http_poll.timeout = 8.0
 	_http_poll.request_completed.connect(_on_poll_request_completed)
@@ -167,6 +174,49 @@ func save_saved_devices() -> void:
 	if f != null:
 		f.store_string(JSON.stringify(saved_devices))
 		f.close()
+
+func _load_last_session() -> void:
+	last_active_session.clear()
+	if not FileAccess.file_exists(LAST_SESSION_PATH):
+		return
+	var f: FileAccess = FileAccess.open(LAST_SESSION_PATH, FileAccess.READ)
+	if f == null:
+		return
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	f.close()
+	if parsed is Dictionary:
+		last_active_session = (parsed as Dictionary).duplicate(true)
+
+func _save_last_session() -> void:
+	if last_active_session.is_empty():
+		if FileAccess.file_exists(LAST_SESSION_PATH):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(LAST_SESSION_PATH))
+		return
+	var f: FileAccess = FileAccess.open(LAST_SESSION_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(last_active_session))
+		f.close()
+
+func _log_remote_event(level: String, title: String, details: String = "") -> void:
+	var logger: Node = get_node_or_null("/root/AppLogger")
+	if logger != null and logger.has_method("log_event"):
+		logger.call("log_event", "remote", level, title, details)
+
+func has_saved_last_session() -> bool:
+	return not last_active_session.is_empty() and str(last_active_session.get("host", "")).strip_edges() != "" and str(last_active_session.get("token", "")).strip_edges() != ""
+
+func try_auto_reconnect_last_session() -> bool:
+	if client_active or not has_saved_last_session():
+		return false
+	var h: String = str(last_active_session.get("host", "")).strip_edges()
+	var p: int = int(last_active_session.get("port", DEFAULT_PORT))
+	var n: String = str(last_active_session.get("name", "")).strip_edges()
+	var t: String = str(last_active_session.get("token", "")).strip_edges()
+	if h == "" or t == "":
+		return false
+	_log_remote_event("INFO", "Автовосстановление удалённой сессии: %s" % (n if n != "" else h), "%s:%d" % [h, p])
+	connect_to_host(h, p, n, "", t)
+	return true
 
 func upsert_saved_device(dev_name: String, host_addr: String, port_num: int, token_str: String, save_token: bool) -> void:
 	var clean_host: String = host_addr.strip_edges()
@@ -575,6 +625,24 @@ func _handle_http_request(req: Dictionary) -> PackedByteArray:
 				res = r_v as Dictionary
 		return _build_http_json_packet(200, "OK", res)
 
+	if method == "GET" and path_only == "/api/project/tree":
+		var rel_dir: String = str(query_params.get("path", "")).strip_edges()
+		var t_res: Dictionary = {"ok": false, "error": "Дерево проекта недоступно на хосте", "entries": []}
+		if on_build_project_tree.is_valid():
+			var tr_v: Variant = on_build_project_tree.call(rel_dir)
+			if tr_v is Dictionary:
+				t_res = tr_v as Dictionary
+		return _build_http_json_packet(200, "OK", t_res)
+
+	if method == "GET" and path_only == "/api/project/image":
+		var img_rel: String = str(query_params.get("path", "")).strip_edges()
+		var i_res: Dictionary = {"ok": false, "error": "Чтение изображений недоступно на хосте"}
+		if on_read_project_image.is_valid():
+			var ir_v: Variant = on_read_project_image.call(img_rel)
+			if ir_v is Dictionary:
+				i_res = ir_v as Dictionary
+		return _build_http_json_packet(200, "OK", i_res)
+
 	return _build_http_json_packet(404, "Not Found", {"ok": false, "error": "App-to-App Remote API only"})
 
 # ==================== CLIENT MODE ====================
@@ -625,6 +693,15 @@ func _on_auth_request_completed(result: int, response_code: int, _headers: Packe
 	_action_queue.clear()
 	_action_in_flight = false
 	upsert_saved_device(client_device_name, client_host, client_port, client_token, not client_require_pwd)
+	if not client_require_pwd and client_token != "":
+		last_active_session = {
+			"host": client_host,
+			"port": client_port,
+			"name": client_device_name,
+			"token": client_token
+		}
+		_save_last_session()
+	_log_remote_event("INFO", "Подключено к хосту: %s" % client_device_name, "%s:%d" % [client_host, client_port])
 	client_connected.emit({
 		"name": client_device_name,
 		"host": client_host,
@@ -633,8 +710,11 @@ func _on_auth_request_completed(result: int, response_code: int, _headers: Packe
 	})
 	_client_fetch_state()
 
-func disconnect_client(reason: String = "") -> void:
+func disconnect_client(reason: String = "", clear_saved_session: bool = true) -> void:
 	if not client_active:
+		if clear_saved_session and not last_active_session.is_empty():
+			last_active_session.clear()
+			_save_last_session()
 		return
 	client_active = false
 	_client_poll_in_flight = false
@@ -643,10 +723,14 @@ func disconnect_client(reason: String = "") -> void:
 	_client_fail_count = 0
 	_action_queue.clear()
 	_action_in_flight = false
+	if clear_saved_session:
+		last_active_session.clear()
+		_save_last_session()
 	if _http_poll != null:
 		_http_poll.cancel_request()
 	if _http_action != null:
 		_http_action.cancel_request()
+	_log_remote_event("INFO", "Отключено от хоста", reason)
 	client_disconnected.emit(reason)
 
 func force_refresh_client_state() -> void:
@@ -707,9 +791,69 @@ func client_send_action(action_name: String, params: Dictionary = {}) -> void:
 		return
 	var payload: Dictionary = params.duplicate(true)
 	payload["action"] = action_name
+	if action_name == "send_chat" and str(payload.get("sender_device", "")).strip_edges() == "":
+		payload["sender_device"] = get_default_device_name()
 	_action_queue.append(payload)
 	if not _action_in_flight:
 		_dispatch_next_client_action()
+
+func client_fetch_project_tree(rel_dir: String = "") -> void:
+	if not client_active:
+		return
+	var req: HTTPRequest = HTTPRequest.new()
+	req.timeout = 10.0
+	add_child(req)
+	var clean_rel: String = rel_dir.strip_edges()
+	req.request_completed.connect(func(result: int, code: int, _hdrs: PackedStringArray, body: PackedByteArray):
+		req.queue_free()
+		if not client_active:
+			return
+		if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+			remote_project_tree_received.emit(clean_rel, [], "Ошибка загрузки дерева (HTTP %d)" % code)
+			return
+		var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+		if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+			var pd: Dictionary = parsed as Dictionary
+			var arr_v: Variant = pd.get("entries", [])
+			remote_project_tree_received.emit(clean_rel, arr_v as Array if arr_v is Array else [], "")
+		else:
+			var err_s: String = str((parsed as Dictionary).get("error", "Не удалось прочитать папку")) if parsed is Dictionary else "Некорректный ответ сервера"
+			remote_project_tree_received.emit(clean_rel, [], err_s)
+	)
+	var url: String = "http://%s:%d/api/project/tree?path=%s" % [client_host, client_port, clean_rel.uri_encode()]
+	var hdrs: PackedStringArray = PackedStringArray(["Authorization: Bearer " + client_token])
+	var err: Error = req.request(url, hdrs, HTTPClient.METHOD_GET)
+	if err != OK:
+		req.queue_free()
+		remote_project_tree_received.emit(clean_rel, [], "Ошибка запроса дерева")
+
+func client_fetch_project_image(rel_path: String) -> void:
+	if not client_active:
+		return
+	var req: HTTPRequest = HTTPRequest.new()
+	req.timeout = 18.0
+	add_child(req)
+	var clean_rel: String = rel_path.strip_edges()
+	req.request_completed.connect(func(result: int, code: int, _hdrs: PackedStringArray, body: PackedByteArray):
+		req.queue_free()
+		if not client_active:
+			return
+		if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+			remote_project_image_received.emit(clean_rel, {}, "Ошибка загрузки картинки (HTTP %d)" % code)
+			return
+		var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+		if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+			remote_project_image_received.emit(clean_rel, parsed as Dictionary, "")
+		else:
+			var err_s: String = str((parsed as Dictionary).get("error", "Не удалось загрузить изображение")) if parsed is Dictionary else "Некорректный ответ сервера"
+			remote_project_image_received.emit(clean_rel, {}, err_s)
+	)
+	var url: String = "http://%s:%d/api/project/image?path=%s" % [client_host, client_port, clean_rel.uri_encode()]
+	var hdrs: PackedStringArray = PackedStringArray(["Authorization: Bearer " + client_token])
+	var err: Error = req.request(url, hdrs, HTTPClient.METHOD_GET)
+	if err != OK:
+		req.queue_free()
+		remote_project_image_received.emit(clean_rel, {}, "Ошибка запроса изображения")
 
 func _dispatch_next_client_action() -> void:
 	if not client_active or _http_action == null or _action_in_flight or _action_queue.is_empty():
