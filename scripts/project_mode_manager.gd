@@ -28,11 +28,14 @@ const PROJECT_TOOLS: Array[String] = [
 	"project_generate_icon"
 ]
 
+const AGENT_MODES: Array[String] = ["auto", "plan", "build"]
+
 static var _contexts_root_override: String = ""
 
 var is_active: bool = false
 var was_active_on_exit: bool = false
 var html_preview_mode: bool = false
+var agent_mode: String = "auto"
 var active_project_dir: String = ""
 var last_project_dir: String = ""
 var contexts_root_dir: String = ""
@@ -322,6 +325,7 @@ func save_config() -> void:
 		"last_project_dir": last_project_dir,
 		"was_active": was_active_on_exit,
 		"html_preview_mode": html_preview_mode,
+		"agent_mode": agent_mode,
 		"recent_projects": recent_projects
 	}
 	var f: FileAccess = FileAccess.open(CONFIG_PATH, FileAccess.WRITE)
@@ -335,6 +339,7 @@ func load_config() -> void:
 	last_project_dir = ""
 	was_active_on_exit = false
 	html_preview_mode = false
+	agent_mode = "auto"
 	contexts_root_dir = ""
 	_contexts_root_override = ""
 	if FileAccess.file_exists(CONFIG_PATH):
@@ -349,6 +354,7 @@ func load_config() -> void:
 				last_project_dir = normalize_dir_path(str(pd.get("last_project_dir", "")))
 				was_active_on_exit = bool(pd.get("was_active", false))
 				html_preview_mode = bool(pd.get("html_preview_mode", false))
+				agent_mode = normalize_agent_mode(str(pd.get("agent_mode", "auto")))
 				var rec_v: Variant = pd.get("recent_projects", [])
 				if rec_v is Array:
 					for item in (rec_v as Array):
@@ -1085,9 +1091,28 @@ func build_project_system_prompt(compact: bool = false) -> String:
 	var lines: Array[String] = []
 	lines.append("=== РЕЖИМ «ВЕДЕНИЕ ПРОЕКТА» (АВТОНОМНЫЙ ФАЙЛОВЫЙ АГЕНТ) ===")
 	lines.append("Рабочая папка проекта: %s" % get_active_project_name())
+	if is_plan_mode():
+		lines.append("=== ЖЁСТКИЙ РЕЖИМ РАБОТЫ: PLAN (ТОЛЬКО ПЛАНИРОВАНИЕ И ОБСУЖДЕНИЕ) ===")
+		lines.append("ПОЛЬЗОВАТЕЛЬ ЯВНО ЗАФИКСИРОВАЛ РЕЖИМ PLAN:")
+		lines.append("- Разрешено ТОЛЬКО изучать проект (чтение, поиск, список файлов, git_status/git_diff/git_log, просмотр CI).")
+		lines.append("- Любое изменение файлов (project_write_file, project_edit_file, project_delete_file, project_generate_icon), а также коммиты/пуш/команды записи ТЕХНИЧЕСКИ ЗАБЛОКИРОВАНЫ.")
+		lines.append("- НЕ пытайся менять файлы. Проведи разведку по коду, выдай чёткий пошаговый план (затронутые файлы, архитектура, риски, проверка) и задай уточняющие вопросы, если нужно.")
+		lines.append("- В конце коротко напомни: чтобы начать реализацию, пользователь может переключиться на /build или /auto.")
+	elif is_build_mode():
+		lines.append("=== ЖЁСТКИЙ РЕЖИМ РАБОТЫ: BUILD (ПРЯМАЯ РЕАЛИЗАЦИЯ) ===")
+		lines.append("ПОЛЬЗОВАТЕЛЬ ЯВНО ЗАФИКСИРОВАЛ РЕЖИМ BUILD:")
+		lines.append("- НЕ останавливайся на обсуждение плана, если только нет критического блокера или нехватки доступов.")
+		lines.append("- Сразу переходи к делу: изучи нужные файлы → внеси точечные правки → проверь результат (тесты/импорты/diff/CI) → доведи задачу до конца.")
+	else:
+		lines.append("=== РЕЖИМ РАБОТЫ: AUTO (ПО КОНТЕКСТУ) ===")
+		lines.append("- Сам оценивай задачу по контексту: если запрос требует проектирования, содержит неоднозначности или затрагивает архитектуру — сначала кратко обсуди план и уточни детали; если задача понятна и конкретна — сразу реализуй её под ключ и проверь результат.")
 	lines.append("Правила безопасности и работы:")
-	lines.append("1. Все файловые операции выполняются АВТОНОМНО без подтверждения пользователя и СТРОГО внутри папки проекта (выход за пределы корневой папки технически заблокирован).")
-	lines.append("2. Выполняй задачу пользователя до конца самостоятельно: вызывай нужные инструменты подряд (изучение, чтение, правки, проверки), пока задача не будет полностью выполнена. Останавливайся и обращайся к пользователю ТОЛЬКО если задача завершена, требуются уточняющие вводные или возникла непреодолимая сложность.")
+	if is_plan_mode():
+		lines.append("1. Все файловые операции ограничены чтением СТРОГО внутри папки проекта.")
+		lines.append("2. Выполняй исследование проекта до конца самостоятельно (чтение, поиск, анализ), затем представь пользователю структурированный план и вопросы для согласования.")
+	else:
+		lines.append("1. Все файловые операции выполняются АВТОНОМНО без подтверждения пользователя и СТРОГО внутри папки проекта (выход за пределы корневой папки технически заблокирован).")
+		lines.append("2. Выполняй задачу пользователя до конца самостоятельно: вызывай нужные инструменты подряд (изучение, чтение, правки, проверки), пока задача не будет полностью выполнена. Останавливайся и обращайся к пользователю ТОЛЬКО если задача завершена, требуются уточняющие вводные или возникла непреодолимая сложность.")
 	lines.append("3. Для создания и изменения файлов проекта ВСЕГДА используй project_write_file или project_edit_file (единый механизм записи прямо в проект; блоки ```file:path``` в режиме проекта тоже сохраняются в папку проекта). Перед изменением существующего файла сначала прочитай его через project_read_file.")
 	lines.append("4. Кодировка файлов: параметр \"encoding\" поддерживает \"utf-8\", \"utf-8-bom\", \"utf-16-le\". Для PowerShell-скриптов (.ps1/.psm1/.psd1) автоматически применяется \"utf-8-bom\" (UTF-8 with BOM), если не указано иное; при редактировании существующий BOM сохраняется.")
 	lines.append("5. ВАЖНО — не путай AGENTS.md проекта с инструкциями внешних MCP-серверов (например Tasky и др.): инструкции MCP относятся ТОЛЬКО к вызовам этих MCP-серверов. Если пользователь просит проверить или сравнить AGENTS.md проекта со стандартным шаблоном программы — вызови инструмент project_get_standard_agents_template и сравнивай именно с ним.")
@@ -1184,8 +1209,57 @@ static func _arg_str(args: Dictionary, keys: Array[String], fallback: String = "
 				return str(v)
 	return fallback
 
+static func normalize_agent_mode(mode_str: String) -> String:
+	var m: String = mode_str.strip_edges().to_lower()
+	match m:
+		"plan", "план", "planning":
+			return "plan"
+		"build", "билд", "реализация", "код", "code", "exec":
+			return "build"
+		_:
+			return "auto"
+
+static func get_agent_mode_label(mode_str: String) -> String:
+	match normalize_agent_mode(mode_str):
+		"plan":
+			return "Plan (план)"
+		"build":
+			return "Build (реализация)"
+		_:
+			return "Auto"
+
+static func get_agent_mode_short_label(mode_str: String) -> String:
+	match normalize_agent_mode(mode_str):
+		"plan":
+			return "План"
+		"build":
+			return "Build"
+		_:
+			return "Auto"
+
+static func is_mutating_project_tool(t_name: String) -> bool:
+	var norm: String = normalize_project_tool_name(t_name)
+	return norm in ["project_write_file", "project_edit_file", "project_delete_file", "project_generate_icon"]
+
+func set_agent_mode(mode_str: String, save: bool = true) -> String:
+	agent_mode = normalize_agent_mode(mode_str)
+	if save:
+		save_config()
+	return agent_mode
+
+func is_plan_mode() -> bool:
+	return normalize_agent_mode(agent_mode) == "plan"
+
+func is_build_mode() -> bool:
+	return normalize_agent_mode(agent_mode) == "build"
+
 func execute_tool(tool_name: String, args: Dictionary) -> Dictionary:
 	var t_name: String = normalize_project_tool_name(tool_name)
+	if is_plan_mode() and is_mutating_project_tool(t_name):
+		return {
+			"ok": false,
+			"error": "🛑 Режим Plan (только планирование): инструмент '%s' заблокирован. Изменение файлов сейчас запрещено. Представьте план и уточняющие вопросы пользователю; чтобы выполнить правки, попросите переключиться на /build или /auto." % t_name
+		}
 	match t_name:
 		"project_list_files":
 			return _tool_list_files(args)
@@ -1324,7 +1398,27 @@ func _tool_edit_file(args: Dictionary) -> Dictionary:
 	var new_norm: String = new_text.replace("\r\n", "\n")
 	var idx: int = orig.find(old_norm)
 	if idx == -1:
-		return {"ok": false, "error": "Фрагмент old_text не найден в %s. Сначала прочитайте актуальное содержимое через project_read_file." % rel_p}
+		var hint_lines: Array[String] = []
+		var anchor_q: String = ""
+		for cand_ln in old_norm.split("\n"):
+			var t_ln: String = cand_ln.strip_edges()
+			if t_ln.length() >= 8:
+				anchor_q = t_ln.to_lower()
+				break
+		if anchor_q != "":
+			var f_lines: PackedStringArray = orig.split("\n")
+			var anchor_short: String = anchor_q.substr(0, mini(anchor_q.length(), 36))
+			for li in range(f_lines.size()):
+				if f_lines[li].strip_edges().to_lower().find(anchor_short) != -1:
+					var lo_i: int = maxi(0, li - 2)
+					var hi_i: int = mini(f_lines.size() - 1, li + 2)
+					var snip: Array[String] = []
+					for si in range(lo_i, hi_i + 1):
+						snip.append("%d: %s" % [si + 1, f_lines[si]])
+					hint_lines.append("Похожее место около строки %d:\n%s" % [li + 1, "\n".join(snip)])
+					break
+		var extra_hint: String = ("\n" + "\n".join(hint_lines)) if not hint_lines.is_empty() else ""
+		return {"ok": false, "error": ("Фрагмент old_text не найден в %s. Сверьте точные отступы/пробелы или прочитайте нужный диапазон через project_read_file.%s" % [rel_p, extra_hint])}
 	var updated: String = ""
 	var count_rep: int = 0
 	if replace_all:

@@ -252,6 +252,33 @@ const BUILTIN_COMMANDS: Array = [
 		"allow_while_generating": false,
 	},
 	{
+		"name": "auto",
+		"aliases": ["авто"],
+		"icon": "🧭",
+		"category": "Проект",
+		"description": "Режим агента Auto — по контексту сам выбирает: планировать или сразу реализовывать",
+		"takes_args": false,
+		"allow_while_generating": true,
+	},
+	{
+		"name": "plan",
+		"aliases": ["план"],
+		"icon": "📋",
+		"category": "Проект",
+		"description": "Жёсткий режим Plan — только анализ, обсуждение и план (запись файлов и git-мутации заблокированы)",
+		"takes_args": false,
+		"allow_while_generating": true,
+	},
+	{
+		"name": "build",
+		"aliases": ["билд", "реализация", "код"],
+		"icon": "🛠️",
+		"category": "Проект",
+		"description": "Жёсткий режим Build — прямая реализация задачи без лишних остановок на согласование плана",
+		"takes_args": false,
+		"allow_while_generating": true,
+	},
+	{
 		"name": "project_agents",
 		"aliases": ["agents_init", "agents_merge", "агент_инструкции"],
 		"icon": "📝",
@@ -758,7 +785,40 @@ func toggle_custom_command(cmd_id: String, enabled_val: bool) -> void:
 			commands_changed.emit()
 			return
 
+var remote_readonly: bool = false
+
+func export_remote_view() -> Array:
+	var out: Array = []
+	for cv in custom_commands:
+		if cv is Dictionary:
+			var c: Dictionary = cv as Dictionary
+			out.append({
+				"id": str(c.get("id", "")),
+				"name": str(c.get("name", "")),
+				"description": str(c.get("description", "")),
+				"enabled": bool(c.get("enabled", true)),
+				"agent_allowed": bool(c.get("agent_allowed", false)),
+				"run_on_startup": bool(c.get("run_on_startup", false)),
+				"script": ""
+			})
+	return out
+
+func backup_local_view() -> Array:
+	return custom_commands.duplicate(true)
+
+func apply_remote_view(arr: Array) -> void:
+	remote_readonly = true
+	custom_commands = arr.duplicate(true)
+	commands_changed.emit()
+
+func restore_local_view(backup: Array) -> void:
+	remote_readonly = false
+	custom_commands = backup.duplicate(true)
+	commands_changed.emit()
+
 func save_commands() -> void:
+	if remote_readonly:
+		return
 	var payload: Dictionary = {
 		"version": 2,
 		"commands": custom_commands,

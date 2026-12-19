@@ -42,6 +42,7 @@ const CODE_FONT_MIN: int = 9
 const CODE_FONT_MAX: int = 26
 static var code_font_size: int = 0 # 0 = Авто (основной шрифт - 2, т.е. на 1 пт меньше прежнего базового)
 static var code_word_wrap: bool = false
+static var remote_readonly: bool = false
 
 const _DARK_PALETTE := {
 	"bg_canvas": Color("#0D121A"),
@@ -97,6 +98,8 @@ static func load_prefs() -> void:
 	refresh_system_theme()
 
 static func save_prefs() -> void:
+	if remote_readonly:
+		return
 	var cfg: ConfigFile = ConfigFile.new()
 	cfg.set_value("theme", "mode", current_mode)
 	cfg.set_value("ui", "scale_landscape", snappedf(ui_scale_landscape, 0.01))
@@ -110,6 +113,56 @@ static func save_prefs() -> void:
 	cfg.set_value("ui", "code_font_size", code_font_size)
 	cfg.set_value("ui", "code_word_wrap", code_word_wrap)
 	cfg.save(PREFS_PATH)
+
+static func export_theme_env() -> Dictionary:
+	return {
+		"mode": current_mode,
+		"bg_pattern": bg_pattern,
+		"bg_random_seed": bg_random_seed,
+		"code_word_wrap": code_word_wrap
+	}
+
+static func apply_remote_theme_env(env: Dictionary) -> bool:
+	remote_readonly = true
+	var changed: bool = false
+	var prev_dark: bool = is_dark()
+	var nm: int = int(env.get("mode", current_mode))
+	if (nm == ThemeMode.SYSTEM or nm == ThemeMode.LIGHT or nm == ThemeMode.DARK) and nm != current_mode:
+		current_mode = nm
+		changed = true
+	var np: String = str(env.get("bg_pattern", bg_pattern))
+	if BG_PATTERNS.has(np) and np != bg_pattern:
+		bg_pattern = np
+		changed = true
+	var ns: int = int(env.get("bg_random_seed", bg_random_seed))
+	if ns != bg_random_seed:
+		bg_random_seed = ns
+		changed = true
+	var nw: bool = bool(env.get("code_word_wrap", code_word_wrap))
+	if nw != code_word_wrap:
+		code_word_wrap = nw
+		changed = true
+	refresh_system_theme()
+	if is_dark() != prev_dark:
+		changed = true
+	if changed:
+		_cached_theme = null
+	return changed
+
+static func restore_local_theme_env(backup: Dictionary) -> void:
+	remote_readonly = false
+	if backup.is_empty():
+		return
+	var bm: int = int(backup.get("mode", ThemeMode.SYSTEM))
+	if bm == ThemeMode.SYSTEM or bm == ThemeMode.LIGHT or bm == ThemeMode.DARK:
+		current_mode = bm
+	var bp: String = str(backup.get("bg_pattern", "hex"))
+	if BG_PATTERNS.has(bp):
+		bg_pattern = bp
+	bg_random_seed = int(backup.get("bg_random_seed", 1))
+	code_word_wrap = bool(backup.get("code_word_wrap", false))
+	refresh_system_theme()
+	_cached_theme = null
 
 static func get_code_font_size(base_font_size: int = -1) -> int:
 	if code_font_size >= CODE_FONT_MIN:

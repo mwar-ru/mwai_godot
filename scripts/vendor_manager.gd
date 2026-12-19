@@ -801,7 +801,95 @@ func get_recent_entries_for_enabled() -> Array[Dictionary]:
 			break
 	return res
 
+var remote_readonly: bool = false
+
+func export_remote_workspace_view() -> Dictionary:
+	var safe_v: Array = []
+	for v in vendors:
+		if not (v is Dictionary):
+			continue
+		var vd: Dictionary = v as Dictionary
+		var clean: Dictionary = {
+			"id": str(vd.get("id", "")),
+			"name": str(vd.get("name", "")),
+			"base_url": str(vd.get("base_url", "")),
+			"protocol": str(vd.get("protocol", "openai")),
+			"enabled": bool(vd.get("enabled", true)),
+			"models": (vd.get("models", []) as Array).duplicate(true) if vd.get("models", []) is Array else [],
+			"has_key": has_non_public_key(vd),
+			"auth_token": "__remote_host__" if has_non_public_key(vd) else ""
+		}
+		safe_v.append(clean)
+	return {
+		"vendors": safe_v,
+		"favorites": favorites.duplicate(true),
+		"recent_models": recent_models.duplicate(true),
+		"active_vendor_id": active_vendor_id,
+		"active_model": active_model,
+		"model_status": model_status.duplicate(true)
+	}
+
+func backup_local_workspace_view() -> Dictionary:
+	return {
+		"vendors": vendors.duplicate(true),
+		"favorites": favorites.duplicate(true),
+		"recent_models": recent_models.duplicate(true),
+		"active_vendor_id": active_vendor_id,
+		"active_model": active_model,
+		"model_status": model_status.duplicate(true)
+	}
+
+func apply_remote_workspace_view(data: Dictionary) -> void:
+	remote_readonly = true
+	vendors.clear()
+	var rv: Variant = data.get("vendors", [])
+	if rv is Array:
+		for item in (rv as Array):
+			if item is Dictionary:
+				vendors.append((item as Dictionary).duplicate(true))
+	favorites.clear()
+	var rf: Variant = data.get("favorites", [])
+	if rf is Array:
+		for item in (rf as Array):
+			if item is Dictionary:
+				favorites.append((item as Dictionary).duplicate(true))
+	recent_models.clear()
+	var rr: Variant = data.get("recent_models", [])
+	if rr is Array:
+		for item in (rr as Array):
+			if item is Dictionary:
+				recent_models.append((item as Dictionary).duplicate(true))
+	active_vendor_id = str(data.get("active_vendor_id", ""))
+	active_model = str(data.get("active_model", ""))
+	var rms: Variant = data.get("model_status", {})
+	if rms is Dictionary:
+		model_status = (rms as Dictionary).duplicate(true)
+
+func restore_local_workspace_view(backup: Dictionary) -> void:
+	remote_readonly = false
+	if backup.is_empty():
+		return
+	vendors.clear()
+	for item in (backup.get("vendors", []) as Array):
+		if item is Dictionary:
+			vendors.append((item as Dictionary).duplicate(true))
+	favorites.clear()
+	for item in (backup.get("favorites", []) as Array):
+		if item is Dictionary:
+			favorites.append((item as Dictionary).duplicate(true))
+	recent_models.clear()
+	for item in (backup.get("recent_models", []) as Array):
+		if item is Dictionary:
+			recent_models.append((item as Dictionary).duplicate(true))
+	active_vendor_id = str(backup.get("active_vendor_id", ""))
+	active_model = str(backup.get("active_model", ""))
+	var bms: Variant = backup.get("model_status", {})
+	if bms is Dictionary:
+		model_status = (bms as Dictionary).duplicate(true)
+
 func save_config() -> void:
+	if remote_readonly:
+		return
 	var data: Dictionary = {
 		"vendors": vendors,
 		"favorites": favorites,

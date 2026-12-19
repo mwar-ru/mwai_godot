@@ -25,6 +25,8 @@ var _remote_client_banner: PanelContainer = null
 var _remote_client_banner_lbl: Label = null
 var _remote_local_backup: Dictionary = {}
 var _remote_last_log_sig: String = ""
+var _remote_last_approval_sig: String = ""
+var _approval_active_info: Dictionary = {}
 var _pending_post_agent_action: String = ""
 var _user_preferred_fast_mode: bool = true
 const MODEL_EFFORT_PREFS_PATH: String = "user://model_reasoning_efforts.json"
@@ -535,6 +537,17 @@ func _finish_startup_async() -> void:
 	model_switcher.open_vendors_requested.connect(_on_open_vendors_pressed)
 	if model_switcher.has_signal("vendor_models_refreshed"):
 		model_switcher.vendor_models_refreshed.connect(_on_vendor_models_refreshed)
+	if model_switcher.has_signal("remote_refresh_vendor_requested"):
+		model_switcher.remote_refresh_vendor_requested.connect(func(vid: String):
+			if remote_manager != null and remote_manager.client_active:
+				remote_manager.client_send_action("refresh_vendor_models", {"vendor_id": vid})
+				show_toast("🔄 Запрошено обновление моделей на хосте...")
+		)
+	if model_switcher.has_signal("remote_favorite_toggled"):
+		model_switcher.remote_favorite_toggled.connect(func(vid: String, m_name: String):
+			if remote_manager != null and remote_manager.client_active:
+				remote_manager.client_send_action("toggle_favorite_model", {"vendor_id": vid, "model_name": m_name})
+		)
 	settings_drawer.settings_changed.connect(update_smartbar_ui)
 	settings_drawer.clear_requested.connect(_on_clear_mode_pressed)
 	settings_drawer.models_loaded.connect(_on_models_loaded)
@@ -576,6 +589,7 @@ func _finish_startup_async() -> void:
 	status_controls_popup.toggle_project_mode.connect(_on_toggle_project_mode_pressed)
 	status_controls_popup.select_project_requested.connect(_on_open_project_picker_pressed)
 	status_controls_popup.merge_project_agents_requested.connect(func(): _handle_project_agents_slash_command("merge"))
+	status_controls_popup.set_project_agent_mode.connect(_set_project_agent_mode)
 	status_controls_popup.toggle_mcp_global.connect(_on_toggle_mcp_global)
 	status_controls_popup.toggle_mcp_server.connect(_on_toggle_mcp_server)
 	status_controls_popup.export_session_requested.connect(func(): session_manager.export_session(story.current_mode, story.get_active_log(), quest, api))
@@ -2255,7 +2269,7 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 		story.chat_tokens += tot_out
 		var pc_atts_var: Variant = pc.get("attachments", [])
 		var pc_atts: Array = (pc_atts_var as Array).duplicate(true) if pc_atts_var is Array else []
-		var target_proj_dir: String = project_manager.active_project_dir if (project_manager != null and project_manager.is_active) else ""
+		var target_proj_dir: String = project_manager.active_project_dir if (project_manager != null and project_manager.is_active and not project_manager.is_plan_mode()) else ""
 		var ctx_files: Array = FileAttachmentManager.collect_context_files_from_log(story.chat_story_log, pc_atts)
 		var gen_res: Dictionary = FileAttachmentManager.extract_and_save_generated_files(narrative, target_proj_dir, ctx_files)
 		var final_nar_text: String = str(gen_res.get("cleaned_text", narrative))
@@ -2518,6 +2532,9 @@ func _on_models_loaded(count: int, err: String) -> void:
 		story.add_story_entry("", "[color=#f87171]❌ Ошибка моделей от %s:\n%s[/color]" % [api.base_url, err])
 
 func _on_clear_mode_pressed() -> void:
+	if remote_manager != null and remote_manager.client_active:
+		remote_manager.client_send_action("clear_chat")
+		return
 	active_pending_task.clear()
 	var kept_q: Array[Dictionary] = []
 	for q_it in request_queue:
@@ -4032,7 +4049,7 @@ func _count_context_stats() -> Dictionary:
 func _get_active_modes_short_summary() -> String:
 	var tags: PackedStringArray = PackedStringArray()
 	if project_manager != null and project_manager.is_active:
-		tags.append("Проект: " + project_manager.get_active_project_name())
+		tags.append("Проект: %s (%s)" % [project_manager.get_active_project_name(), ProjectModeManager.get_agent_mode_short_label(project_manager.agent_mode)])
 	if api != null:
 		tags.append("Быстро" if api.fast_mode else "Мысли")
 	if web_search_manager != null and web_search_manager.enabled:
@@ -4381,6 +4398,10 @@ func _on_toggle_think_index(idx: int) -> void:
 func _on_toggle_context_index(idx: int, is_user_msg: bool) -> void:
 	if story.current_mode != "chat":
 		return
+	if remote_manager != null and remote_manager.client_active:
+		var off_c: int = int(_remote_local_backup.get("remote_tail_offset", 0))
+		remote_manager.client_send_action("toggle_context_entry", {"index": off_c + idx, "is_user": is_user_msg})
+		return
 	var log_arr: Array = story.chat_story_log
 	if idx < 0 or idx >= log_arr.size() or not (log_arr[idx] is Dictionary):
 		return
@@ -4397,6 +4418,10 @@ func _on_toggle_context_index(idx: int, is_user_msg: bool) -> void:
 func _on_toggle_temp_context_index(idx: int, is_user_msg: bool) -> void:
 	if story.current_mode != "chat":
 		return
+	if remote_manager != null and remote_manager.client_active:
+		var off_t: int = int(_remote_local_backup.get("remote_tail_offset", 0))
+		remote_manager.client_send_action("toggle_temp_context_entry", {"index": off_t + idx, "is_user": is_user_msg})
+		return
 	var log_arr: Array = story.chat_story_log
 	if idx < 0 or idx >= log_arr.size() or not (log_arr[idx] is Dictionary):
 		return
@@ -4411,6 +4436,10 @@ func _on_toggle_temp_context_index(idx: int, is_user_msg: bool) -> void:
 
 func _on_delete_message_index(idx: int, is_user_msg: bool) -> void:
 	if story.current_mode != "chat":
+		return
+	if remote_manager != null and remote_manager.client_active:
+		var off_d: int = int(_remote_local_backup.get("remote_tail_offset", 0))
+		remote_manager.client_send_action("delete_message", {"index": off_d + idx, "is_user": is_user_msg})
 		return
 	if is_generating:
 		show_toast("Дождитесь завершения текущей генерации")
@@ -5026,6 +5055,12 @@ func _execute_slash_command(cmd: Dictionary, args_str: String = "") -> void:
 			_handle_project_slash_command(args_str)
 		"project_select":
 			_on_open_project_picker_pressed()
+		"auto":
+			_set_project_agent_mode("auto")
+		"plan":
+			_set_project_agent_mode("plan")
+		"build":
+			_set_project_agent_mode("build")
 		"project_agents":
 			_handle_project_agents_slash_command(args_str)
 		"clear_clipboard_cache":
@@ -5149,6 +5184,16 @@ func execute_builtin_command_for_agent(cmd_name: String, args_str: String = "") 
 	return {"is_error": true, "output": "Команда /%s не поддерживается для вызова агентом." % cmd_name}
 
 func _on_vendor_applied(vendor: Dictionary, model_name: String) -> void:
+	if remote_manager != null and remote_manager.client_active:
+		var r_vid: String = str(vendor.get("id", ""))
+		var r_m: String = model_name.strip_edges()
+		remote_manager.client_send_action("select_model", {"vendor_id": r_vid, "model_name": r_m})
+		if api != null:
+			api.model_name = r_m
+			api.base_url = str(vendor.get("base_url", api.base_url))
+		update_smartbar_ui()
+		show_toast("📡 Переключаю модель на хосте: %s" % r_m)
+		return
 	if settings_drawer != null:
 		settings_drawer.apply_vendor_selection(vendor, model_name)
 	_apply_model_reasoning_mode(true)
@@ -5981,6 +6026,7 @@ func _build_status_controls_state() -> Dictionary:
 		"clip_cache_bytes": int(clip_st.get("bytes", 0)),
 		"project_active": project_manager != null and project_manager.is_active,
 		"project_name": project_manager.get_active_project_name() if project_manager != null else "",
+		"project_agent_mode": project_manager.agent_mode if project_manager != null else "auto",
 		"mcp_global_enabled": mcp_manager.global_enabled if mcp_manager != null else true,
 		"mcp_servers": mcp_manager.get_servers_summary() if mcp_manager != null else [],
 		"has_last_sandbox_state": sandbox_manager != null and sandbox_manager.has_last_state(),
@@ -6250,6 +6296,9 @@ func _on_agent_max_steps_changed(new_limit: int) -> void:
 func _on_toggle_mcp_global() -> void:
 	if mcp_manager == null:
 		return
+	if remote_manager != null and remote_manager.client_active:
+		remote_manager.client_send_action("toggle_mcp_global")
+		return
 	mcp_manager.set_global_enabled(not mcp_manager.global_enabled)
 	_update_mcp_status_dot()
 	_sync_status_controls_popup_state()
@@ -6340,25 +6389,38 @@ func _style_remote_client_banner() -> void:
 		_remote_client_banner_lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-1, 13))
 		_remote_client_banner_lbl.add_theme_color_override("font_color", fg)
 
-func _build_remote_host_snapshot() -> Dictionary:
-	var tail_entries: Array = []
-	var total_entries: int = story.chat_story_log.size() if story != null else 0
-	var start_i: int = maxi(0, total_entries - 36)
-	if story != null:
-		for i in range(start_i, total_entries):
-			var ev: Variant = story.chat_story_log[i]
-			if ev is Dictionary:
-				tail_entries.append((ev as Dictionary).duplicate(true))
+func _build_remote_host_snapshot(query_params: Dictionary = {}) -> Dictionary:
 	var live_tr: Array = []
 	if mcp_agent != null and mcp_agent.has_method("peek_live_snapshot"):
 		var ps_v: Variant = mcp_agent.call("peek_live_snapshot")
 		if ps_v is Dictionary and (ps_v as Dictionary).get("traces", []) is Array:
 			live_tr = ((ps_v as Dictionary).get("traces", []) as Array).duplicate(true)
-	var q_brief: Array = []
-	for q_v in request_queue:
-		if q_v is Dictionary:
-			q_brief.append({"id": str((q_v as Dictionary).get("id", "")), "text": str((q_v as Dictionary).get("text", "")).substr(0, 120)})
-	var rev_s: String = "%d|%d|%d|%s|%s|%d|%d|%d" % [
+	var total_entries: int = story.chat_story_log.size() if story != null else 0
+	var theme_env: Dictionary = ThemeManager.export_theme_env()
+	var mcp_sig: String = "%d|%d" % [1 if (mcp_manager != null and mcp_manager.global_enabled) else 0, mcp_manager.servers.size() if mcp_manager != null else 0]
+	var v_sig: String = "%s|%s|%d|%d" % [
+		vendor_manager.active_vendor_id if vendor_manager != null else "",
+		vendor_manager.active_model if vendor_manager != null else "",
+		vendor_manager.vendors.size() if vendor_manager != null else 0,
+		vendor_manager.favorites.size() if vendor_manager != null else 0
+	]
+	if vendor_manager != null:
+		for vv in vendor_manager.vendors:
+			if vv is Dictionary:
+				var vm_arr: Variant = (vv as Dictionary).get("models", [])
+				v_sig += ",%s:%d:%d" % [str((vv as Dictionary).get("id", "")), (vm_arr as Array).size() if vm_arr is Array else 0, 1 if bool((vv as Dictionary).get("enabled", true)) else 0]
+	var ws_rev: String = ("%s|%s|%s|%d|%s|%s|%d" % [
+		v_sig,
+		mcp_sig,
+		str(theme_env.get("mode", 0)) + ":" + str(theme_env.get("bg_pattern", "")) + ":" + str(theme_env.get("bg_random_seed", 1)) + ":" + str(1 if bool(theme_env.get("code_word_wrap", false)) else 0),
+		1 if (web_search_manager != null and web_search_manager.enabled) else 0,
+		web_search_manager.search_provider if web_search_manager != null else "",
+		project_manager.get_active_project_name() if (project_manager != null and project_manager.is_active) else "",
+		slash_manager.custom_commands.size() if slash_manager != null else 0
+	]).sha256_text().substr(0, 16)
+	var has_approval: bool = _approval_banner != null and is_instance_valid(_approval_banner) and _approval_banner.visible and not _approval_active_info.is_empty()
+	var appr_sig: String = str(_approval_active_info.get("title", "")) + "|" + str(_approval_active_info.get("details", "")).substr(0, 64) if has_approval else ""
+	var rev_s: String = "%d|%d|%d|%s|%s|%d|%d|%d|%s|%s|%d|%d|%d|%d|%s" % [
 		total_entries,
 		1 if is_generating else 0,
 		_live_stream_text.length(),
@@ -6366,13 +6428,38 @@ func _build_remote_host_snapshot() -> Dictionary:
 		api.model_name if api != null else "",
 		story.chat_tokens if story != null else 0,
 		request_queue.size(),
-		live_tr.size()
+		live_tr.size(),
+		ws_rev,
+		appr_sig.sha256_text().substr(0, 8) if appr_sig != "" else "",
+		1 if (api != null and api.fast_mode) else 0,
+		1 if no_context_mode else 0,
+		1 if temp_context_mode else 0,
+		1 if (web_search_manager != null and web_search_manager.enabled) else 0,
+		project_manager.agent_mode if project_manager != null else "auto"
 	]
-	return {
+	if str(query_params.get("rev", "")) == rev_s and str(query_params.get("ws_rev", "")) == ws_rev:
+		return {"unchanged": true, "rev": rev_s, "ws_rev": ws_rev}
+	var tail_entries: Array = []
+	var start_i: int = maxi(0, total_entries - 36)
+	if story != null:
+		for i in range(start_i, total_entries):
+			var ev: Variant = story.chat_story_log[i]
+			if ev is Dictionary:
+				tail_entries.append((ev as Dictionary).duplicate(true))
+	var q_brief: Array = []
+	for q_v in request_queue:
+		if q_v is Dictionary:
+			q_brief.append({"id": str((q_v as Dictionary).get("id", "")), "text": str((q_v as Dictionary).get("text", "")).substr(0, 120)})
+	var ctx_lim: int = int(api.call("get_model_context_limit")) if (api != null and api.has_method("get_model_context_limit")) else 128000
+	var out: Dictionary = {
 		"rev": rev_s,
+		"ws_rev": ws_rev,
 		"mode": story.current_mode if story != null else "chat",
 		"model_name": api.model_name if api != null else "",
 		"base_url": api.base_url if api != null else "",
+		"provider": api.provider if api != null else "auto",
+		"reasoning_effort": api.reasoning_effort if api != null else "",
+		"context_limit": ctx_lim,
 		"is_generating": is_generating,
 		"live_status": _live_stream_status,
 		"live_text": _live_stream_clean_text if _live_stream_clean_text != "" else _live_stream_text,
@@ -6381,14 +6468,26 @@ func _build_remote_host_snapshot() -> Dictionary:
 		"chat_context_tokens": story.chat_context_tokens if story != null else 0,
 		"fast_mode": api.fast_mode if api != null else false,
 		"web_search": web_search_manager != null and web_search_manager.enabled,
+		"web_search_provider": web_search_manager.search_provider if web_search_manager != null else "auto",
 		"no_context": no_context_mode,
 		"temp_context": temp_context_mode,
 		"project_active": project_manager != null and project_manager.is_active,
 		"project_name": project_manager.get_active_project_name() if project_manager != null else "",
+		"project_agent_mode": project_manager.agent_mode if project_manager != null else "auto",
+		"pending_approval": _approval_active_info.duplicate(true) if has_approval else {},
 		"queue": q_brief,
 		"total_entries": total_entries,
+		"tail_offset": start_i,
 		"chat_log": tail_entries
 	}
+	if str(query_params.get("ws_rev", "")) != ws_rev:
+		out["workspace"] = {
+			"theme_env": theme_env,
+			"vendors": vendor_manager.export_remote_workspace_view() if vendor_manager != null else {},
+			"mcp": mcp_manager.export_remote_view() if mcp_manager != null else {},
+			"slash_commands": slash_manager.export_remote_view() if slash_manager != null else []
+		}
+	return out
 
 func _execute_remote_host_action(act: Dictionary) -> Dictionary:
 	var kind: String = str(act.get("action", "")).strip_edges()
@@ -6422,7 +6521,81 @@ func _execute_remote_host_action(act: Dictionary) -> Dictionary:
 		"clear_chat":
 			_on_clear_mode_pressed()
 			return {"ok": true}
+		"select_model":
+			if vendor_manager == null:
+				return {"ok": false, "error": "Менеджер моделей недоступен"}
+			var vid: String = str(act.get("vendor_id", "")).strip_edges()
+			var m_name: String = str(act.get("model_name", "")).strip_edges()
+			var v_d: Dictionary = vendor_manager.get_vendor_by_id(vid)
+			if v_d.is_empty():
+				return {"ok": false, "error": "Провайдер не найден на хосте"}
+			vendor_manager.set_active(vid, m_name)
+			_on_vendor_applied(v_d, m_name)
+			return {"ok": true, "toast": "🔌 Хост переключён на: %s" % m_name}
+		"toggle_favorite_model":
+			if vendor_manager == null:
+				return {"ok": false, "error": "Менеджер моделей недоступен"}
+			var f_vid: String = str(act.get("vendor_id", "")).strip_edges()
+			var f_m: String = str(act.get("model_name", "")).strip_edges()
+			vendor_manager.toggle_favorite(f_vid, f_m)
+			update_smartbar_ui()
+			return {"ok": true}
+		"refresh_vendor_models":
+			if vendor_manager == null:
+				return {"ok": false, "error": "Менеджер моделей недоступен"}
+			var rv_id: String = str(act.get("vendor_id", "")).strip_edges()
+			var rv_d: Dictionary = vendor_manager.get_vendor_by_id(rv_id)
+			if rv_d.is_empty():
+				return {"ok": false, "error": "Провайдер не найден на хосте"}
+			_refresh_single_vendor_models_on_host(rv_d)
+			return {"ok": true, "toast": "🔄 Обновляю модели на хосте..."}
+		"toggle_mcp_global":
+			_on_toggle_mcp_global()
+			return {"ok": true}
+		"set_project_agent_mode":
+			var rm_mode: String = str(act.get("mode", "auto"))
+			_set_project_agent_mode(rm_mode)
+			return {"ok": true}
+		"toggle_context_entry":
+			var c_idx: int = int(act.get("index", -1))
+			var c_u: bool = bool(act.get("is_user", false))
+			_on_toggle_context_index(c_idx, c_u)
+			return {"ok": true}
+		"toggle_temp_context_entry":
+			var t_idx: int = int(act.get("index", -1))
+			var t_u: bool = bool(act.get("is_user", false))
+			_on_toggle_temp_context_index(t_idx, t_u)
+			return {"ok": true}
+		"delete_message":
+			var d_idx: int = int(act.get("index", -1))
+			var d_u: bool = bool(act.get("is_user", false))
+			_on_delete_message_index(d_idx, d_u)
+			return {"ok": true}
+		"approval_response":
+			var appr: bool = bool(act.get("approved", false))
+			if _approval_callback.is_valid():
+				_finish_agent_approval_prompt(appr)
+				return {"ok": true, "toast": "✅ Подтверждено на хосте" if appr else "❌ Отклонено на хосте"}
+			return {"ok": false, "error": "На хосте нет активного запроса подтверждения"}
 	return {"ok": false, "error": "Неизвестная команда: " + kind}
+
+func _refresh_single_vendor_models_on_host(v_dict: Dictionary) -> void:
+	if vendor_manager == null or v_dict.is_empty():
+		return
+	var vid: String = str(v_dict.get("id", ""))
+	var v_url: String = str(v_dict.get("base_url", ""))
+	var temp_api: ApiClient = ApiClient.new()
+	temp_api.base_url = v_url
+	temp_api.provider = str(v_dict.get("protocol", "auto"))
+	temp_api.auth_token = str(v_dict.get("auth_token", ""))
+	temp_api.clear_provider_caches(v_url)
+	var res: Dictionary = await temp_api.fetch_models(get_tree())
+	if api != null:
+		api.reload_caches()
+	if res.has("models") and res["models"] is Array and (res["models"] as Array).size() > 0:
+		vendor_manager.set_vendor_models(vid, res["models"] as Array)
+		_on_vendor_models_refreshed(vid, v_url)
+		show_toast("🔄 Модели обновлены (по запросу клиента): %s" % str(v_dict.get("name", vid)))
 
 func _on_remote_client_connected(info: Dictionary) -> void:
 	if _remote_local_backup.is_empty() and story != null:
@@ -6430,9 +6603,26 @@ func _on_remote_client_connected(info: Dictionary) -> void:
 			"chat_log": story.chat_story_log.duplicate(true),
 			"chat_tokens": story.chat_tokens,
 			"chat_context_tokens": story.chat_context_tokens,
-			"mode": story.current_mode
+			"mode": story.current_mode,
+			"no_context": no_context_mode,
+			"temp_context": temp_context_mode,
+			"web_search": web_search_manager != null and web_search_manager.enabled,
+			"theme_env": ThemeManager.export_theme_env(),
+			"vendors": vendor_manager.backup_local_workspace_view() if vendor_manager != null else {},
+			"mcp": mcp_manager.backup_local_view() if mcp_manager != null else {},
+			"slash": slash_manager.backup_local_view() if slash_manager != null else [],
+			"api_model": api.model_name if api != null else "",
+			"api_url": api.base_url if api != null else "",
+			"api_provider": api.provider if api != null else "auto",
+			"api_fast": api.fast_mode if api != null else true,
+			"api_effort": api.reasoning_effort if api != null else "",
+			"project_agent_mode": project_manager.agent_mode if project_manager != null else "auto",
+			"remote_tail_offset": 0
 		}
+	if model_switcher != null:
+		model_switcher.remote_mode_active = true
 	_remote_last_log_sig = ""
+	_remote_last_approval_sig = ""
 	if story != null and story.current_mode != "chat":
 		set_mode("chat")
 	if _remote_client_banner != null:
@@ -6442,31 +6632,91 @@ func _on_remote_client_connected(info: Dictionary) -> void:
 		var pt: int = int(info.get("port", RemoteHostManager.DEFAULT_PORT))
 		_remote_client_banner_lbl.text = "🌐 Подключено к: %s (%s:%d)" % [nm, hs, pt]
 		_remote_client_banner.visible = true
-	show_toast("🌐 Подключено к «%s» (локальная сессия сохранена)" % str(info.get("name", "")))
+	show_toast("🌐 Подключено к «%s» (окружение хоста загружается, локальное сохранено)" % str(info.get("name", "")))
 
 func _on_remote_client_disconnected(reason: String) -> void:
 	if _remote_client_banner != null:
 		_remote_client_banner.visible = false
+	if model_switcher != null:
+		model_switcher.remote_mode_active = false
+	hide_agent_approval_prompt()
 	clear_live_stream()
 	set_ui_locked(false)
 	if not _remote_local_backup.is_empty() and story != null:
+		ThemeManager.restore_local_theme_env(_remote_local_backup.get("theme_env", {}) as Dictionary)
+		if vendor_manager != null:
+			vendor_manager.restore_local_workspace_view(_remote_local_backup.get("vendors", {}) as Dictionary)
+		if mcp_manager != null:
+			mcp_manager.restore_local_view(_remote_local_backup.get("mcp", {}) as Dictionary)
+		if slash_manager != null:
+			slash_manager.restore_local_view(_remote_local_backup.get("slash", []) as Array)
+		if api != null:
+			api.model_name = str(_remote_local_backup.get("api_model", api.model_name))
+			api.base_url = str(_remote_local_backup.get("api_url", api.base_url))
+			api.provider = str(_remote_local_backup.get("api_provider", api.provider))
+			api.fast_mode = bool(_remote_local_backup.get("api_fast", api.fast_mode))
+			api.reasoning_effort = str(_remote_local_backup.get("api_effort", api.reasoning_effort))
+		if web_search_manager != null:
+			web_search_manager.enabled = bool(_remote_local_backup.get("web_search", false))
+		if project_manager != null and _remote_local_backup.has("project_agent_mode"):
+			project_manager.set_agent_mode(str(_remote_local_backup.get("project_agent_mode", "auto")), false)
+		no_context_mode = bool(_remote_local_backup.get("no_context", false))
+		temp_context_mode = bool(_remote_local_backup.get("temp_context", false))
 		story.chat_story_log = (_remote_local_backup.get("chat_log", []) as Array).duplicate(true)
 		story.chat_tokens = int(_remote_local_backup.get("chat_tokens", 0))
 		story.chat_context_tokens = int(_remote_local_backup.get("chat_context_tokens", 0))
 		var prev_m: String = str(_remote_local_backup.get("mode", "chat"))
 		_remote_local_backup.clear()
+		_apply_theme_to_ui()
 		if story.current_mode != prev_m:
 			set_mode(prev_m)
 		else:
 			rebuild_narrative()
+		if model_switcher != null and model_switcher.is_open:
+			model_switcher.refresh_list()
+		if settings_drawer != null:
+			settings_drawer.mark_dirty()
 		update_smartbar_ui()
 	_remote_last_log_sig = ""
+	_remote_last_approval_sig = ""
 	if reason != "":
 		show_toast("🔌 " + reason)
 
 func _on_remote_client_state_received(snap: Dictionary) -> void:
 	if story == null or remote_manager == null or not remote_manager.client_active:
 		return
+	var ws_v: Variant = snap.get("workspace", null)
+	if ws_v is Dictionary:
+		var ws: Dictionary = ws_v as Dictionary
+		if ws.has("theme_env") and ws["theme_env"] is Dictionary:
+			if ThemeManager.apply_remote_theme_env(ws["theme_env"] as Dictionary):
+				_apply_theme_to_ui()
+		if ws.has("vendors") and ws["vendors"] is Dictionary and vendor_manager != null:
+			vendor_manager.apply_remote_workspace_view(ws["vendors"] as Dictionary)
+			if model_switcher != null and model_switcher.is_open:
+				model_switcher.refresh_list()
+		if ws.has("mcp") and ws["mcp"] is Dictionary and mcp_manager != null:
+			mcp_manager.apply_remote_view(ws["mcp"] as Dictionary)
+			_update_mcp_status_dot()
+		if ws.has("slash_commands") and ws["slash_commands"] is Array and slash_manager != null:
+			slash_manager.apply_remote_view(ws["slash_commands"] as Array)
+		if settings_drawer != null:
+			settings_drawer.mark_dirty()
+	if api != null:
+		api.model_name = str(snap.get("model_name", api.model_name))
+		api.base_url = str(snap.get("base_url", api.base_url))
+		api.provider = str(snap.get("provider", api.provider))
+		api.fast_mode = bool(snap.get("fast_mode", api.fast_mode))
+		api.reasoning_effort = str(snap.get("reasoning_effort", api.reasoning_effort))
+		var r_ctx_lim: int = int(snap.get("context_limit", 0))
+		if r_ctx_lim > 0 and api.has_method("record_model_context_limit"):
+			api.record_model_context_limit(api.base_url, api.model_name, r_ctx_lim, false)
+	if web_search_manager != null:
+		web_search_manager.enabled = bool(snap.get("web_search", web_search_manager.enabled))
+		web_search_manager.search_provider = str(snap.get("web_search_provider", web_search_manager.search_provider))
+	if project_manager != null and snap.has("project_agent_mode"):
+		project_manager.set_agent_mode(str(snap.get("project_agent_mode", "auto")), false)
+	_remote_local_backup["remote_tail_offset"] = int(snap.get("tail_offset", 0))
 	var r_log_v: Variant = snap.get("chat_log", [])
 	var r_log: Array = r_log_v as Array if r_log_v is Array else []
 	var r_tot: int = int(snap.get("total_entries", r_log.size()))
@@ -6497,6 +6747,16 @@ func _on_remote_client_state_received(snap: Dictionary) -> void:
 		if ui.has("live_stream_body"):
 			clear_live_stream()
 		set_ui_locked(false)
+	var pa_v: Variant = snap.get("pending_approval", {})
+	var pa: Dictionary = pa_v as Dictionary if pa_v is Dictionary else {}
+	if not pa.is_empty():
+		var pa_sig: String = str(pa.get("title", "")) + "|" + str(pa.get("details", "")).substr(0, 64)
+		if pa_sig != _remote_last_approval_sig:
+			_remote_last_approval_sig = pa_sig
+			show_agent_approval_prompt(pa, Callable())
+	elif _remote_last_approval_sig != "":
+		_remote_last_approval_sig = ""
+		hide_agent_approval_prompt()
 	if _remote_client_banner_lbl != null:
 		var r_mdl: String = str(snap.get("model_name", ""))
 		var r_prj: String = str(snap.get("project_name", "")) if bool(snap.get("project_active", false)) else ""
@@ -6909,6 +7169,7 @@ func show_agent_approval_prompt(info: Dictionary, cb: Callable) -> void:
 		return
 	_approval_callback = cb
 	_approval_severity = str(info.get("severity", "warn"))
+	_approval_active_info = info.duplicate(true)
 	var title_s: String = str(info.get("title", "🔒 Требуется подтверждение действия"))
 	var det_s: String = str(info.get("details", ""))
 	var allow_s: String = str(info.get("allow_label", "✅ Разрешить и выполнить"))
@@ -6928,6 +7189,7 @@ func show_agent_approval_prompt(info: Dictionary, cb: Callable) -> void:
 func hide_agent_approval_prompt() -> void:
 	_approval_callback = Callable()
 	_approval_severity = "warn"
+	_approval_active_info.clear()
 	if _approval_banner != null and is_instance_valid(_approval_banner):
 		_approval_banner.visible = false
 
@@ -6935,8 +7197,13 @@ func _finish_agent_approval_prompt(approved: bool) -> void:
 	var cb: Callable = _approval_callback
 	_approval_callback = Callable()
 	_approval_severity = "warn"
+	_approval_active_info.clear()
 	if _approval_banner != null and is_instance_valid(_approval_banner):
 		_approval_banner.visible = false
+	if remote_manager != null and remote_manager.client_active and not cb.is_valid():
+		remote_manager.client_send_action("approval_response", {"approved": approved})
+		_remote_last_approval_sig = ""
+		return
 	if cb.is_valid():
 		cb.call(approved)
 
@@ -7299,8 +7566,8 @@ func _update_project_banner() -> void:
 	var p_dir: String = project_manager.active_project_dir
 	if _project_banner_title_btn != null:
 		var arr_s: String = "▼" if _project_tree_expanded else "▶"
-		_project_banner_title_btn.text = "%s Проект: %s" % [arr_s, p_name]
-		_project_banner_title_btn.tooltip_text = "Рабочая папка: " + p_dir + "\nНажмите, чтобы раскрыть или скрыть дерево файлов проекта."
+		_project_banner_title_btn.text = "%s Проект: %s · %s" % [arr_s, p_name, ProjectModeManager.get_agent_mode_short_label(project_manager.agent_mode)]
+		_project_banner_title_btn.tooltip_text = "Рабочая папка: " + p_dir + "\nРежим агента: " + ProjectModeManager.get_agent_mode_label(project_manager.agent_mode) + "\nНажмите, чтобы раскрыть или скрыть дерево файлов проекта."
 	if _project_tree_wrap != null:
 		_project_tree_wrap.visible = _project_tree_expanded
 	_refresh_project_agents_banner_state()
@@ -7636,6 +7903,27 @@ func _handle_project_agents_slash_command(args_str: String) -> void:
 		set_mode("chat")
 	var merge_prompt: String = project_manager.build_agents_merge_user_prompt()
 	_launch_chat_request(merge_prompt, false, false, "", [])
+
+func _set_project_agent_mode(mode_name: String) -> void:
+	var norm: String = ProjectModeManager.normalize_agent_mode(mode_name)
+	if remote_manager != null and remote_manager.client_active:
+		remote_manager.client_send_action("set_project_agent_mode", {"mode": norm})
+		return
+	if project_manager == null:
+		show_toast("Менеджер проектов недоступен")
+		return
+	project_manager.set_agent_mode(norm, true)
+	_refresh_idle_status()
+	_update_project_banner()
+	var lbl_m: String = ProjectModeManager.get_agent_mode_label(norm)
+	var ico_m: String = "📋" if norm == "plan" else ("🛠️" if norm == "build" else "🧭")
+	var tail_m: String = "" if project_manager.is_active else " (применится в режиме проекта)"
+	if norm == "plan":
+		show_toast("%s Режим проекта: %s — запись файлов заблокирована%s" % [ico_m, lbl_m, tail_m])
+	elif norm == "build":
+		show_toast("%s Режим проекта: %s — прямая реализация%s" % [ico_m, lbl_m, tail_m])
+	else:
+		show_toast("%s Режим проекта: %s — выбор по контексту%s" % [ico_m, lbl_m, tail_m])
 
 func _handle_project_slash_command(args_str: String) -> void:
 	if is_generating:

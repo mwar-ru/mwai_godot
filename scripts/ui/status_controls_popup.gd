@@ -14,6 +14,7 @@ signal clear_clipboard_cache_requested
 signal toggle_project_mode
 signal select_project_requested
 signal merge_project_agents_requested
+signal set_project_agent_mode(mode_name: String)
 signal toggle_mcp_global
 signal toggle_mcp_server(server_id: String)
 signal export_session_requested
@@ -41,9 +42,14 @@ var _btn_compress: Button = null
 var _btn_find: Button = null
 var _btn_attach: Button = null
 var _btn_clip_cache: Button = null
+var _project_section_hdr: Label = null
 var _btn_project_mode: Button = null
 var _btn_project_select: Button = null
 var _btn_project_merge_agents: Button = null
+var _proj_agent_mode_row: HBoxContainer = null
+var _btn_proj_mode_auto: Button = null
+var _btn_proj_mode_plan: Button = null
+var _btn_proj_mode_build: Button = null
 var _mcp_section_hdr: Label = null
 var _btn_mcp_global: Button = null
 var _mcp_servers_grid: GridContainer = null
@@ -148,7 +154,7 @@ func _build_ui() -> void:
 	_vbox.add_child(_btn_clip_cache)
 
 	# Секция 4: Ведение проекта
-	_add_section_header("ВЕДЕНИЕ ПРОЕКТА")
+	_project_section_hdr = _add_section_header("ВЕДЕНИЕ ПРОЕКТА")
 	var g4: GridContainer = _make_grid()
 	_btn_project_mode = _make_item_btn("Ведение проекта: Выкл", func():
 		close()
@@ -161,6 +167,30 @@ func _build_ui() -> void:
 	g4.add_child(_btn_project_mode)
 	g4.add_child(_btn_project_select)
 	_vbox.add_child(g4)
+
+	_proj_agent_mode_row = HBoxContainer.new()
+	_proj_agent_mode_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_proj_agent_mode_row.add_theme_constant_override("separation", 6)
+	_btn_proj_mode_auto = _make_item_btn("Auto", func():
+		set_project_agent_mode.emit("auto")
+	)
+	_btn_proj_mode_plan = _make_item_btn("Plan", func():
+		set_project_agent_mode.emit("plan")
+	)
+	_btn_proj_mode_build = _make_item_btn("Build", func():
+		set_project_agent_mode.emit("build")
+	)
+	_btn_proj_mode_auto.tooltip_text = "Auto (/auto): агент сам решает по контексту — обсуждать план или сразу реализовывать"
+	_btn_proj_mode_plan.tooltip_text = "Plan (/plan): жёстко только планирование и обсуждение — запись файлов и git-мутации заблокированы"
+	_btn_proj_mode_build.tooltip_text = "Build (/build): жёстко прямая реализация задачи без пауз на согласование плана"
+	_btn_proj_mode_auto.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_btn_proj_mode_plan.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_btn_proj_mode_build.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_proj_agent_mode_row.add_child(_btn_proj_mode_auto)
+	_proj_agent_mode_row.add_child(_btn_proj_mode_plan)
+	_proj_agent_mode_row.add_child(_btn_proj_mode_build)
+	_proj_agent_mode_row.visible = false
+	_vbox.add_child(_proj_agent_mode_row)
 
 	_btn_project_merge_agents = _make_item_btn("Слить AGENTS.md со стандартным", func():
 		close()
@@ -257,7 +287,7 @@ func apply_theme() -> void:
 		lbl.add_theme_font_size_override("font_size", hdr_fs)
 		lbl.add_theme_color_override("font_color", pal["text_muted"])
 
-	for b in [_btn_fast, _btn_web, _btn_ctx, _btn_tmp, _btn_bulk_main, _btn_bulk_tmp, _btn_compress, _btn_find, _btn_attach, _btn_clip_cache, _btn_project_mode, _btn_project_select, _btn_project_merge_agents, _btn_mcp_global, _btn_sess_export, _btn_sess_import, _btn_sess_clear, _btn_sess_sandbox]:
+	for b in [_btn_fast, _btn_web, _btn_ctx, _btn_tmp, _btn_bulk_main, _btn_bulk_tmp, _btn_compress, _btn_find, _btn_attach, _btn_clip_cache, _btn_project_mode, _btn_project_select, _btn_proj_mode_auto, _btn_proj_mode_plan, _btn_proj_mode_build, _btn_project_merge_agents, _btn_mcp_global, _btn_sess_export, _btn_sess_import, _btn_sess_clear, _btn_sess_sandbox]:
 		if b != null:
 			b.add_theme_font_size_override("font_size", btn_fs)
 	_style_neutral_btn(_btn_compress, "compress")
@@ -394,6 +424,38 @@ func sync_state(state: Dictionary) -> void:
 
 	var proj_active: bool = bool(state.get("project_active", false))
 	var proj_name: String = str(state.get("project_name", ""))
+	var proj_agent_mode: String = str(state.get("project_agent_mode", "auto")).strip_edges().to_lower()
+	if not (proj_agent_mode in ["auto", "plan", "build"]):
+		proj_agent_mode = "auto"
+	var proj_mode_lbl: String = "Auto"
+	if proj_agent_mode == "plan":
+		proj_mode_lbl = "Plan (план)"
+	elif proj_agent_mode == "build":
+		proj_mode_lbl = "Build (реализация)"
+	var amber_c: Color = Color("#f59e0b") if dark else Color("#b45309")
+	if _project_section_hdr != null:
+		_project_section_hdr.text = ("ВЕДЕНИЕ ПРОЕКТА · РЕЖИМ: %s" % proj_mode_lbl.to_upper()) if proj_active else "ВЕДЕНИЕ ПРОЕКТА"
+		if proj_active:
+			_project_section_hdr.add_theme_color_override("font_color", amber_c if proj_agent_mode == "plan" else (green_c if proj_agent_mode == "build" else accent))
+		else:
+			_project_section_hdr.add_theme_color_override("font_color", pal["text_muted"])
+	if _proj_agent_mode_row != null:
+		_proj_agent_mode_row.visible = proj_active
+	if _btn_proj_mode_auto != null:
+		var is_a: bool = proj_agent_mode == "auto"
+		_btn_proj_mode_auto.disabled = is_gen
+		_btn_proj_mode_auto.text = ("✓ Auto" if is_a else "Auto")
+		_style_colored_btn(_btn_proj_mode_auto, "star", accent, is_a)
+	if _btn_proj_mode_plan != null:
+		var is_p: bool = proj_agent_mode == "plan"
+		_btn_proj_mode_plan.disabled = is_gen
+		_btn_proj_mode_plan.text = ("✓ Plan" if is_p else "Plan")
+		_style_colored_btn(_btn_proj_mode_plan, "file_text", amber_c, is_p)
+	if _btn_proj_mode_build != null:
+		var is_b: bool = proj_agent_mode == "build"
+		_btn_proj_mode_build.disabled = is_gen
+		_btn_proj_mode_build.text = ("✓ Build" if is_b else "Build")
+		_style_colored_btn(_btn_proj_mode_build, "wrench", green_c, is_b)
 	if _btn_project_mode != null:
 		_btn_project_mode.disabled = is_gen
 		_btn_project_mode.text = ("Проект: %s (Выйти)" % proj_name) if proj_active else "Ведение проекта (/project)"

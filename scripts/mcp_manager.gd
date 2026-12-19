@@ -37,7 +37,54 @@ func load_servers() -> void:
 				if item_var is Dictionary:
 					servers.append(_normalize_server(item_var as Dictionary))
 
+var remote_readonly: bool = false
+
+func export_remote_view() -> Dictionary:
+	var safe_s: Array = []
+	for s in servers:
+		var tools_arr: Array = s.get("tools", []) if s.get("tools", []) is Array else []
+		var t_brief: Array = []
+		for tv in tools_arr:
+			if tv is Dictionary:
+				t_brief.append({"name": str((tv as Dictionary).get("name", "")), "description": str((tv as Dictionary).get("description", "")).substr(0, 120)})
+		safe_s.append({
+			"id": str(s.get("id", "")),
+			"name": str(s.get("name", "")),
+			"url": str(s.get("url", "")),
+			"enabled": bool(s.get("enabled", true)),
+			"tools": t_brief,
+			"last_status": str(s.get("last_status", ""))
+		})
+	return {"global_enabled": global_enabled, "servers": safe_s}
+
+func backup_local_view() -> Dictionary:
+	return {"global_enabled": global_enabled, "servers": servers.duplicate(true)}
+
+func apply_remote_view(data: Dictionary) -> void:
+	remote_readonly = true
+	global_enabled = bool(data.get("global_enabled", true))
+	servers.clear()
+	var rv: Variant = data.get("servers", [])
+	if rv is Array:
+		for sv in (rv as Array):
+			if sv is Dictionary:
+				servers.append(_normalize_server(sv as Dictionary))
+
+func restore_local_view(backup: Dictionary) -> void:
+	remote_readonly = false
+	if backup.is_empty():
+		return
+	global_enabled = bool(backup.get("global_enabled", true))
+	servers.clear()
+	var bv: Variant = backup.get("servers", [])
+	if bv is Array:
+		for sv in (bv as Array):
+			if sv is Dictionary:
+				servers.append((sv as Dictionary).duplicate(true))
+
 func save_servers() -> void:
+	if remote_readonly:
+		return
 	var f: FileAccess = FileAccess.open(CONFIG_PATH, FileAccess.WRITE)
 	if f == null:
 		return

@@ -2,6 +2,21 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.8.5]
+### Added & Improved
+- **Hard `Auto` / `Plan` / `Build` Mode Switcher in Project Mode** (`scripts/project_mode_manager.gd`, `scripts/mcp_agent_controller.gd`, `scripts/slash_command_manager.gd`, `scripts/ui/status_controls_popup.gd`, `scripts/main.gd`):
+  - Added persisted `agent_mode` (`auto` | `plan` | `build`) in `user://project_mode.json` with tailored system prompt directives and remote host/client mirroring (including `rev_s` delta invalidation and disconnect restore).
+  - Hard-blocked mutating project file tools, icon generation, mutating git/shell tools, and `file:path` auto-saving when `Plan` mode is active, while skipping `HALLUCINATION_GUARD` / `SELF_CHECK_GUARD` nudges during planning.
+  - Added `/auto`, `/plan`, `/build` slash commands (with Russian aliases) and a 3-button mode selector plus live active-mode status header in `StatusControlsPopup` and the Project Banner.
+- **Full Remote Workspace Mirroring (App-to-App LAN / Tailscale)** (`scripts/remote_host_manager.gd`, `scripts/theme_manager.gd`, `scripts/vendor_manager.gd`, `scripts/mcp_manager.gd`, `scripts/slash_command_manager.gd`, `scripts/ui/model_switcher_popup.gd`, `scripts/main.gd`):
+  - Mirrored full host environment to connected clients without borrowing client layout/scale/fonts: providers & model lists (API keys stripped/masked on host), active model & reasoning settings, favorites, host-side vendor model refresh, MCP servers & global toggle, custom slash commands metadata, web search state, project status, and theme/bg-pattern/word-wrap preferences (preserving client OS detection when host theme mode is `SYSTEM`).
+  - Mirrored active agent approval prompts from host to client so Allow/Decline actions resolve directly on the host.
+  - Added `remote_readonly` guards and complete local backup/restore on disconnect across `ThemeManager`, `VendorManager`, `McpManager`, and `SlashCommandManager`.
+  - Upgraded `RemoteHostManager` with non-blocking chunked TCP response writes, `rev`/`ws_rev` delta polling (`unchanged: true` fast path), and FIFO queued action delivery.
+- **Autonomous Agent Reliability & Verification Upgrades** (`scripts/mcp_agent_controller.gd`, `scripts/project_mode_manager.gd`):
+  - Added fuzzy anchor line-number & context snippet hints when `project_edit_file` fails to match `old_text`.
+  - Added repeated identical tool-call loop breaker (`[LOOP_BREAKER]`), modified-file tracking preserved alongside the original task goal in compaction digests, and a one-shot post-edit verification nudge (`[SELF_CHECK_GUARD]`) before final completion.
+
 ## [0.8.4]
 ### Added
 - **App-to-App LAN & Tailscale Remote Host / Client Mode** (`scripts/remote_host_manager.gd`, `scripts/ui/remote_connect_modal.gd`, `scripts/main.gd`, `scripts/settings_drawer.gd`, `scripts/slash_command_manager.gd`):

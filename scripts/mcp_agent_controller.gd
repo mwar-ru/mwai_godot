@@ -58,6 +58,10 @@ var _acc_gen_tokens: int = 0
 var _last_step_tok_per_sec: float = 0.0
 var _acc_steps: int = 0
 var _hallucination_nudges: int = 0
+var _self_check_nudges: int = 0
+var _modified_files: Array[String] = []
+var _verified_after_edit: bool = false
+var _recent_call_sigs: Dictionary = {}
 var _step_cards_emitted: int = 0
 var _user_bubble_committed: bool = false
 var _cur_step_thinking: String = ""
@@ -242,6 +246,10 @@ func clear_paused_state() -> void:
 	_overflow_retries = 0
 	_intent_nudges = 0
 	_truncated_call_retries = 0
+	_self_check_nudges = 0
+	_modified_files.clear()
+	_verified_after_edit = false
+	_recent_call_sigs.clear()
 	_last_step_prompt_tokens = 0
 	_pending_continue_user_note = ""
 	_messages.clear()
@@ -598,6 +606,10 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 	_overflow_retries = 0
 	_intent_nudges = 0
 	_truncated_call_retries = 0
+	_self_check_nudges = 0
+	_modified_files.clear()
+	_verified_after_edit = false
+	_recent_call_sigs.clear()
 	_last_step_prompt_tokens = 0
 	_pending_continue_user_note = ""
 	_compact_agent_messages_if_needed()
@@ -765,13 +777,49 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				"expanded": false
 			})
 			_sync_live_traces()
-			if p_ok and ProjectModeManager.normalize_project_tool_name(tool_name) in ["project_write_file", "project_edit_file", "project_delete_file", "project_generate_icon"] and host != null and host.has_method("_refresh_project_tree_if_open"):
-				host.call("_refresh_project_tree_if_open")
-			results_blocks.append(str(p_fmt.get("agent_text", "")))
+			var norm_p_tool: String = ProjectModeManager.normalize_project_tool_name(tool_name)
+			if p_ok and norm_p_tool in ["project_write_file", "project_edit_file", "project_delete_file", "project_generate_icon"]:
+				var mf_path: String = p_rel_path if p_rel_path != "" else p_target
+				if mf_path != "" and not _modified_files.has(mf_path):
+					_modified_files.append(mf_path)
+				if norm_p_tool != "project_delete_file":
+					_verified_after_edit = false
+				if host != null and host.has_method("_refresh_project_tree_if_open"):
+					host.call("_refresh_project_tree_if_open")
+			elif p_ok and norm_p_tool == "project_read_file" and not _modified_files.is_empty():
+				for mf in _modified_files:
+					if p_target.ends_with(mf) or mf.ends_with(p_target):
+						_verified_after_edit = true
+						break
+			var call_sig_p: String = "project|%s|%s" % [norm_p_tool, JSON.stringify(args_dict)]
+			var rep_p: int = int(_recent_call_sigs.get(call_sig_p, 0)) + 1
+			_recent_call_sigs[call_sig_p] = rep_p
+			var out_blk_p: String = str(p_fmt.get("agent_text", ""))
+			if (p_err and rep_p >= 2) or rep_p >= 3:
+				out_blk_p += "\n[LOOP_BREAKER] Ты повторяешь один и тот же вызов (%s) уже %d-й раз! СМЕНИ СТРАТЕГИЮ: проверь путь/содержимое файла через project_search_text или project_read_file с диапазоном строк, не повторяй идентичные аргументы." % [norm_p_tool, rep_p]
+			results_blocks.append(out_blk_p)
 			continue
 		if git_manager != null and git_manager.enabled and project_manager != null and project_manager.is_active and (srv_id.to_lower() in ["git", "github", "git_github"] or GitGithubManager.is_git_github_tool(tool_name)):
 			var norm_git_tool: String = GitGithubManager.normalize_git_tool_name(tool_name)
 			var git_srv_label: String = "⚙️ Локальная команда" if norm_git_tool == "project_run_command" else "🔀 Git / GitHub"
+			if project_manager != null and project_manager.is_plan_mode() and norm_git_tool in ["project_run_command", "git_commit", "git_push", "git_tag", "git_create_repo", "git_init", "git_checkout", "git_branch", "git_merge", "git_pull", "git_sync", "git_restore", "git_repair_state"]:
+				var plan_blk_msg: String = "🛑 Режим Plan (только планирование): действие «%s» заблокировано. В режиме Plan разрешены только чтение и диагностика (git_status, git_diff, git_log, github_actions_status/logs). Представьте план пользователю; для выполнения переключитесь на /build или /auto." % norm_git_tool
+				var plan_ts: String = str(_on_format_now.call()) if _on_format_now.is_valid() else ""
+				_traces.append({
+					"server_name": git_srv_label,
+					"tool_name": norm_git_tool,
+					"arguments": args_dict.duplicate(true),
+					"output": plan_blk_msg,
+					"is_error": true,
+					"running": false,
+					"elapsed_ms": 1,
+					"expanded": false,
+					"timestamp": plan_ts
+				})
+				_sync_live_traces()
+				results_blocks.append("Результат [%s / %s] (PLAN_MODE_BLOCK):\n%s" % [git_srv_label, norm_git_tool, plan_blk_msg])
+				had_errors = true
+				continue
 			var st_git: String = ("⚙️ %s..." % norm_git_tool) if norm_git_tool == "project_run_command" else ("🔀 %s..." % norm_git_tool)
 			ui["live_status_label"].text = st_git
 			if host != null and host.has_method("set_live_stream_status"):
@@ -786,6 +834,8 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				"elapsed_ms": 0,
 				"expanded": false
 			})
+			if norm_git_tool in ["project_run_command", "github_actions_wait", "github_actions_logs", "git_push", "git_status", "git_diff"]:
+				_verified_after_edit = true
 			var g_t0: int = Time.get_ticks_msec()
 			var git_status_cb: Callable = func(msg: String):
 				if _canceled_by_user:
@@ -1233,8 +1283,15 @@ func _compact_agent_messages_if_needed(force_target_tokens: int = 0) -> bool:
 				kept_d.append(digest_lines[di])
 			digest_lines = kept_d
 		var new_msgs: Array = [_messages[0]]
+		var anchor_parts: Array[String] = []
+		if _user_text.strip_edges() != "":
+			anchor_parts.append("[ИСХОДНАЯ ЦЕЛЬ ЗАДАЧИ]\n" + _user_text.strip_edges().substr(0, 600))
+		if not _modified_files.is_empty():
+			anchor_parts.append("[УЖЕ ИЗМЕНЁННЫЕ ФАЙЛЫ В ЭТОЙ ЗАДАЧЕ]\n- " + "\n- ".join(_modified_files))
 		if not digest_lines.is_empty():
-			new_msgs.append({"role": "system", "content": "[СЖАТАЯ ИСТОРИЯ ПРЕДЫДУЩИХ ШАГОВ]\n" + "\n".join(digest_lines)})
+			anchor_parts.append("[СЖАТАЯ ИСТОРИЯ ПРЕДЫДУЩИХ ШАГОВ]\n" + "\n".join(digest_lines))
+		if not anchor_parts.is_empty():
+			new_msgs.append({"role": "system", "content": "\n\n".join(anchor_parts)})
 		for ti in range(cut_end, _messages.size()):
 			new_msgs.append(_messages[ti])
 		_messages = new_msgs
@@ -1541,7 +1598,7 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		return
 
 	# Анти-галлюцинация: защита от самодиалога и выдуманных правок при 0 реальных вызовов инструментов
-	if _hallucination_nudges < 2 and _has_actionable_tools() and _looks_like_hallucinated_work(narrative):
+	if _hallucination_nudges < 2 and not (project_manager != null and project_manager.is_plan_mode()) and _has_actionable_tools() and _looks_like_hallucinated_work(narrative):
 		_hallucination_nudges += 1
 		_messages.append({
 			"role": "user",
@@ -1553,6 +1610,28 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 			host.call("reset_live_stream_turn", h_st)
 		elif host != null and host.has_method("set_live_stream_status"):
 			host.call("set_live_stream_status", h_st)
+		_compact_agent_messages_if_needed()
+		api.send_chat(_messages, host.get_tree(), false)
+		return
+
+	# Авто-самопроверка после правок файлов в режиме проекта (1 раз на задачу)
+	if _self_check_nudges < 1 and project_manager != null and project_manager.is_active and not project_manager.is_plan_mode() and not _modified_files.is_empty() and not _verified_after_edit and (_step_budget <= 0 or _step < _step_budget):
+		_self_check_nudges += 1
+		var sc_clean: String = mcp_manager.strip_mcp_call_blocks(narrative)
+		sc_clean = mcp_manager.strip_mcp_learn_blocks(sc_clean).strip_edges()
+		if sc_clean != "":
+			_messages.append({"role": "assistant", "content": sc_clean})
+		var files_list_s: String = ", ".join(_modified_files.slice(0, mini(8, _modified_files.size())))
+		_messages.append({
+			"role": "user",
+			"content": "[SELF_CHECK_GUARD] Ты изменил файлы (%s), но ещё НЕ выполнил проверку после последней правки. Перед итоговым ответом убедись, что код корректный: проверь изменённые места/импорты/ссылки (или запусти проверку/git_diff/CI, если доступно), исправь найденные огрехи и только затем дай финальный ответ пользователю." % files_list_s
+		})
+		var sc_st: String = "🔎 Самопроверка изменённых файлов перед завершением..."
+		ui["live_status_label"].text = sc_st
+		if host != null and host.has_method("reset_live_stream_turn"):
+			host.call("reset_live_stream_turn", sc_st)
+		elif host != null and host.has_method("set_live_stream_status"):
+			host.call("set_live_stream_status", sc_st)
 		_compact_agent_messages_if_needed()
 		api.send_chat(_messages, host.get_tree(), false)
 		return
@@ -1592,7 +1671,7 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		"prompt_tokens": total_in,
 		"agent_steps": _acc_steps
 	}
-	var target_proj_dir: String = project_manager.active_project_dir if (project_manager != null and project_manager.is_active) else ""
+	var target_proj_dir: String = project_manager.active_project_dir if (project_manager != null and project_manager.is_active and not project_manager.is_plan_mode()) else ""
 	var ctx_files: Array = FileAttachmentManager.collect_context_files_from_log(story.chat_story_log, _user_attachments) if (target_proj_dir == "" and story != null) else []
 	var gen_res: Dictionary = FileAttachmentManager.extract_and_save_generated_files(clean_answer, target_proj_dir, ctx_files)
 	var final_answer_txt: String = str(gen_res.get("cleaned_text", clean_answer))

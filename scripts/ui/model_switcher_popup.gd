@@ -5,7 +5,10 @@ signal model_selected(vendor: Dictionary, model_name: String)
 signal favorites_changed()
 signal open_vendors_requested()
 signal vendor_models_refreshed(vendor_id: String, base_url: String)
+signal remote_refresh_vendor_requested(vendor_id: String)
+signal remote_favorite_toggled(vendor_id: String, model_name: String)
 
+var remote_mode_active: bool = false
 var vendor_manager: VendorManager
 var api: ApiClient
 var is_open: bool = false
@@ -426,6 +429,9 @@ func _refresh_vendor_models_inline(v_dict: Dictionary, btn: Button) -> void:
 	if vendor_manager == null or v_dict.is_empty():
 		return
 	var vid: String = str(v_dict.get("id", ""))
+	if remote_mode_active:
+		remote_refresh_vendor_requested.emit(vid)
+		return
 	var v_url: String = str(v_dict.get("base_url", ""))
 	var v_name: String = str(v_dict.get("name", vid))
 	if is_instance_valid(btn):
@@ -544,6 +550,8 @@ func _make_model_row(v_dict: Dictionary, m_name: String, show_vendor_tag: bool) 
 	star_btn.pressed.connect(func():
 		vendor_manager.toggle_favorite(vid, m_name)
 		favorites_changed.emit()
+		if remote_mode_active:
+			remote_favorite_toggled.emit(vid, m_name)
 		refresh_list()
 	)
 	row.add_child(star_btn)
