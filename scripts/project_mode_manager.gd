@@ -687,10 +687,42 @@ func save_project_context(chat_log: Array, chat_tokens: int, chat_context_tokens
 	var f: FileAccess = FileAccess.open(ctx_path, FileAccess.WRITE)
 	if f == null:
 		return false
-	f.store_string(JSON.stringify(payload, "  "))
+	f.store_string(JSON.stringify(payload))
 	f.close()
+	var tail_path: String = ctx_dir.path_join("chat_context_tail.json")
+	if chat_log.size() > 20:
+		var tail_off: int = chat_log.size() - 16
+		var t_payload: Dictionary = payload.duplicate(false)
+		t_payload["chat_story_log"] = chat_log.slice(tail_off, chat_log.size())
+		t_payload["tail_offset"] = tail_off
+		t_payload["total_chat_count"] = chat_log.size()
+		var tf: FileAccess = FileAccess.open(tail_path, FileAccess.WRITE)
+		if tf != null:
+			tf.store_string(JSON.stringify(t_payload))
+			tf.close()
+	elif FileAccess.file_exists(tail_path):
+		DirAccess.remove_absolute(tail_path)
 	_save_shared_registry_meta(slug, active_project_dir)
 	return true
+
+func load_project_context_fast(dir_path: String) -> Dictionary:
+	var ctx_path: String = get_project_context_file_path(dir_path)
+	if ctx_path != "" and FileAccess.file_exists(ctx_path):
+		var tail_path: String = ctx_path.get_base_dir().path_join("chat_context_tail.json")
+		if FileAccess.file_exists(tail_path):
+			var full_mt: int = int(FileAccess.get_modified_time(ctx_path))
+			var tail_mt: int = int(FileAccess.get_modified_time(tail_path))
+			if tail_mt >= full_mt - 2:
+				var tf: FileAccess = FileAccess.open(tail_path, FileAccess.READ)
+				if tf != null:
+					var tp: Variant = JSON.parse_string(tf.get_as_text())
+					tf.close()
+					if tp is Dictionary and int((tp as Dictionary).get("tail_offset", 0)) > 0:
+						var td: Dictionary = tp as Dictionary
+						td["_is_tail_only"] = true
+						td["_full_archive_path"] = ctx_path
+						return td
+	return load_project_context(dir_path)
 
 func load_project_context(dir_path: String) -> Dictionary:
 	var ctx_path: String = get_project_context_file_path(dir_path)
@@ -1439,12 +1471,168 @@ static func _load_image_rgba8(abs_path: String, svg_target_px: int = 512) -> Dic
 		var svg_txt: String = strip_bom_prefix(f.get_as_text())
 		f.close()
 		return _rasterize_svg_rgba8(svg_txt, svg_target_px, svg_target_px)
+	if ext == "ico":
+		return _decode_ico_rgba8(abs_path)
 	var err: int = img.load(abs_path)
 	if err != OK or img.is_empty():
 		return {"ok": false, "error": "Не удалось декодировать изображение «%s» (код %d)." % [abs_path.get_file(), err]}
 	if img.get_format() != Image.FORMAT_RGBA8:
 		img.convert(Image.FORMAT_RGBA8)
 	return {"ok": true, "image": img}
+
+static func _read_u16_le(buf: PackedByteArray, off: int) -> int:
+	if off + 1 >= buf.size():
+		return 0
+	return int(buf[off]) | (int(buf[off + 1]) << 8)
+
+static func _read_u32_le(buf: PackedByteArray, off: int) -> int:
+	if off + 3 >= buf.size():
+		return 0
+	return int(buf[off]) | (int(buf[off + 1]) << 8) | (int(buf[off + 2]) << 16) | (int(buf[off + 3]) << 24)
+
+static func _decode_ico_dib_frame(frame: PackedByteArray, dir_w: int, dir_h: int) -> Image:
+	if frame.size() < 40:
+		return null
+	var hdr_sz: int = _read_u32_le(frame, 0)
+	if hdr_sz < 40 or hdr_sz > frame.size():
+		return null
+	var w: int = _read_u32_le(frame, 4)
+	var raw_h: int = _read_u32_le(frame, 8)
+	if raw_h >= 0x80000000:
+		raw_h = 0x100000000 - raw_h
+	var h: int = raw_h / 2 if raw_h >= 2 else dir_h
+	if w <= 0 or w > 1024:
+		w = dir_w
+	if h <= 0 or h > 1024:
+		h = dir_h
+	if w <= 0 or h <= 0:
+		return null
+	var bpp: int = _read_u16_le(frame, 14)
+	var comp: int = _read_u32_le(frame, 16)
+	var clr_used: int = _read_u32_le(frame, 32)
+	if comp != 0 and comp != 3:
+		return null
+	var palette_cnt: int = 0
+	if bpp <= 8:
+		palette_cnt = clr_used if clr_used > 0 else (1 << bpp)
+	var pal_off: int = hdr_sz
+	var xor_off: int = pal_off + palette_cnt * 4
+	var xor_stride: int = ((w * bpp + 31) / 32) * 4
+	var and_off: int = xor_off + xor_stride * h
+	var and_stride: int = ((w + 31) / 32) * 4
+	if xor_off + xor_stride * h > frame.size():
+		return null
+	var has_and: bool = (and_off + and_stride * h <= frame.size())
+	var out_img: Image = Image.create_empty(w, h, false, Image.FORMAT_RGBA8)
+	var has_any_nonzero_alpha: bool = false
+	if bpp == 32:
+		for y0 in range(h):
+			var row_o: int = xor_off + (h - 1 - y0) * xor_stride
+			for x0 in range(w):
+				if frame[row_o + x0 * 4 + 3] > 0:
+					has_any_nonzero_alpha = true
+					break
+			if has_any_nonzero_alpha:
+				break
+	for y in range(h):
+		var src_row: int = h - 1 - y
+		var row_off: int = xor_off + src_row * xor_stride
+		var m_off: int = and_off + src_row * and_stride
+		for x in range(w):
+			var r_v: int = 0
+			var g_v: int = 0
+			var b_v: int = 0
+			var a_v: int = 255
+			if bpp == 32:
+				var px: int = row_off + x * 4
+				b_v = frame[px]
+				g_v = frame[px + 1]
+				r_v = frame[px + 2]
+				a_v = frame[px + 3] if has_any_nonzero_alpha else 255
+			elif bpp == 24:
+				var px24: int = row_off + x * 3
+				b_v = frame[px24]
+				g_v = frame[px24 + 1]
+				r_v = frame[px24 + 2]
+			elif bpp == 8:
+				var idx8: int = frame[row_off + x]
+				if idx8 < palette_cnt and pal_off + idx8 * 4 + 2 < frame.size():
+					b_v = frame[pal_off + idx8 * 4]
+					g_v = frame[pal_off + idx8 * 4 + 1]
+					r_v = frame[pal_off + idx8 * 4 + 2]
+			elif bpp == 4:
+				var byte4: int = frame[row_off + (x >> 1)]
+				var idx4: int = (byte4 >> 4) if (x % 2 == 0) else (byte4 & 0x0F)
+				if idx4 < palette_cnt and pal_off + idx4 * 4 + 2 < frame.size():
+					b_v = frame[pal_off + idx4 * 4]
+					g_v = frame[pal_off + idx4 * 4 + 1]
+					r_v = frame[pal_off + idx4 * 4 + 2]
+			elif bpp == 1:
+				var byte1: int = frame[row_off + (x >> 3)]
+				var idx1: int = (byte1 >> (7 - (x & 7))) & 1
+				if idx1 < palette_cnt and pal_off + idx1 * 4 + 2 < frame.size():
+					b_v = frame[pal_off + idx1 * 4]
+					g_v = frame[pal_off + idx1 * 4 + 1]
+					r_v = frame[pal_off + idx1 * 4 + 2]
+			if has_and and (bpp != 32 or not has_any_nonzero_alpha):
+				var m_byte: int = frame[m_off + (x >> 3)]
+				var m_bit: int = (m_byte >> (7 - (x & 7))) & 1
+				if m_bit == 1:
+					a_v = 0
+			out_img.set_pixel(x, y, Color8(r_v, g_v, b_v, a_v))
+	return out_img
+
+static func _decode_ico_rgba8(abs_path: String) -> Dictionary:
+	var f: FileAccess = FileAccess.open(abs_path, FileAccess.READ)
+	if f == null:
+		return {"ok": false, "error": "Не удалось открыть ICO: " + abs_path.get_file()}
+	var buf: PackedByteArray = f.get_buffer(f.get_length())
+	f.close()
+	if buf.size() < 22:
+		return {"ok": false, "error": "Файл ICO «%s» слишком короткий (%d байт)." % [abs_path.get_file(), buf.size()]}
+	var reserved: int = _read_u16_le(buf, 0)
+	var ico_type: int = _read_u16_le(buf, 2)
+	var count: int = _read_u16_le(buf, 4)
+	if reserved != 0 or (ico_type != 1 and ico_type != 2) or count <= 0 or count > 64:
+		return {"ok": false, "error": "Некорректный заголовок ICO «%s» (type=%d, count=%d)." % [abs_path.get_file(), ico_type, count]}
+	var best_img: Image = null
+	var best_score: int = -1
+	var frames_desc: Array[String] = []
+	for i in range(count):
+		var e_off: int = 6 + i * 16
+		if e_off + 16 > buf.size():
+			break
+		var fw: int = int(buf[e_off])
+		if fw == 0:
+			fw = 256
+		var fh: int = int(buf[e_off + 1])
+		if fh == 0:
+			fh = 256
+		var bpp: int = _read_u16_le(buf, e_off + 6)
+		var bytes_in_res: int = _read_u32_le(buf, e_off + 8)
+		var img_off: int = _read_u32_le(buf, e_off + 12)
+		if bytes_in_res <= 0 or img_off < 6 or img_off + bytes_in_res > buf.size():
+			continue
+		var chunk: PackedByteArray = buf.slice(img_off, img_off + bytes_in_res)
+		var frame_img: Image = null
+		var is_png: bool = (chunk.size() >= 8 and chunk[0] == 0x89 and chunk[1] == 0x50 and chunk[2] == 0x4E and chunk[3] == 0x47)
+		if is_png:
+			var tmp_img: Image = Image.new()
+			if tmp_img.load_png_from_buffer(chunk) == OK and not tmp_img.is_empty():
+				frame_img = tmp_img
+		else:
+			frame_img = _decode_ico_dib_frame(chunk, fw, fh)
+		if frame_img != null and not frame_img.is_empty():
+			if frame_img.get_format() != Image.FORMAT_RGBA8:
+				frame_img.convert(Image.FORMAT_RGBA8)
+			frames_desc.append("%dx%d(%s)" % [frame_img.get_width(), frame_img.get_height(), "PNG" if is_png else "BMP"])
+			var score: int = frame_img.get_width() * frame_img.get_height() * 10 + bpp
+			if score > best_score:
+				best_score = score
+				best_img = frame_img
+	if best_img == null:
+		return {"ok": false, "error": "Не удалось декодировать ни один кадр ICO «%s» (кадров в заголовке: %d)." % [abs_path.get_file(), count]}
+	return {"ok": true, "image": best_img, "ico_frames": ", ".join(frames_desc)}
 
 static func _rasterize_svg_rgba8(svg_text: String, target_w: int, target_h: int) -> Dictionary:
 	var clean_svg: String = svg_text.strip_edges()
@@ -1782,6 +1970,7 @@ func _tool_inspect_image(args: Dictionary) -> Dictionary:
 	if not bool(loaded.get("ok", false)):
 		return loaded
 	var img: Image = loaded["image"] as Image
+	var ico_frames_note: String = str(loaded.get("ico_frames", "")).strip_edges()
 	var w: int = img.get_width()
 	var h: int = img.get_height()
 	var trans_cnt: int = 0
@@ -1811,10 +2000,14 @@ func _tool_inspect_image(args: Dictionary) -> Dictionary:
 	var out_lines: Array[String] = [
 		"Изображение: %s%s" % [str(src_r.get("label", raw_p)), " (прикреплённый референс пользователя)" if bool(src_r.get("is_reference", false)) else ""],
 		"Размеры: %dx%d px" % [w, h],
+	]
+	if ico_frames_note != "":
+		out_lines.append("Кадры ICO: %s (инспектируется наибольший %dx%d)" % [ico_frames_note, w, h])
+	out_lines.append_array([
 		"Прозрачные пиксели: %.1f%% (%s)" % [trans_pct, "есть альфа-канал" if trans_cnt > 0 else "непрозрачный фон — при необходимости используйте base_auto_remove_bg: true"],
 		"Угловые цвета: #%s, #%s, #%s, #%s" % [c_tl.to_html(false), c_tr.to_html(false), c_bl.to_html(false), c_br.to_html(false)],
 		"Область контента (bbox): %s" % bbox_s
-	]
+	])
 	return {"ok": true, "output": "\n".join(out_lines)}
 
 func _tool_generate_icon(args: Dictionary) -> Dictionary:

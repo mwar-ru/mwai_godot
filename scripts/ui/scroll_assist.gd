@@ -686,7 +686,12 @@ func _set_target_scroll_ratio(target: Control, ratio: float) -> void:
 	var r_clamped: float = clampf(ratio, 0.0, 1.0)
 	var max_v: float = maxf(0.0, sb.max_value - sb.page)
 	if target is ScrollContainer:
-		(target as ScrollContainer).scroll_vertical = int(roundf(r_clamped * max_v))
+		var sc_r: ScrollContainer = target as ScrollContainer
+		var prev_rv: int = sc_r.scroll_vertical
+		var next_rv: int = int(roundf(r_clamped * max_v))
+		sc_r.scroll_vertical = next_rv
+		if sc_r == ui.get("messages_scroll", null):
+			NarrativeManager.notify_user_scroll(ui, next_rv < prev_rv or (max_v - float(next_rv)) > 40.0)
 	elif target is TextEdit:
 		(target as TextEdit).scroll_vertical = r_clamped * max_v
 	elif target is Tree or target is RichTextLabel:
@@ -921,7 +926,11 @@ func _apply_scroll_delta(target: Control, dy_px: float) -> void:
 	var max_v: float = maxf(0.0, sb.max_value - sb.page)
 	if target is ScrollContainer:
 		var sc: ScrollContainer = target as ScrollContainer
-		sc.scroll_vertical = int(clampf(float(sc.scroll_vertical) + dy_px, 0.0, max_v))
+		var prev_dv: int = sc.scroll_vertical
+		var next_dv: int = int(clampf(float(prev_dv) + dy_px, 0.0, max_v))
+		sc.scroll_vertical = next_dv
+		if sc == ui.get("messages_scroll", null):
+			NarrativeManager.notify_user_scroll(ui, dy_px < -0.5 or next_dv < prev_dv or (max_v - float(next_dv)) > 40.0)
 	elif target is TextEdit:
 		var te: TextEdit = target as TextEdit
 		var lh: float = maxf(14.0, float(te.get_line_height()))

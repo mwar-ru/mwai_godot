@@ -57,6 +57,17 @@ var _acc_gen_time: float = 0.0
 var _acc_gen_tokens: int = 0
 var _last_step_tok_per_sec: float = 0.0
 var _acc_steps: int = 0
+var _hallucination_nudges: int = 0
+var _step_cards_emitted: int = 0
+var _user_bubble_committed: bool = false
+var _cur_step_thinking: String = ""
+var _cur_step_stats: Dictionary = {}
+var _cur_step_traces_start: int = 0
+var _cur_step_user_text: String = ""
+var _cur_step_user_ts: String = ""
+var _cur_step_user_atts: Array = []
+var _cur_step_collapsed_title: String = ""
+var _cur_step_collapsed_body: String = ""
 
 var _banner: PanelContainer = null
 var _label: Label = null
@@ -238,6 +249,17 @@ func clear_paused_state() -> void:
 	_pending_narrative = ""
 	_pending_calls.clear()
 	_user_text = ""
+	_hallucination_nudges = 0
+	_step_cards_emitted = 0
+	_user_bubble_committed = false
+	_cur_step_thinking = ""
+	_cur_step_stats.clear()
+	_cur_step_traces_start = 0
+	_cur_step_user_text = ""
+	_cur_step_user_ts = ""
+	_cur_step_user_atts.clear()
+	_cur_step_collapsed_title = ""
+	_cur_step_collapsed_body = ""
 	_user_timestamp = ""
 	_user_attachments.clear()
 	_thinking = ""
@@ -344,6 +366,22 @@ func _request_user_approval_async(req_info: Dictionary) -> bool:
 	_waiting_user_approval = false
 	return approved and not _canceled_by_user
 
+func retry_after_reasoning_loop() -> bool:
+	if not _active or _canceled_by_user or api == null or host == null:
+		return false
+	_messages.append({
+		"role": "user",
+		"content": "[REASONING_LOOP_DETECTED] Твои внутренние размышления зациклились и были остановлены. Не пережёвывай одно и то же — сформулируй 1 короткую мысль и сразу вызови нужный инструмент <mcp_call> или дай конкретный итоговый ответ."
+	})
+	var lp_st: String = "🔄 Размышления зациклились — перезапускаю шаг кратко..."
+	if ui.has("live_status_label"):
+		ui["live_status_label"].text = lp_st
+	if host.has_method("reset_live_stream_turn"):
+		host.call("reset_live_stream_turn", lp_st)
+	_compact_agent_messages_if_needed()
+	api.send_chat(_messages, host.get_tree(), false)
+	return true
+
 func on_stream_error() -> void:
 	clear_paused_state()
 	if host != null and host.has_method("clear_live_stream"):
@@ -431,6 +469,23 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 	_acc_gen_tokens = 0
 	_last_step_tok_per_sec = 0.0
 	_acc_steps = 0
+	_hallucination_nudges = 0
+	_step_cards_emitted = 0
+	_user_bubble_committed = false
+	_cur_step_thinking = ""
+	_cur_step_stats.clear()
+	_cur_step_traces_start = 0
+	_cur_step_user_text = user_text
+	_cur_step_user_ts = user_ts
+	_cur_step_user_atts = user_attachments.duplicate(true)
+	_cur_step_collapsed_title = ""
+	_cur_step_collapsed_body = ""
+	if host != null and host.has_method("consume_pending_user_collapsed_meta"):
+		var cm_v: Variant = host.call("consume_pending_user_collapsed_meta")
+		if cm_v is Dictionary:
+			var cm: Dictionary = cm_v as Dictionary
+			_cur_step_collapsed_title = str(cm.get("title", ""))
+			_cur_step_collapsed_body = str(cm.get("body", ""))
 	_messages.clear()
 	if _banner != null:
 		_banner.visible = false
@@ -440,7 +495,7 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 	var tool_prompts: Array[String] = []
 	if is_keyless_pollinations:
 		if web_search_manager != null and web_search_manager.enabled:
-			tool_prompts.append("Веб-поиск: <mcp_call>{\"server\":\"web_search\",\"tool\":\"search\",\"arguments\":{\"query\":\"...\"}}</mcp_call> или fetch_page {\"url\":\"https://...\"}.")
+			tool_prompts.append("Веб-поиск: <mcp_call>{\"serverId\":\"builtin_web_search\",\"tool\":\"web_search\",\"arguments\":{\"query\":\"...\"}}</mcp_call> или <mcp_call>{\"serverId\":\"builtin_web_search\",\"tool\":\"web_fetch\",\"arguments\":{\"url\":\"https://...\"}}</mcp_call>.")
 		if mcp_manager != null and mcp_manager.has_active_tools():
 			var mp_c: String = mcp_manager.build_agent_system_prompt()
 			if mp_c.length() > 1600:
@@ -552,17 +607,89 @@ func start_chat(user_text: String, user_ts: String, no_context: bool = false, us
 		host.call("begin_live_stream", user_text, start_status, "chat", _user_attachments)
 	api.send_chat(_messages, host.get_tree(), false)
 
+static func _now_hms() -> String:
+	var dt: Dictionary = Time.get_datetime_dict_from_system()
+	return "%02d:%02d:%02d" % [int(dt.get("hour", 0)), int(dt.get("minute", 0)), int(dt.get("second", 0))]
+
 func _sync_live_traces(active_call: Dictionary = {}) -> void:
+	var now_s: String = _now_hms()
+	for ti in range(_traces.size()):
+		var tv: Variant = _traces[ti]
+		if tv is Dictionary:
+			var td: Dictionary = tv as Dictionary
+			if str(td.get("called_at", "")).strip_edges() == "":
+				td["called_at"] = now_s
 	if host == null or not host.has_method("update_live_stream_traces"):
 		return
 	var combined: Array = []
-	for tr in _traces:
-		combined.append(tr)
+	for ti in range(_cur_step_traces_start, _traces.size()):
+		combined.append(_traces[ti])
 	if not active_call.is_empty():
-		combined.append(active_call)
+		var ac_copy: Dictionary = active_call.duplicate(true)
+		if str(ac_copy.get("called_at", "")).strip_edges() == "":
+			ac_copy["called_at"] = now_s
+		combined.append(ac_copy)
 	host.call("update_live_stream_traces", combined)
 	if active_call.is_empty() and host.has_method("save_live_recovery_checkpoint"):
 		host.call("save_live_recovery_checkpoint", true)
+
+func _commit_agent_step_card(step_commentary: String) -> void:
+	if story == null:
+		return
+	var step_traces: Array = []
+	for ti in range(_cur_step_traces_start, _traces.size()):
+		var tv: Variant = _traces[ti]
+		if tv is Dictionary:
+			var td: Dictionary = tv as Dictionary
+			if str(td.get("kind", "")) == "note":
+				continue
+			if str(td.get("called_at", "")).strip_edges() == "":
+				td["called_at"] = _now_hms()
+			step_traces.append(td.duplicate(true))
+	var show_user: bool = (_cur_step_user_text.strip_edges() != "") or (not _cur_step_user_atts.is_empty())
+	var saved_u_atts: Array = FileAttachmentManager.strip_heavy_fields_for_history(_cur_step_user_atts) if show_user else []
+	var step_p_tok: int = int(_cur_step_stats.get("prompt_tokens", 0))
+	var u_stats: Dictionary = {}
+	if show_user:
+		var tot_in: int = step_p_tok if step_p_tok > 0 else (_est_prev_ctx_tokens + _est_user_msg_tokens)
+		var msg_in: int = mini(tot_in, _est_user_msg_tokens if _step_cards_emitted == 0 else ApiClient.estimate_text_tokens(_cur_step_user_text))
+		var prev_in: int = maxi(0, tot_in - msg_in)
+		u_stats = {"prompt_tokens": tot_in, "prev_context_tokens": prev_in, "message_tokens": msg_in}
+	var st_dict: Dictionary = _cur_step_stats.duplicate(true)
+	st_dict["agent_step_index"] = _step
+	var step_entry: Dictionary = {
+		"action": _cur_step_user_text if show_user else "",
+		"attachments": saved_u_atts,
+		"user_timestamp": _cur_step_user_ts if show_user else "",
+		"user_stats": u_stats,
+		"narrative": step_commentary.strip_edges(),
+		"timestamp": _on_format_now.call(),
+		"thinking": _cur_step_thinking,
+		"thinking_expanded": false,
+		"stats": st_dict,
+		"model": api.model_name if api != null else "",
+		"address": api.base_url if api != null else "",
+		"mcp_calls": step_traces,
+		"is_agent_step_card": true,
+		"user_in_context": show_user and (not _no_context) and (not _use_temp_context),
+		"assistant_in_context": (not _no_context) and (not _use_temp_context),
+		"user_temp_context": show_user and _use_temp_context,
+		"assistant_temp_context": _use_temp_context
+	}
+	if show_user and _cur_step_collapsed_title != "":
+		step_entry["action_collapsed_title"] = _cur_step_collapsed_title
+		step_entry["action_collapsed_body"] = _cur_step_collapsed_body
+	story.chat_story_log.append(step_entry)
+	_user_bubble_committed = true
+	_step_cards_emitted += 1
+	_cur_step_traces_start = _traces.size()
+	_cur_step_thinking = ""
+	_cur_step_stats.clear()
+	_cur_step_user_text = ""
+	_cur_step_user_ts = ""
+	_cur_step_user_atts.clear()
+	_cur_step_collapsed_title = ""
+	_cur_step_collapsed_body = ""
 
 func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 	_step += 1
@@ -590,7 +717,7 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 		var extract_var: Variant = call_item.get("extract", {})
 		var extract_dict: Dictionary = extract_var if extract_var is Dictionary else {}
 
-		if project_manager != null and project_manager.is_active and not GitGithubManager.is_git_github_tool(tool_name) and (srv_id.to_lower() == "project" or ProjectModeManager.is_project_tool(tool_name)):
+		if project_manager != null and project_manager.is_active and not GitGithubManager.is_git_github_tool(tool_name) and not WebSearchManager.is_web_call("", tool_name) and (srv_id.to_lower() == "project" or ProjectModeManager.is_project_tool(tool_name)):
 			var prj_srv_label: String = "📁 Проект: " + project_manager.get_active_project_name()
 			var p_target: String = str(args_dict.get("path", args_dict.get("query", ""))).strip_edges()
 			var st_prj: String = "📁 Проект → %s%s" % [tool_name, (" (" + p_target.substr(0, 42) + ")") if p_target != "" else ""]
@@ -780,7 +907,8 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 			continue
 
 		if web_search_manager != null and web_search_manager.enabled and WebSearchManager.is_web_call(srv_id, tool_name):
-			var clean_t: String = "web_fetch" if tool_name.to_lower() == "web_fetch" else "web_search"
+			var tn_w: String = tool_name.to_lower()
+			var clean_t: String = "web_fetch" if (tn_w in ["web_fetch", "fetch_page", "fetch_url", "read_url", "http_get"] or (args_dict.has("url") and not args_dict.has("query") and not args_dict.has("q"))) else "web_search"
 			var st_web: String = ("🌐 Читаю страницу: %s..." % str(args_dict.get("url", "")).substr(0, 48)) if clean_t == "web_fetch" else ("🌐 Ищу в сети: «%s»..." % str(args_dict.get("query", args_dict.get("q", ""))).substr(0, 48))
 			ui["live_status_label"].text = st_web
 			if host != null and host.has_method("set_live_stream_status"):
@@ -986,20 +1114,53 @@ func _execute_calls(narrative: String, calls: Array[Dictionary]) -> void:
 				img_names.append(str(att_d.get("name", tip.get_file())))
 		if not img_atts.is_empty():
 			img_hint = "\n\n🖼️ К этому сообщению прикреплено %d скриншот(ов) из артефактов CI (%s). Визуально проанализируй их на предмет багов вёрстки, обрезанных элементов, шрифтов, контраста или ошибок рендера и при необходимости сразу исправь код проекта." % [img_atts.size(), ", ".join(img_names)]
+	# Фиксируем завершённый раунд инструментов отдельной карточкой в ленте (со своими токенами, временем и мыслями)
+	_commit_agent_step_card(step_note)
+	var queued_addon: String = ""
+	var injected_u_text: String = ""
+	var injected_u_atts: Array = []
+	if host != null and host.has_method("drain_queued_chat_requests_for_agent"):
+		var q_v: Variant = host.call("drain_queued_chat_requests_for_agent")
+		if q_v is Array and not (q_v as Array).is_empty():
+			var q_parts: Array[String] = []
+			var first_q_ts: String = ""
+			for qi_v in (q_v as Array):
+				if qi_v is Dictionary:
+					var qi: Dictionary = qi_v as Dictionary
+					var qt: String = str(qi.get("text", "")).strip_edges()
+					if qt != "":
+						q_parts.append(qt)
+					if first_q_ts == "":
+						first_q_ts = str(qi.get("timestamp", ""))
+					var qa_v: Variant = qi.get("attachments", [])
+					if qa_v is Array:
+						for qa in (qa_v as Array):
+							injected_u_atts.append(qa)
+							img_atts.append(qa)
+			if not q_parts.is_empty() or not injected_u_atts.is_empty():
+				injected_u_text = "\n\n".join(q_parts)
+				_cur_step_user_text = injected_u_text
+				_cur_step_user_ts = first_q_ts if first_q_ts != "" else _on_format_now.call()
+				_cur_step_user_atts = injected_u_atts.duplicate(true)
+				queued_addon = "\n\n[НОВОЕ СООБЩЕНИЕ ПОЛЬЗОВАТЕЛЯ ВО ВРЕМЯ ВЫПОЛНЕНИЯ ЗАДАЧИ]:\n" + (injected_u_text if injected_u_text != "" else "(пользователь прикрепил файлы)") + "\nОБЯЗАТЕЛЬНО учти это сообщение прямо сейчас в следующих шагах!"
+				if _on_toast.is_valid():
+					_on_toast.call("⚡ Учтено сообщений из очереди на лету: %d" % (q_v as Array).size())
 	var user_note_addon: String = ""
 	if _pending_continue_user_note != "":
 		user_note_addon = "\n\n[УТОЧНЕНИЕ ОТ ПОЛЬЗОВАТЕЛЯ ПРИ ПРОДОЛЖЕНИИ]:\n" + _pending_continue_user_note
 		_pending_continue_user_note = ""
 	var next_u_msg: Dictionary = {
 		"role": "user",
-		"content": "[MCP_TOOL_RESULTS]\n" + "\n\n".join(results_blocks) + img_hint + user_note_addon + "\n\nИспользуй эти реальные данные." + err_hint + " Продолжай выполнять задачу автономно до полного завершения (вызывай следующие инструменты без остановки, пока все необходимые шаги не будут сделаны). Остановись и дай итоговый ответ в Markdown только когда задача полностью выполнена, требуются вводные от пользователя или возникла непреодолимая сложность."
+		"content": "[MCP_TOOL_RESULTS]\n" + "\n\n".join(results_blocks) + img_hint + queued_addon + user_note_addon + "\n\nИспользуй эти реальные данные." + err_hint + " Продолжай выполнять задачу автономно до полного завершения (вызывай следующие инструменты без остановки, пока все необходимые шаги не будут сделаны). Остановись и дай итоговый ответ в Markdown только когда задача полностью выполнена, требуются вводные от пользователя или возникла непреодолимая сложность."
 	}
 	if not img_atts.is_empty():
 		next_u_msg["attachments"] = img_atts
 	_messages.append(next_u_msg)
-	var next_status: String = "🤖 Формирую ответ по данным инструментов (шаг %d)..." % _step
+	var next_status: String = "🤖 Формирую ответ по данным инструментов (шаг %d)..." % (_step + 1)
 	ui["live_status_label"].text = next_status
-	if host != null and host.has_method("reset_live_stream_turn"):
+	if host != null and host.has_method("commit_agent_step_card_to_ui"):
+		host.call("commit_agent_step_card_to_ui", next_status, injected_u_text, injected_u_atts)
+	elif host != null and host.has_method("reset_live_stream_turn"):
 		host.call("reset_live_stream_turn", next_status)
 	elif host != null and host.has_method("set_live_stream_status"):
 		host.call("set_live_stream_status", next_status)
@@ -1233,12 +1394,37 @@ func _looks_like_unexecuted_intent(raw_text: String) -> bool:
 			return true
 	return false
 
+func _looks_like_hallucinated_work(raw_text: String) -> bool:
+	var txt: String = mcp_manager.strip_mcp_call_blocks(raw_text) if mcp_manager != null else raw_text
+	if mcp_manager != null:
+		txt = mcp_manager.strip_mcp_learn_blocks(txt)
+	txt = txt.strip_edges()
+	if txt == "":
+		return false
+	if txt.contains("[MCP_TOOL_RESULTS]") or txt.contains("[TOOL_RESULT]") or txt.contains("\nПользователь:") or txt.contains("\nUser:"):
+		return true
+	if _step == 0 and _traces.is_empty() and project_manager != null and project_manager.is_active:
+		var lo: String = txt.to_lower()
+		var claim_markers: Array[String] = [
+			"я прочитал файл", "прочитал файл", "изучил код проекта", "внёс изменения в",
+			"внес изменения в", "обновил файл", "отредактировал файл", "создал файл",
+			"исправил в файле", "сделал коммит", "запушил изменения", "отправил в github",
+			"i have updated the file", "i edited the file", "i created the file", "i committed and pushed"
+		]
+		for cm in claim_markers:
+			if lo.contains(cm):
+				return true
+	return false
+
 func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) -> void:
 	if _canceled_by_user:
 		return
 	_overflow_retries = 0
-	if thinking.strip_edges() != "":
-		_thinking = (_thinking + "\n\n" + thinking.strip_edges()).strip_edges()
+	var clean_step_th: String = thinking.strip_edges()
+	if clean_step_th != "":
+		_thinking = (_thinking + "\n\n" + clean_step_th).strip_edges()
+		_cur_step_thinking = (_cur_step_thinking + "\n\n" + clean_step_th).strip_edges()
+	_cur_step_stats = stats_data.duplicate(true)
 	var step_cont: int = int(stats_data.get("content_tokens", 0))
 	var step_th: int = int(stats_data.get("thinking_tokens", 0))
 	var step_tot: int = int(stats_data.get("total_tokens", step_cont + step_th))
@@ -1354,6 +1540,23 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 		api.send_chat(_messages, host.get_tree(), false)
 		return
 
+	# Анти-галлюцинация: защита от самодиалога и выдуманных правок при 0 реальных вызовов инструментов
+	if _hallucination_nudges < 2 and _has_actionable_tools() and _looks_like_hallucinated_work(narrative):
+		_hallucination_nudges += 1
+		_messages.append({
+			"role": "user",
+			"content": "[HALLUCINATION_GUARD] Стоп! Ты НЕ вызвал ни одного реального инструмента, но описал выполненные изменения или сымитировал диалог/вывод инструментов. Никогда не выдумывай результаты чтения/редактирования файлов и не пиши реплики за пользователя. Выполни реальное действие через <mcp_call>{\"server\":\"...\",\"tool\":\"...\",\"arguments\":{...}}</mcp_call> прямо сейчас."
+		})
+		var h_st: String = "🛡️ Обнаружен самодиалог/выдуманное действие — запрашиваю реальный вызов (%d/2)..." % _hallucination_nudges
+		ui["live_status_label"].text = h_st
+		if host != null and host.has_method("reset_live_stream_turn"):
+			host.call("reset_live_stream_turn", h_st)
+		elif host != null and host.has_method("set_live_stream_status"):
+			host.call("set_live_stream_status", h_st)
+		_compact_agent_messages_if_needed()
+		api.send_chat(_messages, host.get_tree(), false)
+		return
+
 	# Итоговый ответ: обрабатываем mcp_learn (самообучение) и очищаем скрытые блоки
 	var learn_notes: Array[Dictionary] = mcp_manager.extract_mcp_learn_notes(narrative)
 	var clean_answer: String = mcp_manager.strip_mcp_call_blocks(narrative)
@@ -1394,30 +1597,42 @@ func handle_turn(narrative: String, thinking: String, stats_data: Dictionary) ->
 	var gen_res: Dictionary = FileAttachmentManager.extract_and_save_generated_files(clean_answer, target_proj_dir, ctx_files)
 	var final_answer_txt: String = str(gen_res.get("cleaned_text", clean_answer))
 	var gen_files_arr: Array = gen_res.get("files", []) if gen_res.get("files", []) is Array else []
-	var saved_u_atts: Array = FileAttachmentManager.strip_heavy_fields_for_history(_user_attachments)
+	var final_show_user: bool = (not _user_bubble_committed) or (_cur_step_user_text.strip_edges() != "") or (not _cur_step_user_atts.is_empty())
+	var final_u_text: String = _cur_step_user_text if _user_bubble_committed else _user_text
+	var final_u_ts: String = _cur_step_user_ts if _user_bubble_committed else _user_timestamp
+	var final_u_atts: Array = FileAttachmentManager.strip_heavy_fields_for_history(_cur_step_user_atts if _user_bubble_committed else _user_attachments) if final_show_user else []
+	var rem_traces: Array = []
+	for rti in range(_cur_step_traces_start, _traces.size()):
+		var rtv: Variant = _traces[rti]
+		if rtv is Dictionary and str((rtv as Dictionary).get("kind", "")) != "note":
+			rem_traces.append((rtv as Dictionary).duplicate(true))
+	var final_stats: Dictionary = _cur_step_stats.duplicate(true) if (_step_cards_emitted > 0 and not _cur_step_stats.is_empty()) else agg_stats
+	if _step_cards_emitted > 0:
+		final_stats["agent_step_index"] = _step + 1
+	var final_thinking: String = _cur_step_thinking if _step_cards_emitted > 0 else _thinking
+	var final_u_stats: Dictionary = {"prompt_tokens": total_in, "prev_context_tokens": prev_in, "message_tokens": msg_in} if final_show_user else {}
 	var entry: Dictionary = {
-		"action": _user_text,
-		"attachments": saved_u_atts,
+		"action": final_u_text if final_show_user else "",
+		"attachments": final_u_atts,
 		"generated_files": gen_files_arr,
-		"user_timestamp": _user_timestamp,
-		"user_stats": {
-			"prompt_tokens": total_in,
-			"prev_context_tokens": prev_in,
-			"message_tokens": msg_in
-		},
+		"user_timestamp": final_u_ts if final_show_user else "",
+		"user_stats": final_u_stats,
 		"narrative": final_answer_txt,
 		"timestamp": _on_format_now.call(),
-		"thinking": _thinking,
+		"thinking": final_thinking,
 		"thinking_expanded": false,
-		"stats": agg_stats,
+		"stats": final_stats,
 		"model": api.model_name,
 		"address": api.base_url,
-		"mcp_calls": _traces.duplicate(true),
-		"user_in_context": (not _no_context) and (not _use_temp_context),
+		"mcp_calls": rem_traces,
+		"user_in_context": final_show_user and (not _no_context) and (not _use_temp_context),
 		"assistant_in_context": (not _no_context) and (not _use_temp_context),
-		"user_temp_context": _use_temp_context,
+		"user_temp_context": final_show_user and _use_temp_context,
 		"assistant_temp_context": _use_temp_context
 	}
+	if final_show_user and _cur_step_collapsed_title != "":
+		entry["action_collapsed_title"] = _cur_step_collapsed_title
+		entry["action_collapsed_body"] = _cur_step_collapsed_body
 	var used_mcp_sound: bool = _traces.size() > 0
 	var used_thinking_sound: bool = _thinking.strip_edges() != "" or _acc_thinking_tokens > 0
 	story.chat_story_log.append(entry)
@@ -1471,13 +1686,21 @@ func peek_live_snapshot() -> Dictionary:
 func export_interrupted_snapshot() -> Dictionary:
 	if not _active and not _paused and _traces.is_empty() and _thinking.strip_edges() == "" and _pending_narrative.strip_edges() == "":
 		return {}
+	var rem_tr: Array = []
+	for rti in range(_cur_step_traces_start, _traces.size()):
+		rem_tr.append(_traces[rti])
+	var snap_u_text: String = _cur_step_user_text if _user_bubble_committed else _user_text
+	var snap_u_ts: String = _cur_step_user_ts if _user_bubble_committed else _user_timestamp
+	var snap_u_atts: Array = FileAttachmentManager.strip_heavy_fields_for_history(_cur_step_user_atts if _user_bubble_committed else _user_attachments)
+	var snap_th: String = _cur_step_thinking if _step_cards_emitted > 0 else _thinking
 	var snap: Dictionary = {
-		"user_text": _user_text,
-		"user_timestamp": _user_timestamp,
-		"attachments": FileAttachmentManager.strip_heavy_fields_for_history(_user_attachments),
-		"traces": _traces.duplicate(true),
-		"mcp_calls": _traces.duplicate(true),
-		"thinking": _thinking,
+		"user_text": snap_u_text,
+		"user_timestamp": snap_u_ts,
+		"attachments": snap_u_atts,
+		"user_bubble_committed": _user_bubble_committed,
+		"traces": rem_tr.duplicate(true),
+		"mcp_calls": rem_tr.duplicate(true),
+		"thinking": snap_th,
 		"partial_narrative": _pending_narrative,
 		"no_context": _no_context,
 		"temp_context": _use_temp_context,

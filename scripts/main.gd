@@ -19,6 +19,12 @@ var sound_manager: SoundManager
 var slash_manager: SlashCommandManager
 var slash_popup: SlashCommandPopup
 var slash_modal: SlashCommandsModal
+var remote_manager: RemoteHostManager = null
+var remote_modal: RemoteConnectModal = null
+var _remote_client_banner: PanelContainer = null
+var _remote_client_banner_lbl: Label = null
+var _remote_local_backup: Dictionary = {}
+var _remote_last_log_sig: String = ""
 var _pending_post_agent_action: String = ""
 var _user_preferred_fast_mode: bool = true
 const MODEL_EFFORT_PREFS_PATH: String = "user://model_reasoning_efforts.json"
@@ -117,6 +123,11 @@ var _stop_holding: bool = false
 var _stop_hold_elapsed: float = 0.0
 var _stop_hold_triggered: bool = false
 var _clear_queue_on_cancel: bool = false
+var _pending_user_collapsed_meta: Dictionary = {}
+var _think_loop_buf: String = ""
+var _think_loop_last_check_len: int = 0
+var _think_loop_aborted: bool = false
+var _think_loop_retries: int = 0
 var _interrupt_promote_id: String = ""
 var _suppress_story_entry_signal: bool = false
 const STOP_HOLD_CLEAR_QUEUE_SEC: float = 3.0
@@ -132,6 +143,11 @@ var _tray_has_error: bool = false
 var _tray_has_unread_response: bool = false
 var _tray_unread_mode: String = ""
 var _user_scrolled_up_during_gen: bool = false
+var _bg_archive_thread: Thread = null
+var _bg_archive_loading: bool = false
+var _bg_archive_for_project: bool = false
+var _bg_archive_gen: int = 0
+var _last_scroll_autosave_ms: int = 0
 var status_controls_popup: StatusControlsPopup = null
 var image_viewer_modal: ImageViewerModal = null
 var pending_attachments: Array = []
@@ -525,6 +541,25 @@ func _finish_startup_async() -> void:
 	settings_drawer.export_session_requested.connect(func(): session_manager.export_session(story.current_mode, story.get_active_log(), quest, api))
 	settings_drawer.import_session_requested.connect(session_manager.open_session_picker)
 
+	remote_manager = RemoteHostManager.new()
+	remote_manager.on_build_host_snapshot = Callable(self, "_build_remote_host_snapshot")
+	remote_manager.on_execute_host_action = Callable(self, "_execute_remote_host_action")
+	remote_manager.client_connected.connect(_on_remote_client_connected)
+	remote_manager.client_disconnected.connect(_on_remote_client_disconnected)
+	remote_manager.client_state_received.connect(_on_remote_client_state_received)
+	remote_manager.toast_requested.connect(show_toast)
+	add_child(remote_manager)
+
+	remote_modal = RemoteConnectModal.new()
+	add_child(remote_modal)
+	remote_modal.setup(remote_manager)
+	if settings_drawer != null:
+		if settings_drawer.has_method("set_remote_manager"):
+			settings_drawer.set_remote_manager(remote_manager)
+		if settings_drawer.has_signal("open_remote_modal_requested"):
+			settings_drawer.open_remote_modal_requested.connect(_on_open_remote_modal_pressed)
+	_setup_remote_client_banner()
+
 	_bind_events()
 	status_controls_popup = StatusControlsPopup.new()
 	add_child(status_controls_popup)
@@ -543,6 +578,10 @@ func _finish_startup_async() -> void:
 	status_controls_popup.merge_project_agents_requested.connect(func(): _handle_project_agents_slash_command("merge"))
 	status_controls_popup.toggle_mcp_global.connect(_on_toggle_mcp_global)
 	status_controls_popup.toggle_mcp_server.connect(_on_toggle_mcp_server)
+	status_controls_popup.export_session_requested.connect(func(): session_manager.export_session(story.current_mode, story.get_active_log(), quest, api))
+	status_controls_popup.import_session_requested.connect(session_manager.open_session_picker)
+	status_controls_popup.clear_session_requested.connect(_on_clear_mode_pressed)
+	status_controls_popup.open_last_sandbox_requested.connect(_on_open_last_sandbox_requested)
 	status_controls_popup.closed.connect(_sync_status_drawer_chevron)
 	project_picker_modal = ProjectPickerModal.new()
 	add_child(project_picker_modal)
@@ -583,8 +622,10 @@ func _finish_startup_async() -> void:
 	_set_startup_progress("Восстановление сессии и истории...")
 
 	if session_manager.has_auto_save():
-		var saved_data: Dictionary = session_manager.load_auto_save()
+		var saved_data: Dictionary = session_manager.load_auto_save_fast()
 		_restore_session_state(saved_data, true)
+		if bool(saved_data.get("_is_tail_only", false)):
+			_start_bg_history_archive_load(str(saved_data.get("_full_archive_path", "")), int(saved_data.get("tail_offset", 0)), false)
 		initial_mode = str(saved_data.get("mode", "chat"))
 		if saved_data.has("ui_state") and saved_data["ui_state"] is Dictionary:
 			restore_sandbox_on_start = bool((saved_data["ui_state"] as Dictionary).get("sandbox_active", false))
@@ -624,6 +665,7 @@ func _finish_startup_async() -> void:
 	_hide_startup_overlay()
 	get_tree().create_timer(0.75).timeout.connect(func(): _startup_settle_done = true)
 	call_deferred("_refresh_free_vendors_models_async")
+	call_deferred("_run_startup_slash_commands")
 	_log_step("Main._ready: инициализация успешно завершена (mode=%s, sandbox=%s)" % [initial_mode, str(restore_sandbox_on_start)])
 
 	if pending_to_resume.size() > 0:
@@ -721,8 +763,15 @@ func _bind_events() -> void:
 		ui["_sync_feed_vbar_cb"] = Callable(self, "_sync_feed_vscrollbar_values")
 		var nat_vb: VScrollBar = m_sc_w.get_v_scroll_bar()
 		if nat_vb != null:
-			nat_vb.value_changed.connect(func(_v: float):
+			nat_vb.value_changed.connect(func(new_v: float):
 				var now_ms_v: int = Time.get_ticks_msec()
+				var prev_sv: float = float(ui.get("_last_nat_scroll_v", new_v))
+				ui["_last_nat_scroll_v"] = new_v
+				if not _syncing_feed_vbar and not _kb_applying_scroll and now_ms_v >= int(ui.get("_programmatic_scroll_until_ms", 0)) and not ui.has("_prepend_lock"):
+					if new_v < prev_sv - 4.0:
+						NarrativeManager.notify_user_scroll(ui, true)
+						if is_generating:
+							_user_scrolled_up_during_gen = true
 				if not _kb_applying_scroll and now_ms_v >= _kb_anim_lock_until_ms:
 					_kb_locked_bottom_y = float(m_sc_w.scroll_vertical) + m_sc_w.size.y - _last_bot_reserve_h
 				_sync_feed_vscrollbar_values()
@@ -731,15 +780,17 @@ func _bind_events() -> void:
 					if ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
 						live_auto_now = bool((ui["_live_stream_state"] as Dictionary).get("auto_scroll", false))
 					var dist_gen: float = maxf(0.0, NarrativeManager.get_max_scroll(m_sc_w) - float(m_sc_w.scroll_vertical))
-					if not live_auto_now and dist_gen > 140.0:
+					if not live_auto_now and dist_gen > 48.0:
 						_user_scrolled_up_during_gen = true
-					elif dist_gen <= 96.0 or live_auto_now:
+					elif dist_gen <= 24.0:
 						_user_scrolled_up_during_gen = false
 				if _tray_has_unread_response:
 					_check_clear_tray_unread_on_view()
 				if _startup_settle_done and not _syncing_feed_vbar and not _kb_applying_scroll and now_ms_v >= int(ui.get("_initial_snap_until_ms", 0)) and not ui.has("_prepend_lock"):
 					_capture_current_mode_scroll_state()
-					_trigger_auto_save(false)
+					if now_ms_v - _last_scroll_autosave_ms >= 6000:
+						_last_scroll_autosave_ms = now_ms_v
+						_trigger_auto_save(false)
 			)
 			nat_vb.changed.connect(_sync_feed_vscrollbar_values)
 		m_sc_w.resized.connect(_on_messages_scroll_resized)
@@ -755,11 +806,10 @@ func _bind_events() -> void:
 			_kb_locked_bottom_y = float(m_sc_w.scroll_vertical) + m_sc_w.size.y - _last_bot_reserve_h
 			_syncing_feed_vbar = false
 			ui["_syncing_feed_vbar"] = false
+			var dist_gen_f: float = maxf(0.0, NarrativeManager.get_max_scroll(m_sc_w) - float(m_sc_w.scroll_vertical))
+			NarrativeManager.notify_user_scroll(ui, dist_gen_f > 32.0)
 			if is_generating and m_sc_w.visible:
-				var dist_gen_f: float = maxf(0.0, NarrativeManager.get_max_scroll(m_sc_w) - float(m_sc_w.scroll_vertical))
-				_user_scrolled_up_during_gen = (dist_gen_f > 140.0)
-				if dist_gen_f <= 56.0 and ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
-					(ui["_live_stream_state"] as Dictionary)["auto_scroll"] = true
+				_user_scrolled_up_during_gen = (dist_gen_f > 48.0)
 			if _tray_has_unread_response:
 				_check_clear_tray_unread_on_view()
 			if _startup_settle_done:
@@ -845,6 +895,9 @@ func _handle_back_request() -> void:
 		return
 	if vendors_modal != null and vendors_modal.visible:
 		vendors_modal.handle_back_request()
+		return
+	if remote_modal != null and remote_modal.visible:
+		remote_modal.close_modal()
 		return
 	if mcp_modal != null and mcp_modal.visible:
 		mcp_modal.close_modal()
@@ -1095,6 +1148,8 @@ func _process(delta: float) -> void:
 		ui["live_status_label"].modulate.a = 1.0
 
 func _trigger_auto_save(immediate: bool = false) -> void:
+	if remote_manager != null and remote_manager.client_active:
+		return
 	if immediate or _autosave_timer == null:
 		if _autosave_timer != null:
 			_autosave_timer.stop()
@@ -1118,6 +1173,8 @@ func _capture_current_mode_scroll_state() -> void:
 				_mode_rendered_count[story.current_mode] = (refs_d as Dictionary).size()
 
 func _flush_auto_save() -> void:
+	if _bg_archive_loading:
+		return
 	if session_manager:
 		_capture_current_mode_scroll_state()
 		var sb_state: Dictionary = sandbox_manager.export_state_for_autosave() if sandbox_manager != null else {}
@@ -1630,6 +1687,10 @@ func _on_queue_item_interrupt(item_id: String) -> void:
 		_dispatch_next_queued_request()
 
 func _request_stop_generation(clear_all_queue: bool, is_steer_interrupt: bool = false) -> void:
+	if remote_manager != null and remote_manager.client_active:
+		remote_manager.client_send_action("stop_generation", {"clear_queue": clear_all_queue})
+		show_toast("⏹️ Команда остановки отправлена на сервер")
+		return
 	_stop_holding = false
 	_stop_hold_elapsed = 0.0
 	if clear_all_queue:
@@ -1653,6 +1714,39 @@ func _request_stop_generation(clear_all_queue: bool, is_steer_interrupt: bool = 
 	else:
 		# Остановка во время шага MCP/Shell инструмента (когда HTTP-поток к LLM ещё не открыт)
 		_on_stream_canceled(_live_stream_text, "", {"canceled_by_user": true})
+
+func drain_queued_chat_requests_for_agent() -> Array:
+	var drained: Array = []
+	if request_queue.is_empty():
+		return drained
+	var kept: Array = []
+	for q_it in request_queue:
+		if q_it is Dictionary and str((q_it as Dictionary).get("mode", "")) == "chat":
+			drained.append((q_it as Dictionary).duplicate(true))
+		else:
+			kept.append(q_it)
+	if not drained.is_empty():
+		request_queue = kept
+		_refresh_queue_placeholders_ui()
+	return drained
+
+func consume_pending_user_collapsed_meta() -> Dictionary:
+	var copy_m: Dictionary = _pending_user_collapsed_meta.duplicate(true)
+	_pending_user_collapsed_meta.clear()
+	return copy_m
+
+func _dismiss_all_cutoff_resume_buttons() -> void:
+	if story == null:
+		return
+	var changed: bool = false
+	for e_v in story.chat_story_log:
+		if e_v is Dictionary:
+			var ed: Dictionary = e_v as Dictionary
+			if (bool(ed.get("interrupted_error", false)) or bool(ed.get("stopped_by_user", false))) and not bool(ed.get("resume_dismissed", false)):
+				ed["resume_dismissed"] = true
+				changed = true
+	if changed and story.current_mode == "chat":
+		rebuild_narrative_view()
 
 func _dispatch_next_queued_request() -> void:
 	if is_generating or _is_compressing_context:
@@ -1711,6 +1805,9 @@ func _launch_sandbox_request(target_kind: String, text: String, req_no_ctx: bool
 		sandbox_manager.edit_game(text, req_no_ctx, req_atts)
 
 func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, custom_ts: String = "", req_atts: Array = []) -> void:
+	_think_loop_retries = 0
+	_think_loop_aborted = false
+	_dismiss_all_cutoff_resume_buttons()
 	FileAttachmentManager.revalidate_for_protocol(req_atts, _get_active_protocol_name())
 	# Если текст пуст и среди вложений нет ни одного поддерживаемого файла — отвечаем мгновенно локально без обращения к LLM
 	if text == "" and not req_atts.is_empty() and not FileAttachmentManager.has_any_supported_attachment(req_atts):
@@ -1751,6 +1848,7 @@ func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, cus
 			mcp_agent.clear_paused_state()
 		begin_live_stream(text, "Отправка запроса...", "chat", req_atts)
 		var built: Dictionary = _build_chat_messages_for_llm(text, req_no_ctx, req_tmp_ctx, req_atts)
+		var col_m: Dictionary = consume_pending_user_collapsed_meta()
 		_pending_plain_chat = {
 			"user_text": text,
 			"attachments": saved_atts_meta,
@@ -1760,7 +1858,9 @@ func _launch_chat_request(text: String, req_no_ctx: bool, req_tmp_ctx: bool, cus
 			"est_prev_ctx": int(built["est_prev_ctx"]),
 			"est_msg": int(built["est_msg"]),
 			"messages": (built["messages"] as Array).duplicate(true),
-			"overflow_retried": false
+			"overflow_retried": false,
+			"action_collapsed_title": str(col_m.get("title", "")),
+			"action_collapsed_body": str(col_m.get("body", ""))
 		}
 		save_live_recovery_checkpoint(true)
 		api.send_chat(built["messages"], get_tree(), false)
@@ -1791,6 +1891,14 @@ func _submit_input() -> void:
 			_on_input_text_changed()
 			_append_system_notice_to_chat("Команда /" + cmd_name, "Неизвестная команда **/%s**.\n\nВведите `/help` чтобы посмотреть все доступные команды, или `/commands` чтобы настроить свои." % cmd_name)
 			return
+
+	# В режиме клиента отправляем сообщение напрямую на удалённый сервер
+	if remote_manager != null and remote_manager.client_active:
+		ui["input_text_edit"].text = ""
+		_on_input_text_changed()
+		remote_manager.client_send_action("send_chat", {"text": text})
+		show_toast("📡 Отправлено на сервер %s" % remote_manager.client_device_name)
+		return
 
 	# В режиме игры/песочницы при пустом тексте требуется хотя бы 1 поддерживаемый файл
 	if story.current_mode == "game" and text == "" and not FileAttachmentManager.has_any_supported_attachment(cur_atts):
@@ -1937,6 +2045,15 @@ func _extract_partial_game_narrative(raw_text: String) -> String:
 	return cleaned
 
 func _on_stream_canceled(partial_narrative: String, partial_thinking: String, stats_data: Dictionary) -> void:
+	if _think_loop_aborted:
+		_think_loop_aborted = false
+		_think_loop_buf = ""
+		_think_loop_last_check_len = 0
+		if _think_loop_retries < 1 and mcp_agent != null and mcp_agent.is_active() and mcp_agent.has_method("retry_after_reasoning_loop"):
+			_think_loop_retries += 1
+			show_toast("🔄 Размышления модели зациклились — перезапускаю шаг кратко")
+			if bool(mcp_agent.call("retry_after_reasoning_loop")):
+				return
 	active_pending_task.clear()
 	_stop_holding = false
 	_stop_hold_elapsed = 0.0
@@ -1986,17 +2103,18 @@ func _on_stream_canceled(partial_narrative: String, partial_thinking: String, st
 	clear_live_stream()
 
 	if origin_mode == "chat":
-		var u_txt: String = str(pc_copy.get("user_text", agent_snap.get("user_text", origin_action))).strip_edges()
-		if u_txt == "":
+		var already_u_comm: bool = bool(agent_snap.get("user_bubble_committed", false))
+		var u_txt: String = str(agent_snap.get("user_text", "")).strip_edges() if already_u_comm else str(pc_copy.get("user_text", agent_snap.get("user_text", origin_action))).strip_edges()
+		if not already_u_comm and u_txt == "":
 			u_txt = story.pending_user_action.strip_edges()
-		var u_ts: String = str(pc_copy.get("user_ts", agent_snap.get("user_timestamp", _pending_user_timestamp))).strip_edges()
+		var u_ts: String = (str(agent_snap.get("user_timestamp", "")) if u_txt != "" else "") if already_u_comm else str(pc_copy.get("user_ts", agent_snap.get("user_timestamp", _pending_user_timestamp))).strip_edges()
 		var c_no_ctx: bool = bool(pc_copy.get("no_context", agent_snap.get("no_context", no_context_mode)))
 		var c_tmp_ctx: bool = bool(pc_copy.get("temp_context", agent_snap.get("temp_context", temp_context_mode)))
 		var c_traces: Array = []
 		if agent_snap.has("traces") and agent_snap["traces"] is Array:
 			c_traces = (agent_snap["traces"] as Array).duplicate(true)
 		var healed: String = NarrativeManager.heal_partial_markdown(part_raw)
-		var has_real_content: bool = (healed != "")
+		var has_real_content: bool = (healed != "") or (not c_traces.is_empty())
 		var final_nar: String = ""
 		if has_real_content:
 			final_nar = healed + "\n\n> ⏹️ _Ответ остановлен пользователем_"
@@ -2164,6 +2282,9 @@ func _on_stream_finished(narrative: String, thinking: String, stats_data: Dictio
 			"user_temp_context": pc_tmp_ctx,
 			"assistant_temp_context": pc_tmp_ctx
 		}
+		if str(pc.get("action_collapsed_title", "")) != "":
+			entry["action_collapsed_title"] = str(pc.get("action_collapsed_title", ""))
+			entry["action_collapsed_body"] = str(pc.get("action_collapsed_body", ""))
 		story.chat_story_log.append(entry)
 		_pending_user_timestamp = ""
 		if not pc_no_ctx and not pc_tmp_ctx:
@@ -2346,10 +2467,10 @@ func _on_stream_error(msg: String) -> void:
 			"timestamp": _format_now_timestamp(),
 			"model": api.model_name if api != null else "",
 			"address": api.base_url if api != null else "",
-			"user_in_context": (not err_no_ctx) and (not err_tmp_ctx),
-			"assistant_in_context": false,
-			"user_temp_context": err_tmp_ctx,
-			"assistant_temp_context": false
+			"user_in_context": (not bool(interrupted_snap.get("user_bubble_committed", false)) or err_action != "") and (not err_no_ctx) and (not err_tmp_ctx),
+			"assistant_in_context": ((healed_err_part != "") or (not interrupted_mcp_calls.is_empty())) and (not err_no_ctx) and (not err_tmp_ctx),
+			"user_temp_context": (not bool(interrupted_snap.get("user_bubble_committed", false)) or err_action != "") and err_tmp_ctx,
+			"assistant_temp_context": ((healed_err_part != "") or (not interrupted_mcp_calls.is_empty())) and err_tmp_ctx
 		}
 		story.chat_story_log.append(err_entry)
 		clear_live_recovery_checkpoint()
@@ -3699,6 +3820,9 @@ func _update_fast_mode_btn_ui() -> void:
 	CommonStyle.apply_accent_button_style(btn, is_thinking and not is_locked, 8, 4, 4)
 
 func _on_fast_mode_toggled() -> void:
+	if remote_manager != null and remote_manager.client_active:
+		remote_manager.client_send_action("toggle_fast_mode")
+		return
 	var cap: Dictionary = api.get_model_reasoning_capability(api.base_url, api.model_name)
 	var cap_mode: String = str(cap.get("mode", ApiClient.REASONING_HYBRID))
 	var eff_opts: Array[String] = api.get_model_reasoning_effort_options(api.base_url, api.model_name)
@@ -3786,6 +3910,9 @@ func _update_no_context_btn_ui() -> void:
 		btn.add_theme_color_override("font_disabled_color", Color(fg.r, fg.g, fg.b, 0.55))
 
 func _on_no_context_toggled() -> void:
+	if remote_manager != null and remote_manager.client_active:
+		remote_manager.client_send_action("toggle_no_context")
+		return
 	no_context_mode = not no_context_mode
 	if no_context_mode and temp_context_mode:
 		temp_context_mode = false
@@ -3841,6 +3968,9 @@ func _update_temp_context_btn_ui() -> void:
 		btn.add_theme_color_override("font_disabled_color", Color(fg.r, fg.g, fg.b, 0.55))
 
 func _on_temp_context_toggled() -> void:
+	if remote_manager != null and remote_manager.client_active:
+		remote_manager.client_send_action("toggle_temp_context")
+		return
 	temp_context_mode = not temp_context_mode
 	if temp_context_mode and no_context_mode:
 		no_context_mode = false
@@ -4045,6 +4175,9 @@ func _on_bulk_temp_context_pressed() -> void:
 	show_toast("⏳ Все сообщения добавлены во временный контекст" if target_val else "⏱️ Временный контекст очищен")
 
 func _on_web_search_toggled() -> void:
+	if remote_manager != null and remote_manager.client_active:
+		remote_manager.client_send_action("toggle_web_search")
+		return
 	if web_search_manager == null:
 		return
 	web_search_manager.enabled = not web_search_manager.enabled
@@ -4372,6 +4505,9 @@ func update_character_ui() -> void:
 func set_ui_locked(locked: bool) -> void:
 	var was_generating: bool = is_generating
 	is_generating = locked
+	ui["_is_generating_now"] = locked
+	if not locked and ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
+		(ui["_live_stream_state"] as Dictionary)["auto_scroll"] = false
 	if locked:
 		_tray_has_error = false
 		_tray_has_unread_response = false
@@ -4412,6 +4548,8 @@ func set_ui_locked(locked: bool) -> void:
 	refresh_choices()
 
 func begin_live_stream(user_text: String, status_text: String = "", target_mode: String = "", user_attachments: Array = []) -> void:
+	_think_loop_buf = ""
+	_think_loop_last_check_len = 0
 	_live_stream_text = ""
 	_live_stream_clean_text = ""
 	_live_stream_shown_len = 0
@@ -4432,7 +4570,19 @@ func reset_live_stream_turn(status_text: String = "") -> void:
 	_live_stream_status = status_text
 	_live_stream_dirty = false
 	_live_stream_last_render_ms = 0
+	_think_loop_buf = ""
+	_think_loop_last_check_len = 0
 	NarrativeManager.reset_live_stream_body_for_next_step(ui, status_text, layout.current_font_size)
+
+func commit_agent_step_card_to_ui(next_status: String = "", next_user_text: String = "", next_user_atts: Array = []) -> void:
+	clear_live_stream()
+	if story != null and story.current_mode == "chat":
+		append_latest_narrative_entry()
+	else:
+		NarrativeManager.invalidate_mode_cache(ui, "chat")
+	update_smartbar_ui()
+	begin_live_stream(next_user_text, next_status, "chat", next_user_atts)
+	save_live_recovery_checkpoint(true)
 
 func set_live_stream_status(status_text: String) -> void:
 	_live_stream_status = status_text
@@ -4494,8 +4644,42 @@ func _on_token_received(delta: String) -> void:
 				NarrativeManager.pin_live_stream_bottom_if_needed(ui)
 		save_live_recovery_checkpoint(false)
 
+func _detect_reasoning_loop(buf: String) -> bool:
+	if buf.length() < 1400:
+		return false
+	var tail: String = buf.substr(maxi(0, buf.length() - 1800))
+	for clen in [48, 84, 128]:
+		if tail.length() >= clen * 4:
+			var probe: String = tail.substr(tail.length() - clen).strip_edges()
+			if probe.length() >= 28 and tail.count(probe) >= 4:
+				return true
+	var lines: PackedStringArray = tail.split("\n", false)
+	var non_empty: Array[String] = []
+	for ln in lines:
+		var s_ln: String = ln.strip_edges()
+		if s_ln.length() >= 18:
+			non_empty.append(s_ln)
+	if non_empty.size() >= 12:
+		var uniq: Dictionary = {}
+		var start_i: int = non_empty.size() - 12
+		for k in range(start_i, non_empty.size()):
+			uniq[non_empty[k].substr(0, 64)] = true
+		if uniq.size() <= 3:
+			return true
+	return false
+
 func _on_thinking_token_received(delta: String) -> void:
 	_live_thinking_pending += delta
+	_think_loop_buf += delta
+	if _think_loop_buf.length() > 4200:
+		_think_loop_buf = _think_loop_buf.substr(_think_loop_buf.length() - 3200)
+		_think_loop_last_check_len = mini(_think_loop_last_check_len, _think_loop_buf.length())
+	if not _think_loop_aborted and _think_loop_buf.length() - _think_loop_last_check_len >= 240:
+		_think_loop_last_check_len = _think_loop_buf.length()
+		if _detect_reasoning_loop(_think_loop_buf):
+			_think_loop_aborted = true
+			if api != null and api.has_method("cancel_active_request"):
+				api.call_deferred("cancel_active_request")
 	save_live_recovery_checkpoint(false)
 
 func _on_open_vendors_pressed() -> void:
@@ -4509,6 +4693,13 @@ func _on_open_mcp_pressed() -> void:
 		settings_drawer.close()
 	if mcp_modal != null:
 		mcp_modal.open_modal()
+
+func _run_startup_slash_commands() -> void:
+	if slash_manager == null or not SlashCommandManager.is_desktop_shell_supported():
+		return
+	var cnt: int = slash_manager.run_startup_commands()
+	if cnt > 0:
+		show_toast("⚡ Запущено автокоманд при старте: %d" % cnt)
 
 func _on_open_slash_commands_pressed() -> void:
 	if settings_drawer != null and settings_drawer.is_open:
@@ -4719,6 +4910,8 @@ func _execute_slash_command(cmd: Dictionary, args_str: String = "") -> void:
 		return
 
 	match cmd_name:
+		"remote":
+			_on_open_remote_modal_pressed()
 		"help":
 			_append_system_notice_to_chat("📖 /help", _format_slash_help_markdown())
 		"compact":
@@ -5789,7 +5982,9 @@ func _build_status_controls_state() -> Dictionary:
 		"project_active": project_manager != null and project_manager.is_active,
 		"project_name": project_manager.get_active_project_name() if project_manager != null else "",
 		"mcp_global_enabled": mcp_manager.global_enabled if mcp_manager != null else true,
-		"mcp_servers": mcp_manager.get_servers_summary() if mcp_manager != null else []
+		"mcp_servers": mcp_manager.get_servers_summary() if mcp_manager != null else [],
+		"has_last_sandbox_state": sandbox_manager != null and sandbox_manager.has_last_state(),
+		"last_sandbox_title": sandbox_manager.get_last_state_title() if sandbox_manager != null else ""
 	}
 
 func _sync_status_controls_popup_state() -> void:
@@ -6084,6 +6279,233 @@ func _on_toggle_mcp_server(server_id: String) -> void:
 		else:
 			settings_drawer.mark_dirty()
 	show_toast("🧩 MCP «%s»: %s" % [srv_nm, "включён" if (not cur_en) else "отключён"])
+
+func _on_open_remote_modal_pressed() -> void:
+	if settings_drawer != null and settings_drawer.is_open:
+		settings_drawer.close()
+	if remote_modal != null:
+		remote_modal.open_modal()
+
+func _setup_remote_client_banner() -> void:
+	if not ui.has("left_vbox") or _remote_client_banner != null:
+		return
+	var left_vbox: VBoxContainer = ui["left_vbox"] as VBoxContainer
+	if left_vbox == null:
+		return
+	_remote_client_banner = PanelContainer.new()
+	_remote_client_banner.visible = false
+	_remote_client_banner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var hb: HBoxContainer = HBoxContainer.new()
+	hb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hb.add_theme_constant_override("separation", 8)
+	_remote_client_banner.add_child(hb)
+
+	_remote_client_banner_lbl = Label.new()
+	_remote_client_banner_lbl.text = "🌐 Подключено к серверу"
+	_remote_client_banner_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_remote_client_banner_lbl.clip_text = true
+	_remote_client_banner_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	hb.add_child(_remote_client_banner_lbl)
+
+	var ref_b: Button = Button.new()
+	ref_b.text = "🔄"
+	ref_b.tooltip_text = "Обновить состояние с сервера"
+	ref_b.custom_minimum_size = Vector2(32, 28)
+	ref_b.pressed.connect(func():
+		if remote_manager != null:
+			remote_manager.force_refresh_client_state()
+	)
+	hb.add_child(ref_b)
+
+	var dc_b: Button = Button.new()
+	dc_b.text = "Отключиться"
+	dc_b.custom_minimum_size = Vector2(108, 28)
+	dc_b.pressed.connect(func():
+		if remote_manager != null:
+			remote_manager.disconnect_client("Отключено пользователем")
+	)
+	hb.add_child(dc_b)
+
+	left_vbox.add_child(_remote_client_banner)
+	left_vbox.move_child(_remote_client_banner, 0)
+	_style_remote_client_banner()
+
+func _style_remote_client_banner() -> void:
+	if _remote_client_banner == null:
+		return
+	var dark: bool = ThemeManager.is_dark()
+	var fg: Color = Color("#38bdf8") if dark else Color("#0369a1")
+	_remote_client_banner.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(Color(fg.r, fg.g, fg.b, 0.16 if dark else 0.12), Color(fg.r, fg.g, fg.b, 0.50), 1, 8, 10, 6))
+	if _remote_client_banner_lbl != null:
+		_remote_client_banner_lbl.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-1, 13))
+		_remote_client_banner_lbl.add_theme_color_override("font_color", fg)
+
+func _build_remote_host_snapshot() -> Dictionary:
+	var tail_entries: Array = []
+	var total_entries: int = story.chat_story_log.size() if story != null else 0
+	var start_i: int = maxi(0, total_entries - 36)
+	if story != null:
+		for i in range(start_i, total_entries):
+			var ev: Variant = story.chat_story_log[i]
+			if ev is Dictionary:
+				tail_entries.append((ev as Dictionary).duplicate(true))
+	var live_tr: Array = []
+	if mcp_agent != null and mcp_agent.has_method("peek_live_snapshot"):
+		var ps_v: Variant = mcp_agent.call("peek_live_snapshot")
+		if ps_v is Dictionary and (ps_v as Dictionary).get("traces", []) is Array:
+			live_tr = ((ps_v as Dictionary).get("traces", []) as Array).duplicate(true)
+	var q_brief: Array = []
+	for q_v in request_queue:
+		if q_v is Dictionary:
+			q_brief.append({"id": str((q_v as Dictionary).get("id", "")), "text": str((q_v as Dictionary).get("text", "")).substr(0, 120)})
+	var rev_s: String = "%d|%d|%d|%s|%s|%d|%d|%d" % [
+		total_entries,
+		1 if is_generating else 0,
+		_live_stream_text.length(),
+		_live_stream_status,
+		api.model_name if api != null else "",
+		story.chat_tokens if story != null else 0,
+		request_queue.size(),
+		live_tr.size()
+	]
+	return {
+		"rev": rev_s,
+		"mode": story.current_mode if story != null else "chat",
+		"model_name": api.model_name if api != null else "",
+		"base_url": api.base_url if api != null else "",
+		"is_generating": is_generating,
+		"live_status": _live_stream_status,
+		"live_text": _live_stream_clean_text if _live_stream_clean_text != "" else _live_stream_text,
+		"live_traces": live_tr,
+		"chat_tokens": story.chat_tokens if story != null else 0,
+		"chat_context_tokens": story.chat_context_tokens if story != null else 0,
+		"fast_mode": api.fast_mode if api != null else false,
+		"web_search": web_search_manager != null and web_search_manager.enabled,
+		"no_context": no_context_mode,
+		"temp_context": temp_context_mode,
+		"project_active": project_manager != null and project_manager.is_active,
+		"project_name": project_manager.get_active_project_name() if project_manager != null else "",
+		"queue": q_brief,
+		"total_entries": total_entries,
+		"chat_log": tail_entries
+	}
+
+func _execute_remote_host_action(act: Dictionary) -> Dictionary:
+	var kind: String = str(act.get("action", "")).strip_edges()
+	match kind:
+		"send_chat":
+			var txt: String = str(act.get("text", "")).strip_edges()
+			if txt == "":
+				return {"ok": false, "error": "Пустое сообщение"}
+			if story.current_mode != "chat":
+				set_mode("chat")
+			if is_generating:
+				_enqueue_request("chat", "chat", txt, no_context_mode, temp_context_mode, [])
+			else:
+				_launch_chat_request(txt, no_context_mode, temp_context_mode, "", [])
+			return {"ok": true}
+		"stop_generation":
+			_request_stop_generation(bool(act.get("clear_queue", false)), false)
+			return {"ok": true}
+		"toggle_fast_mode":
+			_on_fast_mode_toggled()
+			return {"ok": true}
+		"toggle_web_search":
+			_on_web_search_toggled()
+			return {"ok": true}
+		"toggle_no_context":
+			_on_no_context_toggled()
+			return {"ok": true}
+		"toggle_temp_context":
+			_on_temp_context_toggled()
+			return {"ok": true}
+		"clear_chat":
+			_on_clear_mode_pressed()
+			return {"ok": true}
+	return {"ok": false, "error": "Неизвестная команда: " + kind}
+
+func _on_remote_client_connected(info: Dictionary) -> void:
+	if _remote_local_backup.is_empty() and story != null:
+		_remote_local_backup = {
+			"chat_log": story.chat_story_log.duplicate(true),
+			"chat_tokens": story.chat_tokens,
+			"chat_context_tokens": story.chat_context_tokens,
+			"mode": story.current_mode
+		}
+	_remote_last_log_sig = ""
+	if story != null and story.current_mode != "chat":
+		set_mode("chat")
+	if _remote_client_banner != null:
+		_style_remote_client_banner()
+		var nm: String = str(info.get("name", ""))
+		var hs: String = str(info.get("host", ""))
+		var pt: int = int(info.get("port", RemoteHostManager.DEFAULT_PORT))
+		_remote_client_banner_lbl.text = "🌐 Подключено к: %s (%s:%d)" % [nm, hs, pt]
+		_remote_client_banner.visible = true
+	show_toast("🌐 Подключено к «%s» (локальная сессия сохранена)" % str(info.get("name", "")))
+
+func _on_remote_client_disconnected(reason: String) -> void:
+	if _remote_client_banner != null:
+		_remote_client_banner.visible = false
+	clear_live_stream()
+	set_ui_locked(false)
+	if not _remote_local_backup.is_empty() and story != null:
+		story.chat_story_log = (_remote_local_backup.get("chat_log", []) as Array).duplicate(true)
+		story.chat_tokens = int(_remote_local_backup.get("chat_tokens", 0))
+		story.chat_context_tokens = int(_remote_local_backup.get("chat_context_tokens", 0))
+		var prev_m: String = str(_remote_local_backup.get("mode", "chat"))
+		_remote_local_backup.clear()
+		if story.current_mode != prev_m:
+			set_mode(prev_m)
+		else:
+			rebuild_narrative_view()
+		update_smartbar_ui()
+	_remote_last_log_sig = ""
+	if reason != "":
+		show_toast("🔌 " + reason)
+
+func _on_remote_client_state_received(snap: Dictionary) -> void:
+	if story == null or remote_manager == null or not remote_manager.client_active:
+		return
+	var r_log_v: Variant = snap.get("chat_log", [])
+	var r_log: Array = r_log_v as Array if r_log_v is Array else []
+	var r_tot: int = int(snap.get("total_entries", r_log.size()))
+	var last_ts: String = str((r_log[r_log.size() - 1] as Dictionary).get("timestamp", "")) if (not r_log.is_empty() and r_log[r_log.size() - 1] is Dictionary) else ""
+	var last_len: int = str((r_log[r_log.size() - 1] as Dictionary).get("narrative", "")).length() if (not r_log.is_empty() and r_log[r_log.size() - 1] is Dictionary) else 0
+	var log_sig: String = "%d|%s|%d" % [r_tot, last_ts, last_len]
+	story.chat_tokens = int(snap.get("chat_tokens", 0))
+	story.chat_context_tokens = int(snap.get("chat_context_tokens", 0))
+	no_context_mode = bool(snap.get("no_context", false))
+	temp_context_mode = bool(snap.get("temp_context", false))
+	if log_sig != _remote_last_log_sig:
+		_remote_last_log_sig = log_sig
+		story.chat_story_log = r_log.duplicate(true)
+		rebuild_narrative_view()
+	var r_gen: bool = bool(snap.get("is_generating", false))
+	if r_gen:
+		var r_st: String = str(snap.get("live_status", "⏳ Сервер генерирует ответ..."))
+		var r_txt: String = str(snap.get("live_text", ""))
+		if not ui.has("live_stream_body"):
+			begin_live_stream("", r_st, "chat")
+		set_live_stream_status(r_st)
+		NarrativeManager.update_live_stream_card(ui, r_txt, r_st, layout.current_font_size, Callable(self, "_on_live_code_copied"), true)
+		var r_tr_v: Variant = snap.get("live_traces", [])
+		if r_tr_v is Array and not (r_tr_v as Array).is_empty():
+			update_live_stream_traces(r_tr_v as Array)
+		set_ui_locked(true)
+	else:
+		if ui.has("live_stream_body"):
+			clear_live_stream()
+		set_ui_locked(false)
+	if _remote_client_banner_lbl != null:
+		var r_mdl: String = str(snap.get("model_name", ""))
+		var r_prj: String = str(snap.get("project_name", "")) if bool(snap.get("project_active", false)) else ""
+		_remote_client_banner_lbl.text = "🌐 %s%s%s" % [
+			remote_manager.client_device_name,
+			(" · " + r_mdl) if r_mdl != "" else "",
+			(" · 📁 " + r_prj) if r_prj != "" else ""
+		]
+	update_smartbar_ui()
 
 func _setup_project_banner() -> void:
 	if not ui.has("left_vbox") or _project_banner != null:
@@ -7159,6 +7581,12 @@ func resume_interrupted_entry(entry_idx: int) -> void:
 	blocks.append("Продолжай с места обрыва с учётом дополнения пользователя." if extra_user_input != "" else "Продолжай с места обрыва.")
 
 	var resume_prompt: String = "\n\n".join(blocks)
+	var est_resume_tok: int = ApiClient.estimate_text_tokens(resume_prompt)
+	e["resume_dismissed"] = true
+	_pending_user_collapsed_meta = {
+		"title": "▶ Продолжить с места обрыва (~%d tok)%s" % [est_resume_tok, (" · + дополнение" if extra_user_input != "" else "")],
+		"body": resume_prompt
+	}
 	show_toast("▶ Продолжаю с места обрыва с вашим дополнением..." if extra_user_input != "" else "▶ Продолжаю с места обрыва...")
 	_launch_chat_request(resume_prompt, false, false, "", [])
 
@@ -7270,7 +7698,9 @@ func _enter_project_mode(dir_path: String, silent: bool = false) -> void:
 
 	if mcp_agent != null and (mcp_agent.is_paused() or mcp_agent.is_active()):
 		mcp_agent.clear_paused_state()
-	var p_ctx: Dictionary = project_manager.load_project_context(project_manager.active_project_dir)
+	var p_ctx: Dictionary = project_manager.load_project_context_fast(project_manager.active_project_dir)
+	if bool(p_ctx.get("_is_tail_only", false)):
+		_start_bg_history_archive_load(str(p_ctx.get("_full_archive_path", "")), int(p_ctx.get("tail_offset", 0)), true)
 	var p_log_v: Variant = p_ctx.get("chat_story_log", [])
 	story.chat_story_log = (p_log_v as Array).duplicate(true) if p_log_v is Array else []
 	story.chat_tokens = int(p_ctx.get("chat_tokens", 0))
@@ -7323,3 +7753,73 @@ func _exit_project_mode() -> void:
 	_sync_status_controls_popup_state()
 	_flush_auto_save()
 	show_toast("💬 Вы вернулись в обычный чат")
+
+
+func _start_bg_history_archive_load(full_path: String, tail_offset: int, for_project: bool) -> void:
+	if full_path == "" or tail_offset <= 0:
+		return
+	_bg_archive_gen += 1
+	var my_gen: int = _bg_archive_gen
+	if _bg_archive_thread != null and _bg_archive_thread.is_started():
+		_bg_archive_thread.wait_to_finish()
+	_bg_archive_loading = true
+	_bg_archive_for_project = for_project
+	_bg_archive_thread = Thread.new()
+	var err: int = _bg_archive_thread.start(Callable(self, "_bg_archive_worker").bind(full_path, tail_offset, for_project, my_gen))
+	if err != OK:
+		_bg_archive_loading = false
+		_bg_archive_thread = null
+
+func _bg_archive_worker(full_path: String, tail_offset: int, for_project: bool, my_gen: int) -> void:
+	var older: Array = SessionManager.load_older_entries_from_json_path(full_path, tail_offset, "chat_story_log")
+	call_deferred("_on_bg_history_archive_loaded", older, for_project, my_gen)
+
+func _on_bg_history_archive_loaded(older: Array, for_project: bool, my_gen: int) -> void:
+	if _bg_archive_thread != null and _bg_archive_thread.is_started():
+		_bg_archive_thread.wait_to_finish()
+	_bg_archive_thread = null
+	_bg_archive_loading = false
+	if my_gen != _bg_archive_gen or story == null or older.is_empty():
+		return
+	var in_proj_now: bool = (project_manager != null and project_manager.is_active)
+	if for_project != in_proj_now:
+		if not for_project and _regular_chat_backup.has("chat_story_log"):
+			var bk: Array = _regular_chat_backup["chat_story_log"] as Array
+			var merged_bk: Array = older.duplicate()
+			merged_bk.append_array(bk)
+			_regular_chat_backup["chat_story_log"] = merged_bk
+		return
+	var shift_n: int = older.size()
+	var merged: Array = older.duplicate()
+	merged.append_array(story.chat_story_log)
+	story.chat_story_log = merged
+	if story.current_mode == "chat":
+		var old_refs: Dictionary = ui.get("msg_card_refs", {}) as Dictionary
+		var new_refs: Dictionary = {}
+		for k in old_refs.keys():
+			var rv: Variant = old_refs[k]
+			var new_idx: int = int(k) + shift_n
+			if rv is Dictionary and (rv as Dictionary).has("idx_box") and (rv as Dictionary)["idx_box"] is Dictionary:
+				((rv as Dictionary)["idx_box"] as Dictionary)["i"] = new_idx
+			new_refs[new_idx] = rv
+		ui["msg_card_refs"] = new_refs
+		if ui.has("_feed_render_job") and ui["_feed_render_job"] is Dictionary:
+			var rj: Dictionary = ui["_feed_render_job"] as Dictionary
+			rj["log"] = story.chat_story_log
+			rj["next_idx"] = int(rj.get("next_idx", -1)) + shift_n
+		else:
+			ui["_feed_render_job"] = {
+				"gen": int(ui.get("_feed_render_gen", 0)),
+				"log": story.chat_story_log,
+				"next_idx": shift_n - 1,
+				"mode": "chat",
+				"font_size": current_font_size,
+				"on_toggle_think": Callable(self, "_on_toggle_think_by_idx"),
+				"on_copy_text": Callable(self, "_on_copy_text"),
+				"on_toggle_context": Callable(self, "_on_toggle_context_by_idx"),
+				"on_toggle_temp_context": Callable(self, "_on_toggle_temp_context_by_idx"),
+				"on_delete_message": Callable(self, "_on_delete_message_by_idx"),
+				"ready_at_ms": Time.get_ticks_msec() + 200,
+				"cooldown_frames": 0
+			}
+		_refresh_idle_status()

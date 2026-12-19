@@ -5,6 +5,8 @@ const ApiClient = preload("res://scripts/api_client.gd")
 const QuestEngine = preload("res://scripts/quest_engine.gd")
 
 const AUTO_SAVE_PATH = "user://last_session.json"
+const AUTO_SAVE_TAIL_PATH = "user://last_session_tail.json"
+const FAST_TAIL_ENTRIES: int = 16
 
 var file_dialog: FileDialog
 var session_file_dialog: FileDialog
@@ -75,9 +77,48 @@ func load_auto_save() -> Dictionary:
 	if not f:
 		return {}
 	var json = JSON.parse_string(f.get_as_text())
+	f.close()
 	if json is Dictionary:
 		return json
 	return {}
+
+func load_auto_save_fast() -> Dictionary:
+	if not has_auto_save():
+		return {}
+	if FileAccess.file_exists(AUTO_SAVE_TAIL_PATH):
+		var full_mt: int = int(FileAccess.get_modified_time(AUTO_SAVE_PATH))
+		var tail_mt: int = int(FileAccess.get_modified_time(AUTO_SAVE_TAIL_PATH))
+		if tail_mt >= full_mt - 2:
+			var tf = FileAccess.open(AUTO_SAVE_TAIL_PATH, FileAccess.READ)
+			if tf:
+				var tj = JSON.parse_string(tf.get_as_text())
+				tf.close()
+				if tj is Dictionary and int((tj as Dictionary).get("tail_offset", 0)) > 0:
+					var td: Dictionary = tj as Dictionary
+					td["_is_tail_only"] = true
+					td["_full_archive_path"] = ProjectSettings.globalize_path(AUTO_SAVE_PATH)
+					return td
+	return load_auto_save()
+
+static func load_older_entries_from_json_path(abs_path: String, expected_tail_offset: int, log_key: String = "chat_story_log") -> Array:
+	if abs_path == "" or expected_tail_offset <= 0 or not FileAccess.file_exists(abs_path):
+		return []
+	var f: FileAccess = FileAccess.open(abs_path, FileAccess.READ)
+	if f == null:
+		return []
+	var raw_txt: String = f.get_as_text()
+	f.close()
+	var parsed: Variant = JSON.parse_string(raw_txt)
+	if not (parsed is Dictionary):
+		return []
+	var full_arr_v: Variant = (parsed as Dictionary).get(log_key, [])
+	if not (full_arr_v is Array):
+		return []
+	var full_arr: Array = full_arr_v as Array
+	var take_cnt: int = mini(expected_tail_offset, full_arr.size())
+	if take_cnt <= 0:
+		return []
+	return full_arr.slice(0, take_cnt)
 
 func auto_save(current_mode: String, story_controller, quest: QuestEngine, api: ApiClient, pending_task: Dictionary = {}, sandbox_state: Dictionary = {}, ui_state: Dictionary = {}) -> void:
 	var data = {
@@ -115,7 +156,21 @@ func auto_save(current_mode: String, story_controller, quest: QuestEngine, api: 
 	}
 	var f = FileAccess.open(AUTO_SAVE_PATH, FileAccess.WRITE)
 	if f:
-		f.store_string(JSON.stringify(data, "  "))
+		f.store_string(JSON.stringify(data))
+		f.close()
+	var chat_arr: Array = story_controller.chat_story_log if story_controller.chat_story_log is Array else []
+	if chat_arr.size() > FAST_TAIL_ENTRIES + 4:
+		var tail_off: int = chat_arr.size() - FAST_TAIL_ENTRIES
+		var tail_data: Dictionary = data.duplicate(false)
+		tail_data["chat_story_log"] = chat_arr.slice(tail_off, chat_arr.size())
+		tail_data["tail_offset"] = tail_off
+		tail_data["total_chat_count"] = chat_arr.size()
+		var tf = FileAccess.open(AUTO_SAVE_TAIL_PATH, FileAccess.WRITE)
+		if tf:
+			tf.store_string(JSON.stringify(tail_data))
+			tf.close()
+	elif FileAccess.file_exists(AUTO_SAVE_TAIL_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(AUTO_SAVE_TAIL_PATH))
 
 func export_session(current_mode: String, active_log: Array, quest: QuestEngine, api: ApiClient) -> void:
 	var downloads_dir = OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS)

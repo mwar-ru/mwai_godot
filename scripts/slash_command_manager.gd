@@ -272,6 +272,15 @@ const BUILTIN_COMMANDS: Array = [
 		"agent_capable": true,
 	},
 	{
+		"name": "remote",
+		"aliases": ["lan", "tailscale", "сервер", "хост"],
+		"icon": "📡",
+		"category": "Сеть",
+		"description": "Удалённый доступ (LAN / Tailscale): сервер и подключение к другому устройству",
+		"takes_args": false,
+		"allow_while_generating": true,
+	},
+	{
 		"name": "quit",
 		"aliases": ["exit"],
 		"icon": "🚪",
@@ -450,6 +459,35 @@ func set_custom_agent_allowed(cmd_id: String, allowed: bool) -> void:
 			save_commands()
 			commands_changed.emit()
 			return
+
+func set_custom_run_on_startup(cmd_id: String, enabled_val: bool) -> void:
+	for i in range(custom_commands.size()):
+		if custom_commands[i] is Dictionary and str((custom_commands[i] as Dictionary).get("id", "")) == cmd_id:
+			(custom_commands[i] as Dictionary)["run_on_startup"] = enabled_val
+			save_commands()
+			commands_changed.emit()
+			return
+
+func get_startup_commands() -> Array:
+	var out: Array = []
+	if not is_desktop_shell_supported():
+		return out
+	for c in custom_commands:
+		if c is Dictionary:
+			var cd: Dictionary = c as Dictionary
+			if bool(cd.get("enabled", true)) and bool(cd.get("run_on_startup", false)):
+				out.append(cd.duplicate(true))
+	return out
+
+func run_startup_commands() -> int:
+	var cmds: Array = get_startup_commands()
+	var launched: int = 0
+	for c in cmds:
+		if c is Dictionary:
+			var res: Dictionary = execute_custom_command(c as Dictionary, "", true)
+			if bool(res.get("ok", false)):
+				launched += 1
+	return launched
 
 func get_agent_allowed_commands() -> Array:
 	var out: Array = []
@@ -686,6 +724,7 @@ func upsert_custom_command(data: Dictionary) -> Dictionary:
 		"script": script_text.strip_edges(),
 		"run_in_terminal": bool(data.get("run_in_terminal", false)),
 		"allow_agent": bool(data.get("allow_agent", false)),
+		"run_on_startup": bool(data.get("run_on_startup", false)),
 		"enabled": bool(data.get("enabled", true)),
 		"timeout_sec": clampi(int(data.get("timeout_sec", DEFAULT_TIMEOUT_SEC)), MIN_TIMEOUT_SEC, MAX_TIMEOUT_SEC),
 		"working_dir": str(data.get("working_dir", "")).strip_edges(),
@@ -765,6 +804,7 @@ func load_commands() -> void:
 			"script": sc,
 			"run_in_terminal": bool(d.get("run_in_terminal", false)),
 			"allow_agent": bool(d.get("allow_agent", false)),
+			"run_on_startup": bool(d.get("run_on_startup", false)),
 			"enabled": bool(d.get("enabled", true)),
 			"timeout_sec": clampi(int(d.get("timeout_sec", DEFAULT_TIMEOUT_SEC)), MIN_TIMEOUT_SEC, MAX_TIMEOUT_SEC),
 			"working_dir": str(d.get("working_dir", "")).strip_edges(),

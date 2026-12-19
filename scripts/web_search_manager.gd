@@ -94,7 +94,7 @@ static func is_web_call(server_id: String, tool_name: String) -> bool:
 	var tn: String = tool_name.strip_edges().to_lower()
 	if sid == SERVER_ID or sid == "web" or sid == "web_search" or sid == "builtin_web":
 		return true
-	return tn == "web_search" or tn == "web_fetch"
+	return tn in ["web_search", "web_fetch", "fetch_page", "fetch_url", "read_url", "http_get", "search_web"]
 
 func build_agent_system_prompt() -> String:
 	if not enabled:
@@ -490,9 +490,41 @@ func _search_yahoo_html(tree: SceneTree, query: String, max_results: int, diag: 
 				out.append({"title": t3.substr(0, 180), "url": u3, "snippet": ""})
 	return out
 
+static func _extract_dev_tags(query: String) -> Array[String]:
+	var q_l: String = " " + query.to_lower() + " "
+	var known_tags: Array[String] = [
+		"flutter", "dart", "godot", "gdscript", "python", "rust", "golang", "typescript", "javascript",
+		"react", "nextjs", "vue", "svelte", "angular", "nodejs", "docker", "kubernetes", "cmake",
+		"kotlin", "swift", "unity", "unreal", "firebase", "postgresql", "sqlite", "nginx", "linux",
+		"android", "ios", "macos", "windows", "github-actions", "git", "audioplayers", "winforms", "wpf"
+	]
+	var found: Array[String] = []
+	for t in known_tags:
+		if q_l.contains(" " + t + " ") or q_l.contains("/" + t) or q_l.contains(t + "-") or q_l.contains(t + "_") or (t.length() >= 5 and q_l.contains(t)):
+			if not found.has(t):
+				found.append(t)
+	return found
+
 func _search_stackoverflow(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
-	var url: String = "https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&site=stackoverflow&pagesize=%d&q=%s" % [clampi(max_results, 1, 8), query.uri_encode()]
+	var dev_tags: Array[String] = _extract_dev_tags(query)
+	var primary_tags: Array[String] = []
+	for t in dev_tags:
+		if not (t in ["windows", "linux", "macos", "android", "ios", "git"]):
+			primary_tags.append(t)
+			if primary_tags.size() >= 2:
+				break
+	var kws_so: Array[String] = _extract_query_keywords(query)
+	var focused_words: Array[String] = []
+	for kw in kws_so:
+		if primary_tags.has(kw):
+			continue
+		focused_words.append(kw)
+		if focused_words.size() >= 4:
+			break
+	var q_param: String = " ".join(focused_words) if not focused_words.is_empty() else query
+	var tag_param: String = ("&tagged=" + ";".join(primary_tags).uri_encode()) if not primary_tags.is_empty() else ""
+	var url: String = "https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&site=stackoverflow&pagesize=%d%s&q=%s" % [clampi(max_results, 1, 8), tag_param, q_param.uri_encode()]
 	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_GET, PackedStringArray(["Accept: application/json"]), "", 10.0)
 	if not bool(resp.get("ok", false)):
 		diag.append("StackOverflow API: " + str(resp.get("error", "ошибка")))
@@ -521,6 +553,38 @@ func _search_stackoverflow(tree: SceneTree, query: String, max_results: int, dia
 		var answered_s: String = "есть принятый ответ" if bool(it.get("is_answered", false)) else ("ответов: %d" % ans_cnt)
 		var sn_s: String = "StackOverflow · рейтинг %d · %s · теги: %s" % [sc_val, answered_s, ", ".join(tags_arr)]
 		out.append({"title": title_s, "url": link_s, "snippet": sn_s})
+	return out
+
+func _search_github_issues(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var kws: Array[String] = _extract_query_keywords(query)
+	var trimmed: String = " ".join(kws.slice(0, mini(5, kws.size()))) if not kws.is_empty() else query
+	var url: String = "https://api.github.com/search/issues?q=%s&sort=relevance&per_page=%d" % [(trimmed + " is:issue").uri_encode(), clampi(max_results, 1, 8)]
+	var hdrs: PackedStringArray = PackedStringArray(["Accept: application/vnd.github+json", "User-Agent: mwai-playground/0.8.4"])
+	var resp: Dictionary = await _http_request_raw(tree, url, HTTPClient.METHOD_GET, hdrs, "", 10.0)
+	if not bool(resp.get("ok", false)):
+		diag.append("GitHub Issues API: " + str(resp.get("error", "ошибка")))
+		return out
+	var parsed: Variant = JSON.parse_string(str(resp.get("body", "")))
+	if not (parsed is Dictionary):
+		return out
+	var items_v: Variant = (parsed as Dictionary).get("items", [])
+	if not (items_v is Array):
+		return out
+	for iv in (items_v as Array):
+		if not (iv is Dictionary):
+			continue
+		var it: Dictionary = iv as Dictionary
+		var link_s: String = str(it.get("html_url", "")).strip_edges()
+		var title_s: String = str(it.get("title", "")).strip_edges()
+		if link_s == "" or title_s == "":
+			continue
+		var body_s: String = str(it.get("body", "")).replace("\r", " ").replace("\n", " ").strip_edges()
+		if body_s.length() > 180:
+			body_s = body_s.substr(0, 180) + "..."
+		var st_s: String = str(it.get("state", "open"))
+		var cm_n: int = int(it.get("comments", 0))
+		out.append({"title": title_s, "url": link_s, "snippet": "GitHub Issue (%s · %d комм.): %s" % [st_s, cm_n, body_s]})
 	return out
 
 func _search_github_web(tree: SceneTree, query: String, max_results: int, diag: Array[String]) -> Array[Dictionary]:
@@ -828,12 +892,26 @@ static func _filter_relevant_results(query: String, results: Array[Dictionary], 
 					sc += 2
 					hits += 1
 					spec_hits += 1
-		# Жёсткий порог релевантности: если в запросе есть предметные ключевые слова (flutter, godot, apk...),
-		# страница, совпавшая только по общему слову вроде "build"/"2025", гарантированно отбрасывается!
+		# Жёсткий порог релевантности: если в запросе указана технология (flutter, godot, dart, rust, python...),
+		# результат обязан содержать хотя бы один тех-тег (иначе WinForms/C# не пролезет в запрос про Flutter!)
+		var req_dev_tags: Array[String] = _extract_dev_tags(query)
+		var primary_anchors: Array[String] = []
+		for dt_a in req_dev_tags:
+			if not (dt_a in ["windows", "linux", "macos", "android", "ios", "git"]):
+				primary_anchors.append(dt_a)
+		if not primary_anchors.is_empty():
+			var has_anchor: bool = false
+			for pa in primary_anchors:
+				if hay.contains(pa):
+					has_anchor = true
+					sc += 6
+					break
+			if not has_anchor:
+				continue
 		if has_specific and spec_hits < 1:
 			continue
 		var min_hits: int = 2 if kws.size() >= 3 else 1
-		if hits < min_hits and not (has_specific and spec_hits >= 1 and sc >= 5):
+		if hits < min_hits:
 			continue
 		if sc >= 3:
 			scored.append({"score": sc, "item": r})
@@ -934,13 +1012,33 @@ func execute_tool(tree: SceneTree, tool_name: String, arguments: Dictionary) -> 
 		elif not ddg_l.is_empty():
 			diag.append("DuckDuckGo Lite: нерелевантная выдача отклонена")
 
-	if results.is_empty() and is_dev_q:
-		var so_q: String = simp_q if simp_q != "" else active_q
+	if results.size() < mini(3, max_res) and is_dev_q:
+		var so_q: String = active_q
 		var so_r: Array[Dictionary] = await _search_stackoverflow(tree, so_q, cand_lim, diag)
 		var rel_so: Array[Dictionary] = _filter_relevant_results(query, so_r, max_res)
 		if not rel_so.is_empty():
-			engine_name = "StackOverflow"
-			results = rel_so
+			engine_name = "StackOverflow" if results.is_empty() else (engine_name + " + StackOverflow")
+			for sr_i in rel_so:
+				var dup_s: bool = false
+				for ex_i in results:
+					if str(ex_i.get("url", "")) == str(sr_i.get("url", "")):
+						dup_s = true
+						break
+				if not dup_s and results.size() < max_res:
+					results.append(sr_i)
+	if results.size() < mini(3, max_res) and is_dev_q:
+		var ghi_r: Array[Dictionary] = await _search_github_issues(tree, active_q, cand_lim, diag)
+		var rel_ghi: Array[Dictionary] = _filter_relevant_results(query, ghi_r, max_res)
+		if not rel_ghi.is_empty():
+			engine_name = "GitHub Issues" if results.is_empty() else (engine_name + " + GitHub Issues")
+			for gr_i in rel_ghi:
+				var dup_g: bool = false
+				for ex_g in results:
+					if str(ex_g.get("url", "")) == str(gr_i.get("url", "")):
+						dup_g = true
+						break
+				if not dup_g and results.size() < max_res:
+					results.append(gr_i)
 
 	if results.is_empty() and simp_q != "" and simp_q.to_lower() != active_q.to_lower():
 		var s_yh: Array[Dictionary] = await _search_yahoo_html(tree, simp_q, cand_lim, diag)

@@ -176,10 +176,10 @@ static func safe_json_stringify(val: Variant) -> String:
 
 static func _reasoning_source_priority(src: String) -> int:
 	match src:
-		"manual": return 5
-		"props": return 4
-		"metadata": return 3
-		"runtime": return 3
+		"manual": return 6
+		"metadata": return 5
+		"props": return 3
+		"runtime": return 2
 		"heuristic": return 1
 		_: return 0
 
@@ -377,6 +377,10 @@ func record_model_reasoning_capability(p_url: String, p_model: String, cap_mode:
 			norm_de = prev_de if (prev_de != "" and norm_ef.has(prev_de)) else pick_middle_reasoning_effort(norm_ef)
 	elif norm_ef.is_empty() and not prev_ef.is_empty() and cap_mode != REASONING_NONE:
 		norm_ef = prev_ef.duplicate()
+	if norm_ef.is_empty() and cap_mode != REASONING_NONE and norm_de != "" and (source == "metadata" or source == "manual"):
+		norm_ef = ["low", "medium", "high"]
+		if not norm_ef.has(norm_de):
+			norm_ef.append(norm_de)
 	if cap_mode == REASONING_NONE:
 		norm_de = ""
 		norm_ef = []
@@ -657,7 +661,10 @@ func _apply_llama_props_dict(props: Dictionary) -> int:
 				if p_n_ctx >= 1024:
 					found_ctx = p_n_ctx
 			if pd.has("reasoning_budget") and int(pd["reasoning_budget"]) == 0:
-				record_model_reasoning_capability(base_url, model_name, REASONING_NONE, "props", "llama-server: --reasoning off (reasoning_budget = 0)", true)
+				var cur_p_cap: Dictionary = get_model_reasoning_capability(base_url, model_name)
+				var cur_p_src: String = str(cur_p_cap.get("source", ""))
+				if cur_p_src != "metadata" and cur_p_src != "manual":
+					record_model_reasoning_capability(base_url, model_name, REASONING_NONE, "props", "llama-server: --reasoning off (reasoning_budget = 0)", true)
 	if found_ctx < 1024:
 		for tk in ["n_ctx", "total_ctx", "n_ctx_train", "context_length"]:
 			if props.has(tk):
@@ -669,7 +676,10 @@ func _apply_llama_props_dict(props: Dictionary) -> int:
 	if caps_v is Dictionary:
 		var cd: Dictionary = caps_v as Dictionary
 		if cd.has("supports_thinking") and not bool(cd["supports_thinking"]):
-			record_model_reasoning_capability(base_url, model_name, REASONING_NONE, "props", "llama-server: шаблон модели без размышлений", true)
+			var cur_s_cap: Dictionary = get_model_reasoning_capability(base_url, model_name)
+			var cur_s_src: String = str(cur_s_cap.get("source", ""))
+			if cur_s_src != "metadata" and cur_s_src != "manual":
+				record_model_reasoning_capability(base_url, model_name, REASONING_NONE, "props", "llama-server: шаблон модели без размышлений", true)
 	return found_ctx
 
 static func _extract_ctx_limit_from_slots(parsed: Variant) -> int:
@@ -2787,7 +2797,7 @@ func fetch_models(tree: SceneTree) -> Dictionary:
 					record_model_context_limit(base_url, m_id, ctx_lim, false)
 					ctx_updated = true
 				var r_inf: Dictionary = infer_reasoning_from_model_info(m_id, m_dict)
-				if str(r_inf.get("mode", REASONING_HYBRID)) != REASONING_HYBRID or str(r_inf.get("source", "")) == "metadata":
+				if str(r_inf.get("mode", REASONING_HYBRID)) != REASONING_HYBRID or str(r_inf.get("source", "")) == "metadata" or str(r_inf.get("default_effort", "")) != "":
 					record_model_reasoning_capability(base_url, m_id, str(r_inf["mode"]), str(r_inf.get("source", "heuristic")), str(r_inf.get("reason", "")), false, str(r_inf.get("default_effort", "")), r_inf.get("efforts", []) if (r_inf.get("efforts", []) is Array) else [])
 				if not list.has(m_id):
 					list.append(m_id)

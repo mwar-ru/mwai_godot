@@ -2,6 +2,34 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.8.4]
+### Added
+- **App-to-App LAN & Tailscale Remote Host / Client Mode** (`scripts/remote_host_manager.gd`, `scripts/ui/remote_connect_modal.gd`, `scripts/main.gd`, `scripts/settings_drawer.gd`, `scripts/slash_command_manager.gd`):
+  - Added persisted Host Server mode (`TCPServer` on `0.0.0.0:18480`, UDP LAN discovery beacon on `18481`, device name, password, configurable per-connect password policy, token revocation, and local LAN/Tailscale IP list).
+  - Added Client mode with remembered devices list (storing only host/token, never saving remote chat sessions locally), live LAN discovery, manual LAN/Tailscale connection, top `🌐 Подключено к: ...` banner, live state mirroring, action forwarding, and full local session restore on disconnect; accessible via Settings and `/remote`.
+- **Per-Step Agent Message Cards, Tool Call Timestamps & Mid-Task Queue Injection** (`scripts/mcp_agent_controller.gd`, `scripts/narrative_manager.gd`, `scripts/main.gd`):
+  - Prefixed every tool call trace header with `HH:MM:SS · ` execution timestamps.
+  - Split multi-round tool executions into separate finalized message cards per step (each with its own tokens, elapsed time, speed, thinking, and tool traces) without injecting synthetic user bubbles between steps.
+  - Drained queued chat messages immediately after each completed tool round and injected them into the active agent turn on the fly.
+- **OS Autostart, Startup Slash Commands & Live MCP Status Indicators** (`scripts/settings_drawer.gd`, `scripts/ui/mcp_modal.gd`, `scripts/slash_command_manager.gd`, `scripts/ui/slash_commands_modal.gd`, `scripts/main.gd`):
+  - Added cross-platform OS Autostart toggle (Windows Registry `HKCU\...\Run`, Linux `~/.config/autostart`, macOS `LaunchAgents`).
+  - Added `run_on_startup` flag and **«⚡ Выполнять при запуске программы»** checkbox for custom slash commands so local servers like `llama-swap`/`llama-server` can launch automatically on startup.
+  - Added live MCP working indicators in Settings Hub, Search/MCP/Commands page, and `McpModal`.
+- **Native `.ico` Frame Decoder in `project_inspect_image`** (`scripts/project_mode_manager.gd`):
+  - Added pure-GDScript decoding for embedded PNG and 32/24/8/4/1-bit DIB BMP frames inside `.ico` files.
+
+### Fixed & Improved
+- **Fast Startup for Huge Histories (1M+ tokens)** (`scripts/session_manager.gd`, `scripts/project_mode_manager.gd`, `scripts/narrative_manager.gd`, `scripts/main.gd`):
+  - Switched autosave & project context writes to compact JSON plus fast-tail caches (`*_tail.json`) and background `Thread` hydration of older history entries with capped initial feed render tail.
+- **Persistent Model Reasoning Metadata & Feed Scroll Snap-Back Fix** (`scripts/api_client.gd`, `scripts/ui/scroll_assist.gd`, `scripts/narrative_manager.gd`, `scripts/main.gd`):
+  - Raised metadata reasoning priority above `/props` and runtime heuristics so `llama-swap` / OpenAI reasoning levels persist across restarts.
+  - Notified `NarrativeManager.notify_user_scroll()` from `ScrollAssist` and custom scrollbars and restricted live auto-pinning strictly to active generation without upward scroll.
+- **Anti-Hallucination & Anti-Reasoning-Loop Guards, Web Search Overhaul, Cutoff UX & Settings Cleanup** (`scripts/mcp_agent_controller.gd`, `scripts/web_search_manager.gd`, `scripts/mcp_manager.gd`, `scripts/narrative_manager.gd`, `scripts/ui/status_controls_popup.gd`, `scripts/settings_drawer.gd`, `scripts/main.gd`):
+  - Added 0-tool hallucination/self-dialogue auto-nudge (up to 2×), live streaming `<think>` repetition loop detector with concise retry, unified `web_fetch` routing, and empty `<details>`/truncated-JSON cleanup.
+  - Upgraded `web_search` with StackOverflow tech-tag extraction, GitHub Issues API, primary-tech anchor relevance filtering, and multi-engine result merging.
+  - Auto-kept partial cutoff replies/traces in context, dismissed «▶ Продолжить с места обрыва» immediately on click or new message, and collapsed the continuation prompt with exact incoming token count.
+  - Removed «Сессия и песочница» from Settings and moved Save/Load/Reset/Sandbox actions into the expandable chat status menu (`StatusControlsPopup`).
+
 ## [0.8.3]
 ### Added
 - **Interactive HTML Demo / Preview Mode (`.mwai_preview/`) with Built-in Live-Reload Server** (`scripts/preview_server.gd`, `scripts/project_mode_manager.gd`, `scripts/main.gd`, `scripts/settings_drawer.gd`):

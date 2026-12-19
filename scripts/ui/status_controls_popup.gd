@@ -16,6 +16,10 @@ signal select_project_requested
 signal merge_project_agents_requested
 signal toggle_mcp_global
 signal toggle_mcp_server(server_id: String)
+signal export_session_requested
+signal import_session_requested
+signal clear_session_requested
+signal open_last_sandbox_requested
 signal closed
 
 var is_open: bool = false
@@ -43,6 +47,10 @@ var _btn_project_merge_agents: Button = null
 var _mcp_section_hdr: Label = null
 var _btn_mcp_global: Button = null
 var _mcp_servers_grid: GridContainer = null
+var _btn_sess_export: Button = null
+var _btn_sess_import: Button = null
+var _btn_sess_clear: Button = null
+var _btn_sess_sandbox: Button = null
 var _section_labels: Array[Label] = []
 
 func _ready() -> void:
@@ -173,6 +181,34 @@ func _build_ui() -> void:
 	_mcp_servers_grid.visible = false
 	_vbox.add_child(_mcp_servers_grid)
 
+	# Секция 6: Сессия и песочница (перенесено из Настроек)
+	_add_section_header("СЕССИЯ И ПЕСОЧНИЦА")
+	var g_sess: GridContainer = _make_grid()
+	_btn_sess_export = _make_item_btn("💾 Сохранить сессию", func():
+		close()
+		export_session_requested.emit()
+	)
+	_btn_sess_import = _make_item_btn("📂 Загрузить сессию", func():
+		close()
+		import_session_requested.emit()
+	)
+	g_sess.add_child(_btn_sess_export)
+	g_sess.add_child(_btn_sess_import)
+	_vbox.add_child(g_sess)
+
+	_btn_sess_clear = _make_item_btn("🗑 Сбросить текущий чат / сессию", func():
+		close()
+		clear_session_requested.emit()
+	)
+	_vbox.add_child(_btn_sess_clear)
+
+	_btn_sess_sandbox = _make_item_btn("🕹️ Вернуться в песочницу", func():
+		close()
+		open_last_sandbox_requested.emit()
+	)
+	_btn_sess_sandbox.visible = false
+	_vbox.add_child(_btn_sess_sandbox)
+
 	apply_theme()
 
 func _add_section_header(title: String) -> Label:
@@ -221,7 +257,7 @@ func apply_theme() -> void:
 		lbl.add_theme_font_size_override("font_size", hdr_fs)
 		lbl.add_theme_color_override("font_color", pal["text_muted"])
 
-	for b in [_btn_fast, _btn_web, _btn_ctx, _btn_tmp, _btn_bulk_main, _btn_bulk_tmp, _btn_compress, _btn_find, _btn_attach, _btn_clip_cache, _btn_project_mode, _btn_project_select, _btn_project_merge_agents, _btn_mcp_global]:
+	for b in [_btn_fast, _btn_web, _btn_ctx, _btn_tmp, _btn_bulk_main, _btn_bulk_tmp, _btn_compress, _btn_find, _btn_attach, _btn_clip_cache, _btn_project_mode, _btn_project_select, _btn_project_merge_agents, _btn_mcp_global, _btn_sess_export, _btn_sess_import, _btn_sess_clear, _btn_sess_sandbox]:
 		if b != null:
 			b.add_theme_font_size_override("font_size", btn_fs)
 	_style_neutral_btn(_btn_compress, "compress")
@@ -232,6 +268,10 @@ func apply_theme() -> void:
 	_style_neutral_btn(_btn_project_select, "folder_open")
 	_style_neutral_btn(_btn_project_merge_agents, "refresh")
 	_style_neutral_btn(_btn_mcp_global, "globe")
+	_style_neutral_btn(_btn_sess_export, "save")
+	_style_neutral_btn(_btn_sess_import, "folder_open")
+	_style_colored_btn(_btn_sess_clear, "trash", Color("#f87171") if dark else Color("#dc2626"), true)
+	_style_colored_btn(_btn_sess_sandbox, "play", pal["accent"], true)
 
 func _style_neutral_btn(btn: Button, icon_name: String) -> void:
 	if btn == null:
@@ -411,6 +451,23 @@ func sync_state(state: Dictionary) -> void:
 				sb_btn.tooltip_text = "Включить или отключить MCP «%s» (состояние сохраняется между сессиями)" % sname
 				_style_colored_btn(sb_btn, "context_on" if sen else "context_off", green_c if mcp_global_on else pal["text_muted"], sen and mcp_global_on)
 				_mcp_servers_grid.add_child(sb_btn)
+	if _btn_sess_export != null:
+		_btn_sess_export.disabled = is_gen
+	if _btn_sess_import != null:
+		_btn_sess_import.disabled = is_gen
+	if _btn_sess_clear != null:
+		_btn_sess_clear.disabled = is_gen
+		_style_colored_btn(_btn_sess_clear, "trash", red_c, true)
+	if _btn_sess_sandbox != null:
+		var has_sb: bool = bool(state.get("has_last_sandbox_state", false))
+		_btn_sess_sandbox.visible = has_sb
+		_btn_sess_sandbox.disabled = is_gen
+		if has_sb:
+			var sb_t: String = str(state.get("last_sandbox_title", "")).strip_edges()
+			if sb_t.length() > 30:
+				sb_t = sb_t.substr(0, 28) + "…"
+			_btn_sess_sandbox.text = ("🕹️ Песочница: " + sb_t) if sb_t != "" else "🕹️ Вернуться в песочницу"
+			_style_colored_btn(_btn_sess_sandbox, "play", accent, true)
 	if is_open:
 		call_deferred("_position_panel")
 

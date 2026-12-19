@@ -18,6 +18,7 @@ var _desc_input: LineEdit = null
 var _script_edit: CodeEdit = null
 var _terminal_chk: CheckBox = null
 var _agent_chk: CheckBox = null
+var _startup_chk: CheckBox = null
 var _terminal_hint_lbl: Label = null
 var _timeout_row: HBoxContainer = null
 var _timeout_spin: SpinBox = null
@@ -42,6 +43,7 @@ func _reset_draft() -> void:
 		"script": "",
 		"run_in_terminal": false,
 		"allow_agent": false,
+		"run_on_startup": false,
 		"timeout_sec": SlashCommandManager.DEFAULT_TIMEOUT_SEC,
 		"working_dir": "",
 	}
@@ -53,6 +55,7 @@ func _load_draft_from_entry(d: Dictionary) -> void:
 		"script": str(d.get("script", "")),
 		"run_in_terminal": bool(d.get("run_in_terminal", false)),
 		"allow_agent": bool(d.get("allow_agent", false)),
+		"run_on_startup": bool(d.get("run_on_startup", false)),
 		"timeout_sec": int(d.get("timeout_sec", SlashCommandManager.DEFAULT_TIMEOUT_SEC)),
 		"working_dir": str(d.get("working_dir", "")),
 	}
@@ -537,6 +540,15 @@ func _build_editor_card(parent: VBoxContainer, shell_info: Dictionary, main_f: i
 	_agent_chk.toggled.connect(func(v: bool): _draft["allow_agent"] = v)
 	vb.add_child(_agent_chk)
 
+	_startup_chk = CheckBox.new()
+	_startup_chk.text = "⚡ Выполнять при запуске программы"
+	_startup_chk.button_pressed = bool(_draft.get("run_on_startup", false))
+	_startup_chk.tooltip_text = "Автоматически запускать эту команду каждый раз при открытии программы (например, для автозапуска локального llama-swap / llama-server)."
+	_startup_chk.add_theme_font_size_override("font_size", small_f)
+	_startup_chk.add_theme_color_override("font_color", pal["text"])
+	_startup_chk.toggled.connect(func(v: bool): _draft["run_on_startup"] = v)
+	vb.add_child(_startup_chk)
+
 	_terminal_hint_lbl = Label.new()
 	_terminal_hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_terminal_hint_lbl.add_theme_font_size_override("font_size", tiny_f)
@@ -612,6 +624,7 @@ func _on_save_pressed() -> void:
 		"script": str(_draft.get("script", "")),
 		"run_in_terminal": bool(_draft.get("run_in_terminal", false)),
 		"allow_agent": bool(_draft.get("allow_agent", false)),
+		"run_on_startup": bool(_draft.get("run_on_startup", false)),
 		"timeout_sec": int(_draft.get("timeout_sec", SlashCommandManager.DEFAULT_TIMEOUT_SEC)),
 		"working_dir": str(_draft.get("working_dir", "")),
 		"enabled": true,
@@ -722,6 +735,21 @@ func _build_custom_list_card(parent: VBoxContainer, main_f: int, small_f: int, t
 					_agent_chk.set_pressed_no_signal(v)
 		)
 		row_h.add_child(ag_chk)
+
+		var st_chk: CheckBox = CheckBox.new()
+		st_chk.text = "⚡ Старт"
+		st_chk.button_pressed = bool(d.get("run_on_startup", false))
+		st_chk.tooltip_text = "Автоматически запускать /%s при старте программы" % cname
+		st_chk.add_theme_font_size_override("font_size", tiny_f)
+		st_chk.add_theme_color_override("font_color", pal["text_muted"])
+		st_chk.toggled.connect(func(v: bool):
+			slash_manager.set_custom_run_on_startup(cid, v)
+			if _editing_id == cid:
+				_draft["run_on_startup"] = v
+				if _startup_chk != null and is_instance_valid(_startup_chk):
+					_startup_chk.set_pressed_no_signal(v)
+		)
+		row_h.add_child(st_chk)
 
 		var run_btn: Button = Button.new()
 		run_btn.text = "▶"

@@ -233,6 +233,24 @@ func _rebuild_ui() -> void:
 	title.add_theme_color_override("font_color", pal["text"])
 	hdr.add_child(title)
 
+	var act_mcp_n: int = mcp_manager.get_active_count() + (custom_api_manager.get_active_count() if custom_api_manager != null else 0)
+	var tot_mcp_n: int = mcp_manager.servers.size() + (custom_api_manager.apis.size() if custom_api_manager != null else 0)
+	var mcp_live_badge: Label = Label.new()
+	if not mcp_manager.global_enabled:
+		mcp_live_badge.text = "⚪ MCP выкл"
+		mcp_live_badge.add_theme_color_override("font_color", pal["text_muted"])
+	elif act_mcp_n > 0:
+		mcp_live_badge.text = "🟢 Работает (%d)" % act_mcp_n
+		mcp_live_badge.add_theme_color_override("font_color", ok_col)
+	elif tot_mcp_n > 0:
+		mcp_live_badge.text = "🟡 0/%d" % tot_mcp_n
+		mcp_live_badge.add_theme_color_override("font_color", Color("#f59e0b"))
+	else:
+		mcp_live_badge.text = "⚪ Нет серверов"
+		mcp_live_badge.add_theme_color_override("font_color", pal["text_muted"])
+	mcp_live_badge.add_theme_font_size_override("font_size", CommonStyle.ui_font_size(-1, 12))
+	hdr.add_child(mcp_live_badge)
+
 	var close_btn: Button = Button.new()
 	close_btn.text = "✕"
 	close_btn.custom_minimum_size = Vector2(36, 34)

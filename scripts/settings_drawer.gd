@@ -8,6 +8,7 @@ signal export_session_requested
 signal import_session_requested
 signal open_vendors_requested
 signal open_mcp_requested
+signal open_remote_modal_requested
 signal open_slash_commands_requested
 signal ui_scale_changed
 signal bg_pattern_changed
@@ -36,6 +37,7 @@ var address_to_last_model: Dictionary = {}
 var api: ApiClient
 var vendor_manager: VendorManager = VendorManager.new()
 var mcp_manager: McpManager = null
+var remote_manager: RemoteHostManager = null
 var custom_api_manager: CustomApiManager = null
 var sound_manager: SoundManager = null
 var slash_manager: SlashCommandManager = null
@@ -137,6 +139,9 @@ func set_git_manager(gm: GitGithubManager) -> void:
 	else:
 		_dirty_rebuild = true
 
+func set_remote_manager(p_rem: RemoteHostManager) -> void:
+	remote_manager = p_rem
+
 func set_mcp_managers(p_mcp: McpManager, p_capi: CustomApiManager) -> void:
 	mcp_manager = p_mcp
 	custom_api_manager = p_capi
@@ -209,13 +214,101 @@ func _make_flow(parent: VBoxContainer, h_sep: int = 6, v_sep: int = 6) -> HFlowC
 func _get_mcp_status_counts() -> Dictionary:
 	var conf: int = 0
 	var conn: int = 0
+	var tools_total: int = 0
+	var global_on: bool = true
 	if mcp_manager != null:
+		global_on = mcp_manager.global_enabled
 		conf += mcp_manager.servers.size()
 		conn += mcp_manager.get_active_count()
+		for srv_v in mcp_manager.servers:
+			if srv_v is Dictionary:
+				var sd: Dictionary = srv_v as Dictionary
+				if bool(sd.get("enabled", false)) and sd.get("tools", []) is Array:
+					tools_total += (sd.get("tools", []) as Array).size()
 	if custom_api_manager != null:
 		conf += custom_api_manager.apis.size()
 		conn += custom_api_manager.get_active_count()
-	return {"configured": conf, "connected": conn}
+	return {
+		"configured": conf,
+		"connected": conn,
+		"tools": tools_total,
+		"global_enabled": global_on,
+		"working": global_on and conn > 0
+	}
+
+static func is_os_autostart_supported() -> bool:
+	return OS.has_feature("windows") or OS.has_feature("linux") or OS.has_feature("macos")
+
+static func _os_autostart_flag_path() -> String:
+	return "user://os_autostart.flag"
+
+static func is_os_autostart_enabled() -> bool:
+	if not is_os_autostart_supported():
+		return false
+	if OS.has_feature("linux"):
+		var h_l: String = OS.get_environment("HOME").strip_edges()
+		if h_l != "":
+			return FileAccess.file_exists(h_l.path_join(".config/autostart/mwar-ai-playground.desktop"))
+	elif OS.has_feature("macos"):
+		var h_m: String = OS.get_environment("HOME").strip_edges()
+		if h_m != "":
+			return FileAccess.file_exists(h_m.path_join("Library/LaunchAgents/ru.mwar.aiplayground.plist"))
+	return FileAccess.file_exists(_os_autostart_flag_path())
+
+static func set_os_autostart_enabled(enable: bool) -> Dictionary:
+	if not is_os_autostart_supported():
+		return {"ok": false, "error": "Автозапуск ОС поддерживается только на Windows, Linux и macOS"}
+	var exe_p: String = OS.get_executable_path().strip_edges()
+	if exe_p == "":
+		return {"ok": false, "error": "Не удалось определить путь к исполняемому файлу"}
+	if OS.has_feature("windows"):
+		var reg_key: String = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+		var out_arr: Array = []
+		var rc: int = 0
+		if enable:
+			var win_exe: String = exe_p.replace("/", "\\")
+			rc = OS.execute("reg", ["add", reg_key, "/v", "mwarAIPlayground", "/t", "REG_SZ", "/d", "\"" + win_exe + "\"", "/f"], out_arr, true)
+		else:
+			rc = OS.execute("reg", ["delete", reg_key, "/v", "mwarAIPlayground", "/f"], out_arr, true)
+		if enable and rc != 0:
+			return {"ok": false, "error": "Ошибка реестра Windows (код %d)" % rc}
+		if enable:
+			var ff: FileAccess = FileAccess.open(_os_autostart_flag_path(), FileAccess.WRITE)
+			if ff != null:
+				ff.store_string("1")
+				ff.close()
+		elif FileAccess.file_exists(_os_autostart_flag_path()):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(_os_autostart_flag_path()))
+		return {"ok": true}
+	elif OS.has_feature("linux"):
+		var home_l: String = OS.get_environment("HOME").strip_edges()
+		var dir_l: String = home_l.path_join(".config/autostart")
+		var desk_p: String = dir_l.path_join("mwar-ai-playground.desktop")
+		if enable:
+			DirAccess.make_dir_recursive_absolute(dir_l)
+			var fl: FileAccess = FileAccess.open(desk_p, FileAccess.WRITE)
+			if fl == null:
+				return {"ok": false, "error": "Не удалось записать " + desk_p}
+			fl.store_string("[Desktop Entry]\nType=Application\nName=mwar's AI Playground\nExec=\"" + exe_p + "\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n")
+			fl.close()
+		elif FileAccess.file_exists(desk_p):
+			DirAccess.remove_absolute(desk_p)
+		return {"ok": true}
+	elif OS.has_feature("macos"):
+		var home_m: String = OS.get_environment("HOME").strip_edges()
+		var dir_m: String = home_m.path_join("Library/LaunchAgents")
+		var plist_p: String = dir_m.path_join("ru.mwar.aiplayground.plist")
+		if enable:
+			DirAccess.make_dir_recursive_absolute(dir_m)
+			var fm: FileAccess = FileAccess.open(plist_p, FileAccess.WRITE)
+			if fm == null:
+				return {"ok": false, "error": "Не удалось записать " + plist_p}
+			fm.store_string("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>ru.mwar.aiplayground</string>\n<key>ProgramArguments</key><array><string>" + exe_p + "</string></array>\n<key>RunAtLoad</key><true/>\n</dict></plist>\n")
+			fm.close()
+		elif FileAccess.file_exists(plist_p):
+			DirAccess.remove_absolute(plist_p)
+		return {"ok": true}
+	return {"ok": false, "error": "ОС не поддерживается"}
 
 func _compute_update_ui_sig() -> String:
 	var upd_n: Node = get_node_or_null("/root/UpdateManager")
@@ -255,14 +348,16 @@ func _get_page_title(page_id: String) -> String:
 			return "🎨 Оформление и экран"
 		"sounds":
 			return "🔔 Звуки и уведомления"
-		"session":
-			return "💾 Сессия и песочница"
 		"updates":
-			return "🚀 Обновления"
+			return "🚀 Система и обновления"
 		_:
 			return "⚙️ Настройки"
 
 func navigate_to_page(page_id: String) -> void:
+	if page_id == "remote":
+		close()
+		open_remote_modal_requested.emit()
+		return
 	if _current_page == page_id:
 		return
 	_current_page = page_id
@@ -486,11 +581,21 @@ func build_ui() -> void:
 		var mcp_counts_h: Dictionary = _get_mcp_status_counts()
 		var mcp_conn_h: int = int(mcp_counts_h["connected"])
 		var mcp_conf_h: int = int(mcp_counts_h["configured"])
-		var mcp_sub_h: String = ("%d актив." % mcp_conn_h) if mcp_conn_h > 0 else (("0/%d" % mcp_conf_h) if mcp_conf_h > 0 else "нет")
+		var mcp_glob_h: bool = bool(mcp_counts_h.get("global_enabled", true))
+		var mcp_tools_h: int = int(mcp_counts_h.get("tools", 0))
+		var mcp_sub_h: String = ""
+		if not mcp_glob_h:
+			mcp_sub_h = "⚪ выкл"
+		elif mcp_conn_h > 0:
+			mcp_sub_h = "🟢 работает (%d%s)" % [mcp_conn_h, (" · %d инстр." % mcp_tools_h) if mcp_tools_h > 0 else ""]
+		elif mcp_conf_h > 0:
+			mcp_sub_h = "🟡 0/%d" % mcp_conf_h
+		else:
+			mcp_sub_h = "нет"
 		var ws_prov_h: String = web_search_manager.search_provider if web_search_manager != null else "auto"
 		var ws_lbl_h: String = "Авто" if ws_prov_h == "auto" else ws_prov_h.capitalize()
 		var cmd_cnt_h: int = slash_manager.custom_commands.size() if (slash_manager != null and SlashCommandManager.is_desktop_shell_supported()) else 0
-		var tools_sub: String = "Поиск: %s · MCP: %s · /команд: %d" % [ws_lbl_h, mcp_sub_h, cmd_cnt_h]
+		var tools_sub: String = "MCP: %s · Поиск: %s · /команд: %d" % [mcp_sub_h, ws_lbl_h, cmd_cnt_h]
 		_make_hub_row(root_vbox, "🌐", "Поиск, MCP и команды", tools_sub, "search_tools")
 
 		var git_prov_h: String = git_manager.get_provider_label() if git_manager != null else "GitHub"
@@ -520,8 +625,19 @@ func build_ui() -> void:
 			snd_sub = "%s · громкость %d%%" % [sm_lbl, sound_manager.volume_percent]
 		_make_hub_row(root_vbox, "🔔", "Звуки и уведомления", snd_sub, "sounds")
 
-		var sess_sub: String = "Экспорт, импорт и очистка чата" + (" · песочница" if has_last_sandbox_state else "")
-		_make_hub_row(root_vbox, "💾", "Сессия и песочница", sess_sub, "session")
+		var rem_sub: String = "Подключение между устройствами (LAN / Tailscale)"
+		var rem_badge: bool = false
+		if remote_manager != null:
+			if remote_manager.client_active:
+				rem_sub = "📱 Подключено к: %s (%s)" % [remote_manager.client_device_name, remote_manager.client_host]
+				rem_badge = true
+			elif remote_manager.is_server_running():
+				rem_sub = "🟢 Сервер активен · %s (порт %d)" % [remote_manager.device_name, remote_manager.server_port]
+				rem_badge = true
+			else:
+				var sv_n: int = remote_manager.saved_devices.size()
+				rem_sub = "⚪ Сервер выкл" + ((" · сохранённых: %d" % sv_n) if sv_n > 0 else " · LAN / Tailscale")
+		_make_hub_row(root_vbox, "📡", "Удалённый доступ (LAN / Tailscale)", rem_sub, "remote", rem_badge)
 
 		var upd_node_h: Node = get_node_or_null("/root/UpdateManager")
 		var rel_h_var: Variant = upd_node_h.get("last_release_info") if upd_node_h != null else {}
@@ -530,9 +646,9 @@ func build_ui() -> void:
 		var has_upd_h: bool = (not rel_h.is_empty()) and lat_v_h != "" and lat_v_h != "<null>"
 		if has_upd_h and upd_node_h != null and upd_node_h.has_method("compare_semver"):
 			has_upd_h = int(upd_node_h.call("compare_semver", lat_v_h, ver_str)) > 0
-		var auto_u_h: bool = bool(upd_node_h.get("auto_check_updates")) if upd_node_h != null else true
-		var upd_sub: String = ("Доступно обновление v%s!" % lat_v_h) if has_upd_h else ("Установлена v%s · автопроверка %s" % [ver_str, "вкл" if auto_u_h else "выкл"])
-		_make_hub_row(root_vbox, "🚀", "Обновления", upd_sub, "updates", has_upd_h)
+		var os_as_h: String = (" · автозапуск ОС вкл" if is_os_autostart_enabled() else "") if is_os_autostart_supported() else ""
+		var upd_sub: String = ("Доступно обновление v%s!" % lat_v_h) if has_upd_h else ("v%s%s" % [ver_str, os_as_h])
+		_make_hub_row(root_vbox, "🚀", "Система и обновления", upd_sub, "updates", has_upd_h)
 
 	elif _current_page == "model_context":
 		# ===== 1. МОДЕЛЬ И КОНТЕКСТ =====
@@ -830,11 +946,37 @@ func build_ui() -> void:
 		var mcp_counts: Dictionary = _get_mcp_status_counts()
 		var mcp_conf: int = int(mcp_counts["configured"])
 		var mcp_conn: int = int(mcp_counts["connected"])
+		var mcp_glob_on: bool = bool(mcp_counts.get("global_enabled", true))
+		var mcp_tools_cnt: int = int(mcp_counts.get("tools", 0))
+		var mcp_st_panel: PanelContainer = PanelContainer.new()
+		mcp_st_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var mcp_ok_c: Color = Color("#22c55e") if dark else Color("#15803d")
+		var mcp_warn_c: Color = Color("#f59e0b") if dark else Color("#b45309")
+		var mcp_dot_col: Color = mcp_ok_c if (mcp_glob_on and mcp_conn > 0) else (pal["text_muted"] if not mcp_glob_on else (mcp_warn_c if mcp_conf > 0 else pal["text_muted"]))
+		mcp_st_panel.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(Color(mcp_dot_col.r, mcp_dot_col.g, mcp_dot_col.b, 0.10 if dark else 0.08), Color(mcp_dot_col.r, mcp_dot_col.g, mcp_dot_col.b, 0.35), 1, 8, 10, 6))
+		var mcp_st_lbl: Label = Label.new()
+		mcp_st_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		mcp_st_lbl.add_theme_font_size_override("font_size", small_f)
+		mcp_st_lbl.add_theme_color_override("font_color", mcp_dot_col if (mcp_glob_on and mcp_conn > 0) else pal["text"])
+		if not mcp_glob_on:
+			mcp_st_lbl.text = "⚪ Статус MCP: отключён глобально (можно включить в меню над чатом)"
+		elif mcp_conn > 0:
+			mcp_st_lbl.text = "🟢 Статус MCP: работает · активных серверов/API: %d · инструментов: %d" % [mcp_conn, mcp_tools_cnt]
+		elif mcp_conf > 0:
+			mcp_st_lbl.text = "🟡 Статус MCP: настроен (%d), но сейчас активных подключений 0" % mcp_conf
+		else:
+			mcp_st_lbl.text = "⚪ Статус MCP: серверы не добавлены (работают встроенные инструменты)"
+		mcp_st_panel.add_child(mcp_st_lbl)
+		sec_tools.add_child(mcp_st_panel)
+		sec_tools.move_child(mcp_st_panel, 1)
+
 		var mcp_open_btn: Button = Button.new()
-		if mcp_conn > 0:
+		if not mcp_glob_on:
+			mcp_open_btn.text = "⚪ MCP (выкл)"
+		elif mcp_conn > 0:
 			mcp_open_btn.text = "🟢 MCP (%d)" % mcp_conn
 		elif mcp_conf > 0:
-			mcp_open_btn.text = "🔴 MCP (0/%d)" % mcp_conf
+			mcp_open_btn.text = "🟡 MCP (0/%d)" % mcp_conf
 		else:
 			mcp_open_btn.text = "🧩 MCP"
 		mcp_open_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2045,85 +2187,32 @@ func build_ui() -> void:
 					_rebuild_preserving_scroll()
 				)
 				sec_auth.add_child(save_auth_btn)
-	elif _current_page == "session":
-		# ===== 6. СЕССИЯ И ПЕСОЧНИЦА =====
-		var sec_sess: VBoxContainer = _make_section_card(root_vbox, "💾 Сессия и песочница")
-		var sess_row: HBoxContainer = HBoxContainer.new()
-		sess_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		sess_row.add_theme_constant_override("separation", 8)
-		sec_sess.add_child(sess_row)
-
-		var export_btn: Button = Button.new()
-		export_btn.text = "💾 Сохранить"
-		export_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		export_btn.custom_minimum_size = Vector2(0, 36)
-		export_btn.clip_text = true
-		export_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		CommonStyle.apply_accent_button_style(export_btn, false, 8, 8, 4)
-		export_btn.pressed.connect(func():
-			close()
-			export_session_requested.emit()
-		)
-		sess_row.add_child(export_btn)
-
-		var import_btn: Button = Button.new()
-		import_btn.text = "📂 Загрузить"
-		import_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		import_btn.custom_minimum_size = Vector2(0, 36)
-		import_btn.clip_text = true
-		import_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		CommonStyle.apply_accent_button_style(import_btn, false, 8, 8, 4)
-		import_btn.pressed.connect(func():
-			close()
-			import_session_requested.emit()
-		)
-		sess_row.add_child(import_btn)
-
-		var clear_btn: Button = Button.new()
-		clear_btn.text = "🗑 Сбросить"
-		clear_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		clear_btn.custom_minimum_size = Vector2(0, 36)
-		clear_btn.clip_text = true
-		clear_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		var danger_col: Color = Color("#f87171") if dark else Color("#dc2626")
-		var clr_sb: StyleBoxFlat = StyleBoxFlat.new()
-		clr_sb.bg_color = Color(danger_col.r, danger_col.g, danger_col.b, 0.12)
-		clr_sb.border_color = Color(danger_col.r, danger_col.g, danger_col.b, 0.50)
-		clr_sb.set_border_width_all(1)
-		clr_sb.set_corner_radius_all(8)
-		clr_sb.content_margin_left = 8
-		clr_sb.content_margin_right = 8
-		clr_sb.content_margin_top = 4
-		clr_sb.content_margin_bottom = 4
-		clear_btn.add_theme_stylebox_override("normal", clr_sb)
-		var clr_hv: StyleBoxFlat = clr_sb.duplicate()
-		clr_hv.bg_color = Color(danger_col.r, danger_col.g, danger_col.b, 0.22)
-		clear_btn.add_theme_stylebox_override("hover", clr_hv)
-		clear_btn.add_theme_color_override("font_color", danger_col)
-		clear_btn.pressed.connect(func():
-			close()
-			clear_requested.emit()
-		)
-		sess_row.add_child(clear_btn)
-
-		if has_last_sandbox_state:
-			var sb_btn: Button = Button.new()
-			var sb_title: String = last_sandbox_title.strip_edges()
-			if sb_title.length() > 30:
-				sb_title = sb_title.substr(0, 28) + "…"
-			sb_btn.text = ("🕹️ Вернуться в песочницу: " + sb_title) if sb_title != "" else "🕹️ Вернуться в песочницу"
-			sb_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			sb_btn.custom_minimum_size = Vector2(0, 36)
-			sb_btn.clip_text = true
-			sb_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-			CommonStyle.apply_accent_button_style(sb_btn, true, 8, 10, 4)
-			sb_btn.pressed.connect(func():
-				close()
-				open_last_sandbox_requested.emit()
-			)
-			sec_sess.add_child(sb_btn)
-
 	elif _current_page == "updates":
+		# ===== СИСТЕМА И АВТОЗАПУСК =====
+		if is_os_autostart_supported():
+			var sec_sys: VBoxContainer = _make_section_card(root_vbox, "🖥️ Система и автозапуск")
+			var os_as_cb: CheckBox = CheckBox.new()
+			os_as_cb.text = "⚡ Запускать приложение при старте системы"
+			os_as_cb.add_theme_font_size_override("font_size", small_f)
+			os_as_cb.add_theme_color_override("font_color", pal["text"])
+			os_as_cb.button_pressed = is_os_autostart_enabled()
+			var os_as_status: Label = Label.new()
+			os_as_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			os_as_status.add_theme_font_size_override("font_size", small_f)
+			os_as_status.add_theme_color_override("font_color", pal["text_muted"])
+			os_as_status.text = "Также в разделе «Команды /» можно отметить свои команды галочкой «⚡ Выполнять при запуске» (например, для автоматического старта локального llama-swap / llama-server)."
+			os_as_cb.toggled.connect(func(pressed: bool):
+				var res_as: Dictionary = set_os_autostart_enabled(pressed)
+				if not bool(res_as.get("ok", false)):
+					os_as_cb.set_pressed_no_signal(is_os_autostart_enabled())
+					os_as_status.text = "❌ " + str(res_as.get("error", "Не удалось изменить автозапуск"))
+					os_as_status.add_theme_color_override("font_color", Color("#f87171"))
+				else:
+					os_as_status.text = "✅ Автозапуск ОС включён" if pressed else "⚪ Автозапуск ОС выключен"
+					os_as_status.add_theme_color_override("font_color", Color("#22c55e") if (pressed and dark) else (Color("#15803d") if pressed else pal["text_muted"]))
+			)
+			sec_sys.add_child(os_as_cb)
+			sec_sys.add_child(os_as_status)
 		# ===== 7. ОБНОВЛЕНИЯ ПРИЛОЖЕНИЯ =====
 		var sec_upd: VBoxContainer = _make_section_card(root_vbox, "🚀 Обновления приложения")
 		var upd_top_row: HBoxContainer = HBoxContainer.new()

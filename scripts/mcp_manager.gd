@@ -923,6 +923,11 @@ func strip_mcp_call_blocks(text: String) -> String:
 		var st: int = int(r.get("start", 0))
 		var en: int = int(r.get("end", 0))
 		cleaned = cleaned.substr(0, st) + cleaned.substr(en)
+	# 5) Убираем пустые HTML-обёртки <details><summary>...</summary></details> и утекшие хвосты JSON-аргументов инструментов
+	var re_empty_det: RegEx = RegEx.create_from_string("(?is)<details>\\s*<summary>[^<]*</summary>\\s*</details>")
+	cleaned = re_empty_det.sub(cleaned, "", true)
+	var re_leaked_edit_tail: RegEx = RegEx.create_from_string("(?is)\\n[^\\n]*\"old_text\"\\s*:\\s*\"[^\"]*\"\\s*,\\s*\"path\"\\s*:\\s*\"[^\"]*\"\\s*\\}+[ \\t]*$")
+	cleaned = re_leaked_edit_tail.sub(cleaned, "", true)
 	var re_blanks: RegEx = RegEx.create_from_string("\\n{3,}")
 	cleaned = re_blanks.sub(cleaned, "\n\n", true)
 	return cleaned.strip_edges()

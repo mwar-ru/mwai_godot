@@ -1292,9 +1292,9 @@ static func notify_user_scroll(ui: Dictionary, scrolled_up: bool = false) -> voi
 		var lst: Dictionary = ui["_live_stream_state"] as Dictionary
 		if scrolled_up:
 			lst["auto_scroll"] = false
-		elif sc != null and is_instance_valid(sc):
+		elif sc != null and is_instance_valid(sc) and bool(ui.get("_is_generating_now", false)):
 			var dist_b: float = maxf(0.0, get_max_scroll(sc) - float(sc.scroll_vertical))
-			if dist_b <= 56.0:
+			if dist_b <= 24.0:
 				lst["auto_scroll"] = true
 
 static func capture_visible_scroll_anchor(ui: Dictionary) -> Dictionary:
@@ -1446,12 +1446,16 @@ static func _on_messages_list_sorted(ui: Dictionary) -> void:
 		if ui.has("_sync_feed_vbar_cb") and ui["_sync_feed_vbar_cb"] is Callable:
 			(ui["_sync_feed_vbar_cb"] as Callable).call()
 
-	# 3) При активном автоскролле во время стриминга мгновенно прижимаем ленту к низу после перерасчёта высот
-	if now_ms >= int(ui.get("_user_scrolling_until_ms", 0)) and ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
+	# 3) При активном автоскролле во время стриминга прижимаем ленту к низу ТОЛЬКО если генерация активна и юзер не уходил вверх
+	if bool(ui.get("_is_generating_now", false)) and now_ms >= int(ui.get("_user_scrolling_until_ms", 0)) and ui.has("_live_stream_state") and ui["_live_stream_state"] is Dictionary:
 		var lst_s: Dictionary = ui["_live_stream_state"] as Dictionary
 		if bool(lst_s.get("auto_scroll", false)):
 			var max_s_live: float = get_max_scroll(sc)
-			if max_s_live > float(sc.scroll_vertical) + 1.0:
+			var last_p: int = int(lst_s.get("last_pinned_v", -1))
+			if last_p >= 0 and sc.scroll_vertical < last_p - 28:
+				lst_s["auto_scroll"] = false
+			elif max_s_live > float(sc.scroll_vertical) + 1.0:
+				ui["_programmatic_scroll_until_ms"] = now_ms + 80
 				sc.scroll_vertical = int(roundf(max_s_live))
 				lst_s["last_pinned_v"] = sc.scroll_vertical
 
@@ -1488,7 +1492,32 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 		else:
 			var u_col: String = "#38bdf8" if ThemeManager.is_dark() else "#1d4ed8"
 			u_bbcode = "[color=%s][b]Вы:[/b][/color] %s" % [u_col, CommonStyle.linkify_user_bbcode(action_text)]
-		if action_text != "":
+		var col_title: String = str(e.get("action_collapsed_title", "")).strip_edges()
+		var col_body: String = str(e.get("action_collapsed_body", "")).strip_edges()
+		if current_mode == "chat" and col_title != "" and col_body != "":
+			var u_col_c: String = "#38bdf8" if ThemeManager.is_dark() else "#1d4ed8"
+			var u_hdr_c: RichTextLabel = _make_rich_label("[color=%s][b]Вы:[/b][/color] %s" % [u_col_c, CommonStyle.escape_bbcode(col_title)], current_font_size)
+			u_vbox.add_child(u_hdr_c)
+			var u_det_box: PanelContainer = PanelContainer.new()
+			u_det_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			u_det_box.visible = false
+			u_det_box.add_theme_stylebox_override("panel", CommonStyle.make_flat_stylebox(Color(accent_col.r, accent_col.g, accent_col.b, 0.08), Color(accent_col.r, accent_col.g, accent_col.b, 0.28), 1, 8, 10, 8))
+			var u_det_rtl: RichTextLabel = _make_rich_label(CommonStyle.linkify_user_bbcode(col_body), maxi(13, current_font_size - 2))
+			u_det_box.add_child(u_det_rtl)
+			var u_det_btn: Button = Button.new()
+			u_det_btn.text = "▶ Показать переданный контекст продолжения"
+			u_det_btn.flat = true
+			u_det_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			u_det_btn.focus_mode = Control.FOCUS_NONE
+			u_det_btn.add_theme_color_override("font_color", accent_col)
+			u_det_btn.add_theme_font_size_override("font_size", maxi(12, current_font_size - 2))
+			u_det_btn.pressed.connect(func():
+				u_det_box.visible = not u_det_box.visible
+				u_det_btn.text = "▼ Скрыть переданный контекст продолжения" if u_det_box.visible else "▶ Показать переданный контекст продолжения"
+			)
+			u_vbox.add_child(u_det_btn)
+			u_vbox.add_child(u_det_box)
+		elif action_text != "":
 			var u_rtl: RichTextLabel = _make_rich_label(u_bbcode, current_font_size)
 			u_vbox.add_child(u_rtl)
 		else:
@@ -1668,7 +1697,7 @@ static func _build_entry_widgets(e: Dictionary, idx: int, current_mode: String, 
 		if not gen_files.is_empty():
 			a_vbox.add_child(_create_attachments_flow(gen_files, current_font_size, true))
 
-		var can_resume: bool = (current_mode == "chat") and (bool(e.get("stopped_by_user", false)) or bool(e.get("interrupted_error", false)))
+		var can_resume: bool = (current_mode == "chat") and not bool(e.get("resume_dismissed", false)) and (bool(e.get("stopped_by_user", false)) or bool(e.get("interrupted_error", false)))
 		var msg_ts: String = str(e.get("timestamp", "")).strip_edges()
 		if model_seg != "" or stats_seg != "" or fallback_meta != "" or thinking_str != "" or msg_ts != "" or can_resume:
 			var footer_fs: int = maxi(12, int(roundf(float(current_font_size) * 0.84)))
@@ -1891,7 +1920,9 @@ static func render_messages(ui: Dictionary, log_arr: Array, current_mode: String
 
 	# Мгновенный рендер видимого хвоста (учитываем _restore_tail_count при возврате в сцену с прокрученной лентой)
 	var total: int = log_arr.size()
-	var tail_count: int = maxi(INITIAL_TAIL_COUNT, int(ui.get("_restore_tail_count", INITIAL_TAIL_COUNT)))
+	var rest_b_lim: float = float(ui.get("_restore_scroll_from_bottom", 0.0))
+	var max_init_tail: int = 8 if rest_b_lim <= 40.0 else 18
+	var tail_count: int = clampi(int(ui.get("_restore_tail_count", INITIAL_TAIL_COUNT)), INITIAL_TAIL_COUNT, max_init_tail)
 	var start_idx: int = maxi(0, total - tail_count)
 
 	for i in range(start_idx, total):
@@ -2501,6 +2532,8 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	vbox.add_theme_constant_override("separation", 6)
 	panel.add_child(vbox)
 
+	var called_at_s: String = str(mc.get("called_at", "")).strip_edges()
+	var called_prefix: String = (called_at_s + " · ") if called_at_s != "" else ""
 	var time_part: String = "" if is_running else ((" · %d мс" % elapsed_ms) if elapsed_ms > 0 else "")
 	var status_part: String = "⏳ Выполняется..." if is_running else ("⚠️ Ошибка" if is_err else "✓ OK")
 	var rel_p_hdr: String = str(mc.get("rel_path", "")).strip_edges()
@@ -2519,7 +2552,7 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 	hdr_btn.add_theme_font_size_override("font_size", maxi(13, int(roundf(float(font_size) * 0.86))))
 	hdr_btn.add_theme_color_override("font_color", run_c if is_running else (err_c if is_err else ok_c))
 	hdr_btn.add_theme_color_override("font_hover_color", accent_c)
-	hdr_btn.text = "%s 🧩 MCP · %s → %s%s · %s%s" % ["▼" if is_open else "▶", srv_name, tool_name, extra_part, status_part, time_part]
+	hdr_btn.text = "%s %s🧩 MCP · %s → %s%s · %s%s" % ["▼" if is_open else "▶", called_prefix, srv_name, tool_name, extra_part, status_part, time_part]
 	vbox.add_child(hdr_btn)
 
 	if not is_running:
@@ -2540,7 +2573,7 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 		details.scale = Vector2.ONE
 		details.modulate.a = 1.0
 		mc["expanded"] = false
-		hdr_btn.text = "▶ 🧩 MCP · %s → %s%s · %s%s" % [srv_name, tool_name, extra_part, status_part, time_part]
+		hdr_btn.text = "▶ %s🧩 MCP · %s → %s%s · %s%s" % [called_prefix, srv_name, tool_name, extra_part, status_part, time_part]
 
 	var toggle_trace_cb: Callable = func():
 		var next_open: bool = not details.visible
@@ -2555,7 +2588,7 @@ static func _create_mcp_trace_card(mc: Dictionary, font_size: int, on_copy_text:
 			details.scale = Vector2.ONE
 			details.modulate.a = 1.0
 			mc["expanded"] = true
-			hdr_btn.text = "▼ 🧩 MCP · %s → %s%s · %s%s" % [srv_name, tool_name, extra_part, status_part, time_part]
+			hdr_btn.text = "▼ %s🧩 MCP · %s → %s%s · %s%s" % [called_prefix, srv_name, tool_name, extra_part, status_part, time_part]
 		else:
 			collapse_trace_direct.call()
 
@@ -3486,7 +3519,7 @@ static func _heal_live_inline_md(s: String) -> String:
 	return out
 
 static func pin_live_stream_bottom_if_needed(ui: Dictionary) -> void:
-	if not ui.has("_live_stream_state") or not ui.has("messages_scroll"):
+	if not bool(ui.get("_is_generating_now", false)) or not ui.has("_live_stream_state") or not ui.has("messages_scroll"):
 		return
 	if Time.get_ticks_msec() < int(ui.get("_user_scrolling_until_ms", 0)):
 		return
