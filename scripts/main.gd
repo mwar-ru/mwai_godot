@@ -1746,7 +1746,7 @@ func _dismiss_all_cutoff_resume_buttons() -> void:
 				ed["resume_dismissed"] = true
 				changed = true
 	if changed and story.current_mode == "chat":
-		rebuild_narrative_view()
+		rebuild_narrative()
 
 func _dispatch_next_queued_request() -> void:
 	if is_generating or _is_compressing_context:
@@ -6458,7 +6458,7 @@ func _on_remote_client_disconnected(reason: String) -> void:
 		if story.current_mode != prev_m:
 			set_mode(prev_m)
 		else:
-			rebuild_narrative_view()
+			rebuild_narrative()
 		update_smartbar_ui()
 	_remote_last_log_sig = ""
 	if reason != "":
@@ -6480,7 +6480,7 @@ func _on_remote_client_state_received(snap: Dictionary) -> void:
 	if log_sig != _remote_last_log_sig:
 		_remote_last_log_sig = log_sig
 		story.chat_story_log = r_log.duplicate(true)
-		rebuild_narrative_view()
+		rebuild_narrative()
 	var r_gen: bool = bool(snap.get("is_generating", false))
 	if r_gen:
 		var r_st: String = str(snap.get("live_status", "⏳ Сервер генерирует ответ..."))
@@ -7581,7 +7581,7 @@ func resume_interrupted_entry(entry_idx: int) -> void:
 	blocks.append("Продолжай с места обрыва с учётом дополнения пользователя." if extra_user_input != "" else "Продолжай с места обрыва.")
 
 	var resume_prompt: String = "\n\n".join(blocks)
-	var est_resume_tok: int = ApiClient.estimate_text_tokens(resume_prompt)
+	var est_resume_tok: int = ApiClient.estimate_tokens(resume_prompt)
 	e["resume_dismissed"] = true
 	_pending_user_collapsed_meta = {
 		"title": "▶ Продолжить с места обрыва (~%d tok)%s" % [est_resume_tok, (" · + дополнение" if extra_user_input != "" else "")],
@@ -7813,12 +7813,12 @@ func _on_bg_history_archive_loaded(older: Array, for_project: bool, my_gen: int)
 				"log": story.chat_story_log,
 				"next_idx": shift_n - 1,
 				"mode": "chat",
-				"font_size": current_font_size,
-				"on_toggle_think": Callable(self, "_on_toggle_think_by_idx"),
-				"on_copy_text": Callable(self, "_on_copy_text"),
-				"on_toggle_context": Callable(self, "_on_toggle_context_by_idx"),
-				"on_toggle_temp_context": Callable(self, "_on_toggle_temp_context_by_idx"),
-				"on_delete_message": Callable(self, "_on_delete_message_by_idx"),
+				"font_size": (layout.current_font_size if layout != null else 16),
+				"on_toggle_think": _on_toggle_think_index,
+				"on_copy_text": func(_txt: String): show_toast("📋 Сообщение скопировано"),
+				"on_toggle_context": _on_toggle_context_index,
+				"on_toggle_temp_context": _on_toggle_temp_context_index,
+				"on_delete_message": _on_delete_message_index,
 				"ready_at_ms": Time.get_ticks_msec() + 200,
 				"cooldown_frames": 0
 			}

@@ -652,7 +652,7 @@ func _commit_agent_step_card(step_commentary: String) -> void:
 	var u_stats: Dictionary = {}
 	if show_user:
 		var tot_in: int = step_p_tok if step_p_tok > 0 else (_est_prev_ctx_tokens + _est_user_msg_tokens)
-		var msg_in: int = mini(tot_in, _est_user_msg_tokens if _step_cards_emitted == 0 else ApiClient.estimate_text_tokens(_cur_step_user_text))
+		var msg_in: int = mini(tot_in, _est_user_msg_tokens if _step_cards_emitted == 0 else ApiClient.estimate_tokens(_cur_step_user_text))
 		var prev_in: int = maxi(0, tot_in - msg_in)
 		u_stats = {"prompt_tokens": tot_in, "prev_context_tokens": prev_in, "message_tokens": msg_in}
 	var st_dict: Dictionary = _cur_step_stats.duplicate(true)
