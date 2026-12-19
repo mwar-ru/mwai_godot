@@ -2,6 +2,16 @@
 
 All notable changes to **mwar's AI Playground** are documented in this file.
 
+## [0.8.7]
+### Fixed & Improved
+- **Instant Client Message Visibility** (`scripts/main.gd`):
+  - Exported `live_user_text` and `live_sender_device` in `_build_remote_host_snapshot()`, rendered an immediate optimistic user bubble on client send, and synced host `live_user_text` onto the live card while generating instead of waiting until the final reply.
+- **Reduced Remote Host/Client Lag** (`scripts/remote_host_manager.gd`, `scripts/main.gd`):
+  - Added separate `log_rev` query parameter and delta check so `chat_log` (36 deep-duplicated entries) is only serialized and sent when history actually changes, not on every live token tick.
+  - Cached host `project_tree_rev` disk scanning for 5 seconds per project directory and gated client `update_smartbar_ui()` behind a state signature.
+- **Independent Per-Device Scrolling** (`scripts/narrative_manager.gd`, `scripts/main.gd`):
+  - Added `_keep_scroll_for_next_live_card` so a device scrolled up reading history stays locked in place even when another device submits a new message with non-empty `live_user_text`.
+
 ## [0.8.6]
 ### Added & Improved
 - **Vision Inspection for Project Images** (`scripts/project_mode_manager.gd`, `scripts/mcp_agent_controller.gd`):

@@ -3271,8 +3271,10 @@ static func begin_live_stream_card(ui: Dictionary, user_text: String, status_tex
 	ui["_live_stream_user_attachments"] = user_attachments.duplicate(true)
 	ui["_live_stream_last_traces"] = []
 	ui["_live_stream_last_raw"] = ""
-	var allow_auto_init: bool = true
-	if user_text == "" and ui.has("messages_scroll"):
+	var force_keep_sc: bool = bool(ui.get("_keep_scroll_for_next_live_card", false))
+	ui.erase("_keep_scroll_for_next_live_card")
+	var allow_auto_init: bool = not force_keep_sc
+	if allow_auto_init and user_text == "" and ui.has("messages_scroll"):
 		var sc_init: ScrollContainer = ui["messages_scroll"] as ScrollContainer
 		if sc_init != null and is_instance_valid(sc_init) and sc_init.visible:
 			var dist_init: float = maxf(0.0, get_max_scroll(sc_init) - float(sc_init.scroll_vertical))

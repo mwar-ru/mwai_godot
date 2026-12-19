@@ -30,6 +30,12 @@ var _remote_last_live_text: String = ""
 var _remote_last_live_status: String = ""
 var _remote_last_live_thinking: String = ""
 var _remote_last_live_traces_sig: String = ""
+var _remote_last_live_user_text: String = ""
+var _remote_optimistic_user_text: String = ""
+var _remote_last_smartbar_sig: String = ""
+var _remote_cached_tree_rev: String = ""
+var _remote_cached_tree_dir: String = ""
+var _remote_cached_tree_rev_ms: int = 0
 var _dbg_last_scroll_log_ms: int = 0
 var _remote_project_active: bool = false
 var _remote_project_name: String = ""
@@ -1967,6 +1973,16 @@ func _submit_input() -> void:
 	if remote_manager != null and remote_manager.client_active:
 		ui["input_text_edit"].text = ""
 		_on_input_text_changed()
+		_remote_optimistic_user_text = text
+		_remote_last_live_user_text = text
+		_remote_last_live_text = ""
+		_remote_last_live_status = "📤 Отправка на хост..."
+		_remote_last_live_thinking = ""
+		_remote_last_live_traces_sig = ""
+		if not is_generating:
+			clear_live_stream()
+			ui.erase("_keep_scroll_for_next_live_card")
+			begin_live_stream(text, "📤 Отправка на хост...", "chat")
 		remote_manager.client_send_action("send_chat", {"text": text})
 		show_toast("📡 Отправлено на сервер %s" % remote_manager.client_device_name)
 		return
@@ -6592,16 +6608,33 @@ func _build_remote_host_snapshot(query_params: Dictionary = {}) -> Dictionary:
 	var p_active_now: bool = project_manager != null and project_manager.is_active
 	var tree_rev_now: String = ""
 	if p_active_now:
-		var root_list: Dictionary = _build_remote_project_tree_listing("")
-		var e_arr_v: Variant = root_list.get("entries", [])
-		var e_cnt_now: int = (e_arr_v as Array).size() if e_arr_v is Array else 0
-		var e_names_s: String = ""
-		if e_arr_v is Array:
-			for e_it in (e_arr_v as Array):
-				if e_it is Dictionary:
-					e_names_s += str((e_it as Dictionary).get("name", "")) + ","
-		tree_rev_now = (project_manager.active_project_dir + "|" + str(e_cnt_now) + "|" + e_names_s).sha256_text().substr(0, 12)
-	var rev_s: String = "%d|%d|%d|%s|%s|%d|%d|%d|%s|%s|%d|%d|%d|%d|%s|%d|%d|%s|%s" % [
+		var cur_pd: String = project_manager.active_project_dir
+		var now_tr_ms: int = Time.get_ticks_msec()
+		if cur_pd != _remote_cached_tree_dir or now_tr_ms - _remote_cached_tree_rev_ms >= 5000:
+			var root_list: Dictionary = _build_remote_project_tree_listing("")
+			var e_arr_v: Variant = root_list.get("entries", [])
+			var e_cnt_now: int = (e_arr_v as Array).size() if e_arr_v is Array else 0
+			var e_names_s: String = ""
+			if e_arr_v is Array:
+				for e_it in (e_arr_v as Array):
+					if e_it is Dictionary:
+						e_names_s += str((e_it as Dictionary).get("name", "")) + ","
+			_remote_cached_tree_dir = cur_pd
+			_remote_cached_tree_rev = (cur_pd + "|" + str(e_cnt_now) + "|" + e_names_s).sha256_text().substr(0, 12)
+			_remote_cached_tree_rev_ms = now_tr_ms
+		tree_rev_now = _remote_cached_tree_rev
+	var live_u_now: String = ""
+	if is_generating and _active_gen_mode == "chat":
+		live_u_now = _active_gen_action if _active_gen_action != "" else str(ui.get("_live_stream_user_text", ""))
+	var last_ts_h: String = ""
+	var last_len_h: int = 0
+	if story != null and total_entries > 0:
+		var last_eh: Variant = story.chat_story_log[total_entries - 1]
+		if last_eh is Dictionary:
+			last_ts_h = str((last_eh as Dictionary).get("timestamp", ""))
+			last_len_h = str((last_eh as Dictionary).get("narrative", "")).length()
+	var log_rev_now: String = "%d|%s|%d" % [total_entries, last_ts_h, last_len_h]
+	var rev_s: String = "%d|%d|%d|%s|%s|%d|%d|%d|%s|%s|%d|%d|%d|%d|%s|%d|%d|%s|%s|%d" % [
 		total_entries,
 		1 if is_generating else 0,
 		_live_stream_text.length(),
@@ -6620,13 +6653,15 @@ func _build_remote_host_snapshot(query_params: Dictionary = {}) -> Dictionary:
 		_live_output_tokens,
 		_live_thinking_text.length(),
 		str(int(_live_elapsed_sec)),
-		tree_rev_now
+		tree_rev_now,
+		live_u_now.length()
 	]
-	if str(query_params.get("rev", "")) == rev_s and str(query_params.get("ws_rev", "")) == ws_rev:
-		return {"unchanged": true, "rev": rev_s, "ws_rev": ws_rev}
-	var tail_entries: Array = []
+	var send_log_now: bool = (str(query_params.get("log_rev", "")) != log_rev_now)
+	if str(query_params.get("rev", "")) == rev_s and str(query_params.get("ws_rev", "")) == ws_rev and not send_log_now:
+		return {"unchanged": true, "rev": rev_s, "ws_rev": ws_rev, "log_rev": log_rev_now}
 	var start_i: int = maxi(0, total_entries - 36)
-	if story != null:
+	var tail_entries: Array = []
+	if send_log_now and story != null:
 		for i in range(start_i, total_entries):
 			var ev: Variant = story.chat_story_log[i]
 			if ev is Dictionary:
@@ -6639,6 +6674,7 @@ func _build_remote_host_snapshot(query_params: Dictionary = {}) -> Dictionary:
 	var out: Dictionary = {
 		"rev": rev_s,
 		"ws_rev": ws_rev,
+		"log_rev": log_rev_now,
 		"mode": story.current_mode if story != null else "chat",
 		"model_name": api.model_name if api != null else "",
 		"base_url": api.base_url if api != null else "",
@@ -6651,6 +6687,8 @@ func _build_remote_host_snapshot(query_params: Dictionary = {}) -> Dictionary:
 		"live_elapsed_sec": _live_elapsed_sec,
 		"live_tokens": _live_output_tokens,
 		"live_thinking": _live_thinking_text.substr(maxi(0, _live_thinking_text.length() - 3500)),
+		"live_user_text": live_u_now,
+		"live_sender_device": _pending_sender_device if is_generating else "",
 		"live_text": _live_stream_clean_text if _live_stream_clean_text != "" else _live_stream_text,
 		"live_traces": live_tr,
 		"chat_tokens": story.chat_tokens if story != null else 0,
@@ -6667,9 +6705,10 @@ func _build_remote_host_snapshot(query_params: Dictionary = {}) -> Dictionary:
 		"pending_approval": _approval_active_info.duplicate(true) if has_approval else {},
 		"queue": q_brief,
 		"total_entries": total_entries,
-		"tail_offset": start_i,
-		"chat_log": tail_entries
+		"tail_offset": start_i
 	}
+	if send_log_now:
+		out["chat_log"] = tail_entries
 	if str(query_params.get("ws_rev", "")) != ws_rev:
 		out["workspace"] = {
 			"theme_env": theme_env,
@@ -6820,6 +6859,9 @@ func _on_remote_client_connected(info: Dictionary) -> void:
 	_remote_last_live_status = ""
 	_remote_last_live_thinking = ""
 	_remote_last_live_traces_sig = ""
+	_remote_last_live_user_text = ""
+	_remote_optimistic_user_text = ""
+	_remote_last_smartbar_sig = ""
 	_remote_project_active = false
 	_remote_project_name = ""
 	_remote_last_tree_rev = ""
@@ -6886,6 +6928,9 @@ func _on_remote_client_disconnected(reason: String) -> void:
 	_remote_last_live_status = ""
 	_remote_last_live_thinking = ""
 	_remote_last_live_traces_sig = ""
+	_remote_last_live_user_text = ""
+	_remote_optimistic_user_text = ""
+	_remote_last_smartbar_sig = ""
 	_remote_project_active = false
 	_remote_project_name = ""
 	_remote_last_tree_rev = ""
@@ -6932,32 +6977,32 @@ func _on_remote_client_state_received(snap: Dictionary) -> void:
 		web_search_manager.search_provider = str(snap.get("web_search_provider", web_search_manager.search_provider))
 	if project_manager != null and snap.has("project_agent_mode"):
 		project_manager.set_agent_mode(str(snap.get("project_agent_mode", "auto")), false)
-	_remote_local_backup["remote_tail_offset"] = int(snap.get("tail_offset", 0))
-	var r_log_v: Variant = snap.get("chat_log", [])
-	var r_log: Array = r_log_v as Array if r_log_v is Array else []
-	var r_tot: int = int(snap.get("total_entries", r_log.size()))
-	var last_ts: String = str((r_log[r_log.size() - 1] as Dictionary).get("timestamp", "")) if (not r_log.is_empty() and r_log[r_log.size() - 1] is Dictionary) else ""
-	var last_len: int = str((r_log[r_log.size() - 1] as Dictionary).get("narrative", "")).length() if (not r_log.is_empty() and r_log[r_log.size() - 1] is Dictionary) else 0
-	var log_sig: String = "%d|%s|%d" % [r_tot, last_ts, last_len]
 	story.chat_tokens = int(snap.get("chat_tokens", 0))
 	story.chat_context_tokens = int(snap.get("chat_context_tokens", 0))
 	no_context_mode = bool(snap.get("no_context", false))
 	temp_context_mode = bool(snap.get("temp_context", false))
-	if log_sig != _remote_last_log_sig:
-		var first_remote_sync: bool = (_remote_last_log_sig == "")
-		_remote_last_log_sig = log_sig
-		if not first_remote_sync and ui.has("messages_scroll"):
-			var r_sc: ScrollContainer = ui["messages_scroll"] as ScrollContainer
-			if r_sc != null and is_instance_valid(r_sc) and r_sc.visible:
-				var r_dist_b: float = maxf(0.0, NarrativeManager.get_max_scroll(r_sc) - float(r_sc.scroll_vertical))
-				ui["_restore_scroll_from_bottom"] = 0.0 if r_dist_b <= 56.0 else r_dist_b
-				var r_refs: Variant = ui.get("msg_card_refs", {})
-				if r_refs is Dictionary and (r_refs as Dictionary).size() > 0:
-					ui["_restore_tail_count"] = (r_refs as Dictionary).size()
-		else:
-			ui["_restore_scroll_from_bottom"] = 0.0
-		story.chat_story_log = r_log.duplicate(true)
-		rebuild_narrative()
+	if snap.has("chat_log") and snap.get("chat_log", null) is Array:
+		_remote_local_backup["remote_tail_offset"] = int(snap.get("tail_offset", 0))
+		var r_log: Array = snap.get("chat_log", []) as Array
+		var r_tot: int = int(snap.get("total_entries", r_log.size()))
+		var last_ts: String = str((r_log[r_log.size() - 1] as Dictionary).get("timestamp", "")) if (not r_log.is_empty() and r_log[r_log.size() - 1] is Dictionary) else ""
+		var last_len: int = str((r_log[r_log.size() - 1] as Dictionary).get("narrative", "")).length() if (not r_log.is_empty() and r_log[r_log.size() - 1] is Dictionary) else 0
+		var log_sig: String = "%d|%s|%d" % [r_tot, last_ts, last_len]
+		if log_sig != _remote_last_log_sig:
+			var first_remote_sync: bool = (_remote_last_log_sig == "")
+			_remote_last_log_sig = log_sig
+			if not first_remote_sync and ui.has("messages_scroll"):
+				var r_sc: ScrollContainer = ui["messages_scroll"] as ScrollContainer
+				if r_sc != null and is_instance_valid(r_sc) and r_sc.visible:
+					var r_dist_b: float = maxf(0.0, NarrativeManager.get_max_scroll(r_sc) - float(r_sc.scroll_vertical))
+					ui["_restore_scroll_from_bottom"] = 0.0 if r_dist_b <= 56.0 else r_dist_b
+					var r_refs: Variant = ui.get("msg_card_refs", {})
+					if r_refs is Dictionary and (r_refs as Dictionary).size() > 0:
+						ui["_restore_tail_count"] = (r_refs as Dictionary).size()
+			else:
+				ui["_restore_scroll_from_bottom"] = 0.0
+			story.chat_story_log = r_log.duplicate(true)
+			rebuild_narrative()
 	var r_prj_act: bool = bool(snap.get("project_active", false))
 	var r_prj_nm: String = str(snap.get("project_name", "")) if r_prj_act else ""
 	var r_tree_rev: String = str(snap.get("project_tree_rev", "")) if r_prj_act else ""
@@ -6984,14 +7029,32 @@ func _on_remote_client_state_received(snap: Dictionary) -> void:
 		var r_tok: int = int(snap.get("live_tokens", 0))
 		var r_th: String = str(snap.get("live_thinking", ""))
 		var r_txt: String = str(snap.get("live_text", ""))
+		var r_u_txt: String = str(snap.get("live_user_text", ""))
 		if not is_generating:
 			set_ui_locked(true)
-		if not ui.has("live_stream_body"):
+		var local_scrolled_up_r: bool = false
+		if ui.has("messages_scroll"):
+			var sc_r_chk: ScrollContainer = ui["messages_scroll"] as ScrollContainer
+			if sc_r_chk != null and is_instance_valid(sc_r_chk) and sc_r_chk.visible:
+				var r_cur_dist: float = maxf(0.0, NarrativeManager.get_max_scroll(sc_r_chk) - float(sc_r_chk.scroll_vertical))
+				local_scrolled_up_r = (r_cur_dist > 56.0)
+		var user_just_sent_here: bool = (_remote_optimistic_user_text != "" and (r_u_txt == _remote_optimistic_user_text or r_u_txt == ""))
+		var need_new_live_card: bool = (not ui.has("live_stream_body")) or (r_u_txt != "" and r_u_txt != _remote_last_live_user_text)
+		if need_new_live_card:
+			var eff_u_txt: String = r_u_txt if r_u_txt != "" else _remote_optimistic_user_text
+			_remote_last_live_user_text = eff_u_txt
+			if r_u_txt != "" and r_u_txt == _remote_optimistic_user_text:
+				_remote_optimistic_user_text = ""
 			_remote_last_live_text = ""
 			_remote_last_live_status = ""
 			_remote_last_live_thinking = ""
 			_remote_last_live_traces_sig = ""
-			begin_live_stream("", r_st, "chat")
+			if local_scrolled_up_r and not user_just_sent_here:
+				ui["_keep_scroll_for_next_live_card"] = true
+			else:
+				ui.erase("_keep_scroll_for_next_live_card")
+			clear_live_stream()
+			begin_live_stream(eff_u_txt, r_st, "chat")
 		if r_st != _remote_last_live_status:
 			set_live_stream_status(r_st)
 		if ui.has("live_status_label") and ui["live_status_label"] is Label and is_instance_valid(ui["live_status_label"]):
@@ -7020,12 +7083,22 @@ func _on_remote_client_state_received(snap: Dictionary) -> void:
 				_remote_last_live_traces_sig = tr_sig
 				update_live_stream_traces(r_tr_arr)
 	else:
-		if ui.has("live_stream_body"):
-			clear_live_stream()
-		_remote_last_live_text = ""
-		_remote_last_live_status = ""
-		_remote_last_live_thinking = ""
-		_remote_last_live_traces_sig = ""
+		var wait_opt: bool = false
+		if _remote_optimistic_user_text != "":
+			if story != null and not story.chat_story_log.is_empty():
+				var last_rv: Variant = story.chat_story_log[story.chat_story_log.size() - 1]
+				if last_rv is Dictionary and str((last_rv as Dictionary).get("action", "")).strip_edges() == _remote_optimistic_user_text.strip_edges():
+					_remote_optimistic_user_text = ""
+			if _remote_optimistic_user_text != "":
+				wait_opt = true
+		if not wait_opt:
+			if ui.has("live_stream_body"):
+				clear_live_stream()
+			_remote_last_live_text = ""
+			_remote_last_live_status = ""
+			_remote_last_live_thinking = ""
+			_remote_last_live_traces_sig = ""
+			_remote_last_live_user_text = ""
 		if is_generating:
 			set_ui_locked(false)
 	var pa_v: Variant = snap.get("pending_approval", {})
@@ -7046,7 +7119,20 @@ func _on_remote_client_state_received(snap: Dictionary) -> void:
 			(" · " + r_mdl) if r_mdl != "" else "",
 			(" · 📁 " + r_prj) if r_prj != "" else ""
 		]
-	update_smartbar_ui()
+	var sb_sig: String = "%s|%d|%d|%d|%d|%d|%d|%s|%s" % [
+		str(snap.get("model_name", "")),
+		story.chat_tokens,
+		story.chat_context_tokens,
+		1 if (api != null and api.fast_mode) else 0,
+		1 if no_context_mode else 0,
+		1 if temp_context_mode else 0,
+		1 if (web_search_manager != null and web_search_manager.enabled) else 0,
+		project_manager.agent_mode if project_manager != null else "auto",
+		str(snap.get("project_name", "")) if r_prj_act else ""
+	]
+	if sb_sig != _remote_last_smartbar_sig:
+		_remote_last_smartbar_sig = sb_sig
+		update_smartbar_ui()
 
 func _setup_project_banner() -> void:
 	if not ui.has("left_vbox") or _project_banner != null:

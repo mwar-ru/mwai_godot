@@ -44,6 +44,7 @@ var _client_poll_timer: float = 0.0
 var _client_poll_in_flight: bool = false
 var _client_last_rev: String = ""
 var _client_last_ws_rev: String = ""
+var _client_last_log_rev: String = ""
 var _client_fail_count: int = 0
 var _http_poll: HTTPRequest = null
 var _http_action: HTTPRequest = null
@@ -688,6 +689,7 @@ func _on_auth_request_completed(result: int, response_code: int, _headers: Packe
 	client_require_pwd = bool(d.get("require_password_every_time", false))
 	_client_last_rev = ""
 	_client_last_ws_rev = ""
+	_client_last_log_rev = ""
 	_client_fail_count = 0
 	_client_poll_timer = 0.0
 	_action_queue.clear()
@@ -720,6 +722,7 @@ func disconnect_client(reason: String = "", clear_saved_session: bool = true) ->
 	_client_poll_in_flight = false
 	_client_last_rev = ""
 	_client_last_ws_rev = ""
+	_client_last_log_rev = ""
 	_client_fail_count = 0
 	_action_queue.clear()
 	_action_in_flight = false
@@ -738,6 +741,7 @@ func force_refresh_client_state() -> void:
 		return
 	_client_last_rev = ""
 	_client_last_ws_rev = ""
+	_client_last_log_rev = ""
 	if not _client_poll_in_flight:
 		_client_fetch_state()
 
@@ -745,11 +749,12 @@ func _client_fetch_state() -> void:
 	if not client_active or _http_poll == null or _client_poll_in_flight:
 		return
 	_client_poll_in_flight = true
-	var url: String = "http://%s:%d/api/state?rev=%s&ws_rev=%s" % [
+	var url: String = "http://%s:%d/api/state?rev=%s&ws_rev=%s&log_rev=%s" % [
 		client_host,
 		client_port,
 		_client_last_rev.uri_encode(),
-		_client_last_ws_rev.uri_encode()
+		_client_last_ws_rev.uri_encode(),
+		_client_last_log_rev.uri_encode()
 	]
 	var hdrs: PackedStringArray = PackedStringArray(["Authorization: Bearer " + client_token])
 	var err: Error = _http_poll.request(url, hdrs, HTTPClient.METHOD_GET)
@@ -782,6 +787,9 @@ func _on_poll_request_completed(result: int, response_code: int, _headers: Packe
 	var ws_rev: String = str(snap.get("ws_rev", ""))
 	if ws_rev != "":
 		_client_last_ws_rev = ws_rev
+	var log_rev: String = str(snap.get("log_rev", ""))
+	if log_rev != "":
+		_client_last_log_rev = log_rev
 	if rev == "" or rev != _client_last_rev:
 		_client_last_rev = rev
 		client_state_received.emit(snap)
