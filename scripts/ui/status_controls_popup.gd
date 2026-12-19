@@ -432,7 +432,6 @@ func sync_state(state: Dictionary) -> void:
 		proj_mode_lbl = "Plan (план)"
 	elif proj_agent_mode == "build":
 		proj_mode_lbl = "Build (реализация)"
-	var amber_c: Color = Color("#f59e0b") if dark else Color("#b45309")
 	if _project_section_hdr != null:
 		_project_section_hdr.text = ("ВЕДЕНИЕ ПРОЕКТА · РЕЖИМ: %s" % proj_mode_lbl.to_upper()) if proj_active else "ВЕДЕНИЕ ПРОЕКТА"
 		if proj_active:
